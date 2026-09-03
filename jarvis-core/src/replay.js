@@ -20,10 +20,11 @@ export function verifyReplay(dbPath) {
       const actual = readCurrentWorldState(db, expected.identities);
       const comparison = compareWorldStates(expected.state, actual);
       const coverage = replayCoverage(db, expected.identities);
+      const matched = comparison.matched && hasCompleteReplayCoverage(coverage);
       db.exec("COMMIT");
       return {
         mode: "verify",
-        matched: comparison.matched,
+        matched,
         expectedDigest: comparison.expectedDigest,
         actualDigest: comparison.actualDigest,
         replayableScopes: expected.state.scopes.length,
@@ -50,7 +51,7 @@ export function rebuildReplay(dbPath) {
       assertNoActiveLocks(db);
       const expected = buildExpectedWorldState(db);
       const coverage = replayCoverage(db, expected.identities);
-      if (coverage.unreplayableProjectionScopes.length > 0 || coverage.unreplayableCurrentEntityScopes.length > 0) {
+      if (!hasCompleteReplayCoverage(coverage)) {
         throw new ReplayError(
           "Current World State contains projection data without a replay commit",
           "unreplayable_current_state",
@@ -338,14 +339,25 @@ function replayCoverage(db, identities) {
     SELECT source_type, source_account, scope FROM projection_scope
     ORDER BY source_type, source_account, scope
   `).all().map(identityFromRow);
+  const checkpointScopes = db.prepare(`
+    SELECT source_type, source_account, scope FROM source_checkpoint
+    ORDER BY source_type, source_account, scope
+  `).all().map(identityFromRow);
   const currentEntityScopes = db.prepare(`
     SELECT DISTINCT source_type, source_account, scope FROM current_entity
     ORDER BY source_type, source_account, scope
   `).all().map(identityFromRow);
   return {
     unreplayableProjectionScopes: projectionScopes.filter((identity) => !replayable.has(identityKey(identity))),
+    unreplayableCheckpointScopes: checkpointScopes.filter((identity) => !replayable.has(identityKey(identity))),
     unreplayableCurrentEntityScopes: currentEntityScopes.filter((identity) => !replayable.has(identityKey(identity))),
   };
+}
+
+function hasCompleteReplayCoverage(coverage) {
+  return coverage.unreplayableProjectionScopes.length === 0
+    && coverage.unreplayableCheckpointScopes.length === 0
+    && coverage.unreplayableCurrentEntityScopes.length === 0;
 }
 
 function assertReplaySchema(db) {
