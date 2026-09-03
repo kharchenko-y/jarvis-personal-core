@@ -1,4 +1,5 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const KNOWN_JARVIS_KEYS = new Set([
   "JARVIS_OPERATION_MODE",
@@ -11,6 +12,7 @@ const KNOWN_JARVIS_KEYS = new Set([
 const MODES = new Set(["halt", "read_only"]);
 const LOG_LEVELS = new Set(["debug", "info", "warn", "error"]);
 const DEFAULT_VU_MOODLE_BASE_URL = "https://emokymai.vu.lt";
+const PROJECT_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 export class ConfigurationError extends Error {
   constructor(message) {
@@ -20,7 +22,7 @@ export class ConfigurationError extends Error {
   }
 }
 
-export function loadConfig(env = process.env, { cwd = process.cwd() } = {}) {
+export function loadConfig(env = process.env, { cwd = PROJECT_ROOT } = {}) {
   const unknownKeys = Object.keys(env)
     .filter((key) => key.startsWith("JARVIS_") && !KNOWN_JARVIS_KEYS.has(key))
     .sort();
