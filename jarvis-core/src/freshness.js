@@ -71,6 +71,17 @@ export function evaluateProjectionFreshness({ projection, nowUnix, sourceName, p
   if (base.projectionStatus === "uninitialized") return Object.freeze(base);
 
   const updatedAtUnix = parseIsoUnix(base.updatedAt);
+  if (base.projectionStatus === "stale") {
+    return Object.freeze({
+      ...base,
+      updatedAtUnix,
+      ageSeconds: updatedAtUnix === null ? null : Math.max(0, nowUnix - updatedAtUnix),
+      expiresAtUnix: null,
+      state: "stale",
+      reason: "provider_refresh_failed_or_incomplete",
+    });
+  }
+
   if (updatedAtUnix === null) {
     return Object.freeze({
       ...base,
@@ -82,14 +93,6 @@ export function evaluateProjectionFreshness({ projection, nowUnix, sourceName, p
   const ageSeconds = Math.max(0, nowUnix - updatedAtUnix);
   const expiresAtUnix = updatedAtUnix + entry.maxAgeSeconds;
   const timing = { ...base, updatedAtUnix, ageSeconds, expiresAtUnix };
-
-  if (base.projectionStatus === "stale") {
-    return Object.freeze({
-      ...timing,
-      state: "stale",
-      reason: "provider_refresh_failed_or_incomplete",
-    });
-  }
 
   if (updatedAtUnix > nowUnix + 300) {
     return Object.freeze({
