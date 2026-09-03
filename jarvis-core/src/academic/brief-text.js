@@ -1,0 +1,77 @@
+export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
+  if (!brief || typeof brief !== "object") throw new TypeError("brief is required");
+  const lines = [];
+  lines.push(`Jarvis Academic Brief - next ${brief.horizonDays} days`);
+  lines.push(`Freshness: ${brief.freshness}`);
+  lines.push(`Coverage: ${coverageText(brief.coverage)}`);
+  lines.push("");
+  lines.push(`Courses: ${brief.summary.activeCourses} | Assignments: ${brief.summary.totalAssignments} | Action required: ${brief.summary.actionRequired} | Complete: ${brief.summary.studentComplete} | Active quizzes: ${brief.summary.activeQuizzes}`);
+  lines.push(`Attention: overdue ${brief.attention.overdueAssignments}, due within 24h ${brief.attention.assignmentsDueWithin24Hours}, undated ${brief.attention.undatedActions}, quiz closing within 24h ${brief.attention.quizzesClosingWithin24Hours}, source conflicts ${brief.attention.sourceConflicts}`);
+
+  lines.push("");
+  lines.push("Next dated items:");
+  if (brief.nextItems.length === 0) {
+    lines.push("  None in this horizon.");
+  } else {
+    for (const item of brief.nextItems) lines.push(`  ${datedItemLine(item, locale)}`);
+  }
+
+  lines.push("");
+  lines.push("Undated actions:");
+  if (brief.undatedActions.length === 0) {
+    lines.push("  None.");
+  } else {
+    for (const item of brief.undatedActions) lines.push(`  - ${item.courseName}: ${item.name}${futureOpenText(item, locale)}`);
+  }
+
+  if (brief.sourceConflicts.length > 0) {
+    lines.push("");
+    lines.push("Source conflicts:");
+    for (const item of brief.sourceConflicts) {
+      const conflict = item.conflict;
+      const hinted = conflict?.titleHint ? `${conflict.titleHint.day}/${conflict.titleHint.month}` : "title date";
+      const structured = conflict?.structured?.iso ? formatIso(conflict.structured.iso, locale) : "structured deadline";
+      lines.push(`  ! ${item.courseName}: ${item.name} - title suggests ${hinted}, Moodle ${conflict?.structured?.field || "deadline"} is ${structured}. Provider fact preserved.`);
+    }
+  }
+
+  if (brief.limitations.length > 0) {
+    lines.push("");
+    lines.push("Limitations:");
+    for (const limitation of brief.limitations) lines.push(`  - ${limitation.message}`);
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+function coverageText(coverage = {}) {
+  return Object.entries(coverage).map(([name, status]) => `${name}=${status}`).join(", ");
+}
+
+function datedItemLine(item, locale) {
+  const when = item.timestampUnix ? formatUnix(item.timestampUnix, locale) : "no timestamp";
+  const label = item.kind === "quiz" ? "QUIZ" : "ASSIGNMENT";
+  return `- ${when} | ${label} | ${item.courseName}: ${item.name}`;
+}
+
+function futureOpenText(item, locale) {
+  if (!Number.isInteger(item.opensUnix)) return "";
+  const now = Math.floor(Date.now() / 1000);
+  return item.opensUnix > now ? ` (opens ${formatUnix(item.opensUnix, locale)})` : "";
+}
+
+function formatUnix(unix, locale) {
+  return formatDate(new Date(unix * 1000), locale);
+}
+
+function formatIso(iso, locale) {
+  return formatDate(new Date(iso), locale);
+}
+
+function formatDate(date, locale) {
+  if (!Number.isFinite(date.getTime())) return "invalid date";
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
