@@ -83,6 +83,8 @@ try {
       generatedAt: iso(brief.generatedAtUnix),
       horizonDays: brief.horizonDays,
       freshness: brief.freshness,
+      freshnessPolicyId: brief.freshnessPolicyId,
+      sourceFreshness: formatFreshness(brief.sourceFreshness),
       coverage: brief.coverage,
       summary: brief.summary,
       attention: brief.attention,
@@ -130,6 +132,13 @@ function parseArgs(args) {
     horizonDays = parsed;
   }
   return { horizonDays, format };
+}
+
+function formatFreshness(sources = {}) {
+  return Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, {
+    ...source,
+    expiresAt: iso(source.expiresAtUnix),
+  }]));
 }
 
 function formatAnnouncement(item) {
