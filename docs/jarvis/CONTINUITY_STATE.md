@@ -3,9 +3,9 @@
 ```yaml
 project: Jarvis
 architecture_version: v1-accepted
-updated_at: 2026-09-03T23:27:00+03:00
+updated_at: 2026-09-03T23:42:00+03:00
 phase: Phase 2 state foundation
-status: backup_restore_verified
+status: source_capabilities_verified
 
 confirmed_facts:
   - Architecture v1 and its modular, local-first direction were accepted by the user.
@@ -62,39 +62,46 @@ completed:
   - Corrected live submission refresh inserted 35 immutable change events and reported changed 35, replacing all 35 current unknown states without increasing current entity count.
   - Verified submission projection reports total 35, notSubmitted 35, draft 0, reopened 0, submitted 0, graded 0 and unknown 0.
   - Offline current:moodle:work in halt mode reports freshness verified, totalAssignments 35, actionRequired 35, studentComplete 0, manualCheck 0 and unknown 0.
-  - Current live World State database reports integrity ok, schemaVersion 2, runs 6, events 112, checkpoints 3, currentEntities 77, projectionScopes 3, staleProjectionScopes 0 and activeLocks 0.
-  - Immutable history retains both the original unknown submission observations and corrected change observations while current state remains compact at 77 entities.
   - Added conservative title-vs-structured deadline conflict detection that never mutates provider facts.
   - Live World State contains exactly one high-confidence source-conflict candidate: assignment 3056 says 21st of December in its title while structured Moodle due is 21 September 2026; providerFactPreserved is true.
   - Added a WAL-safe verified SQLite backup using Node's native SQLite backup API rather than copying only the main database file.
   - Backup refuses source=target, silent overwrite and active ingestion locks; failed verification removes an incomplete target.
-  - Backup verification checks integrity and compares schemaVersion, runs, events, checkpoints, currentEntities, projectionScopes, staleProjectionScopes and activeLocks.
   - Windows backup/restore checkpoint passed 95 tests: VU Moodle Connector 46/46 and Jarvis Core 49/49.
   - Verified snapshot world-state-2026-09-03.sqlite contains the same 6 runs, 112 events, 3 checkpoints, 77 current entities, 3 projection scopes, 0 stale scopes and 0 active locks as the source.
-  - The restored snapshot was opened as JARVIS_DB_PATH while Core remained in halt mode with network disabled; current:moodle:work reproduced freshness verified and the same 35 action-required assignments.
-  - After restore verification, JARVIS_DB_PATH was returned to the original smoke-fallback.sqlite and the original database remained integrity ok.
-  - Git working tree remained clean after the backup/restore checkpoint.
+  - The restored snapshot reproduced current:moodle:work entirely offline while Core remained in halt mode.
+  - Added a technical Moodle source-capability snapshot based on one core_webservice_get_site_info call; tokens and user profile fields are not stored.
+  - Connector and Core readiness semantics are regression-linked so the capability mapping cannot silently diverge.
+  - Capability Windows checkpoint passed 100 tests: VU Moodle Connector 48/48 and Jarvis Core 52/52.
+  - Live capability snapshot is verified and partial: 11 of 12 audited read-only Moodle functions are advertised.
+  - The only unavailable audited function is core_calendar_get_calendar_upcoming.
+  - Capabilities courses, course_contents, course_updates, activity_completion, assignments, assignment_status, quizzes, grades and announcements are available.
+  - Capabilities upcoming and the connector's composite study_brief are unavailable because they require core_calendar_get_calendar_upcoming.
+  - Capability snapshot increased the live World State to runs 7, events 113, checkpoints 4, currentEntities 78 and projectionScopes 4 with integrity ok, staleProjectionScopes 0 and activeLocks 0.
+  - Git working tree remained clean after the capability checkpoint.
 
 in_progress:
-  item: Add a source capability snapshot so later academic adapters can fail closed before invoking Moodle functions that are unavailable to the token.
-  last_verified_result: The complete 77-entity academic World State can be backed up, restored and queried offline with identical verified projections and no Moodle access.
+  item: Add capability-gated active quiz World State using the available mod_quiz_get_quizzes_by_courses function.
+  last_verified_result: Jarvis has a verified technical capability snapshot and will not attempt the unavailable Moodle calendar API.
 
 pending:
-  - Add a narrow read-only Moodle capability adapter based on core_webservice_get_site_info and the connector's capability requirements.
-  - Persist a provider-advertised function/capability snapshot without storing the Moodle token.
-  - Add an offline current:moodle:capabilities view and explicit available/unavailable/unknown semantics.
-  - Use the capability snapshot as a precondition before expanding to quizzes, course changes, grades and Moodle calendar events.
-  - Add a compact academic brief derived from verified local projections after enough source scopes are proven.
+  - Fixture-test and Windows-verify the active_quizzes projection and offline current:moodle:quizzes view.
+  - Require a verified available capability before new Moodle source CLIs invoke their provider functions.
+  - Expand next to grades, announcements, course updates and activity completion according to the verified capability snapshot.
+  - Do not add Moodle calendar ingestion while core_calendar_get_calendar_upcoming remains unavailable to this token.
+  - Add a compact academic brief derived only from verified local projections after quizzes and at least one additional academic state source are proven.
   - Run the academic Core in shadow mode before replacing any established report.
 
-blocked: []
+blocked:
+  - source: vu_moodle/upcoming
+    reason: core_calendar_get_calendar_upcoming is not advertised to the current token.
 
-next_exact_action: Implement and fixture-test the read-only source capability snapshot, then run one bounded site-info live read to record which audited Moodle functions are actually advertised to the current token.
+next_exact_action: Complete the capability-gated active quiz adapter, offline quiz view and fixture tests, then run one controlled live quiz refresh against the existing 78-entity World State.
 
 do_not_repeat:
   - Do not modify or move the preserved annotated Phase 1 tags.
   - Do not enable any Moodle, email, calendar or other external write action without separate user approval.
   - Do not force-push or rewrite repository history as part of ordinary development.
   - Do not replace existing production automations before shadow comparison.
+  - Do not attempt core_calendar_get_calendar_upcoming again unless a future capability snapshot advertises it.
   - Do not begin World Awareness or Jarvis Lab before the Core academic state foundation is proven.
 ```
