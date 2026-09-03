@@ -67,10 +67,13 @@ test("rebuild restores deliberately corrupted projection tables from append-only
   assert.equal(verifyReplay(fixture.dbPath).matched, true);
 
   const restored = openStore(fixture.dbPath);
-  t.after(() => restored.close());
-  assert.deepEqual(restored.getCurrentEntities(identity("courses")).map((item) => item.payload.name), ["A", "B"]);
-  assert.equal(restored.getProjectionScope(identity("courses")).status, "verified");
-  assert.deepEqual(restored.getCheckpoint(identity("courses")).cursor, { page: 1 });
+  try {
+    assert.deepEqual(restored.getCurrentEntities(identity("courses")).map((item) => item.payload.name), ["A", "B"]);
+    assert.equal(restored.getProjectionScope(identity("courses")).status, "verified");
+    assert.deepEqual(restored.getCheckpoint(identity("courses")).cursor, { page: 1 });
+  } finally {
+    restored.close();
+  }
 });
 
 test("replay preserves stale scope semantics after a failed provider refresh", async (t) => {
@@ -92,11 +95,14 @@ test("replay preserves stale scope semantics after a failed provider refresh", a
   rebuildReplay(fixture.dbPath);
 
   const restored = openStore(fixture.dbPath);
-  t.after(() => restored.close());
-  assert.equal(restored.getProjectionScope(identity("courses")).status, "stale");
-  assert.equal(restored.getProjectionScope(identity("courses")).lastCompleteRunId, good.runId);
-  assert.deepEqual(restored.getCheckpoint(identity("courses")), checkpoint);
-  assert.equal(restored.getCurrentEntities(identity("courses"))[0].verificationStatus, "verified");
+  try {
+    assert.equal(restored.getProjectionScope(identity("courses")).status, "stale");
+    assert.equal(restored.getProjectionScope(identity("courses")).lastCompleteRunId, good.runId);
+    assert.deepEqual(restored.getCheckpoint(identity("courses")), checkpoint);
+    assert.equal(restored.getCurrentEntities(identity("courses"))[0].verificationStatus, "verified");
+  } finally {
+    restored.close();
+  }
 });
 
 test("replay maintenance is blocked while an ingestion lock is active", (t) => {
@@ -124,7 +130,7 @@ test("replay maintenance is blocked while an ingestion lock is active", (t) => {
 function createFixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-replay-test-"));
   const dbPath = path.join(directory, "state.sqlite");
-  let store = openStore(dbPath);
+  const store = openStore(dbPath);
   let closed = false;
   t.after(() => {
     if (!closed) store.close();
@@ -132,7 +138,7 @@ function createFixture(t) {
   });
   return {
     dbPath,
-    get store() { return store; },
+    store,
     closeStore() {
       if (closed) return;
       store.close();
