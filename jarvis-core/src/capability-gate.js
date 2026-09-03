@@ -1,3 +1,5 @@
+import { getRuntimeCapabilityEvidence } from "./runtime-capabilities.js";
+
 export class SourceCapabilityError extends Error {
   constructor(message, code = "source_capability_error") {
     super(message);
@@ -11,6 +13,7 @@ export function requireVerifiedCapability({
   sourceType = "vu_moodle",
   sourceAccount,
   capability,
+  useRuntimeEvidence = true,
 }) {
   if (!store || typeof store.getProjectionScope !== "function" || typeof store.getCurrentEntities !== "function") {
     throw new TypeError("Jarvis store with projection reads is required");
@@ -49,9 +52,21 @@ export function requireVerifiedCapability({
     );
   }
 
+  const runtime = useRuntimeEvidence && typeof store.getLatestRunForScope === "function"
+    ? getRuntimeCapabilityEvidence({ store, sourceType, sourceAccount, capability })
+    : null;
+  if (runtime?.status === "denied") {
+    throw new SourceCapabilityError(
+      `Source capability ${capability} was advertised but the latest runtime probe was denied by the provider (${runtime.lastRun.errorCode}).`,
+      "source_capability_runtime_denied",
+    );
+  }
+
   return Object.freeze({
     capability,
     status: state.status,
+    runtimeStatus: runtime?.status || "untracked",
+    runtimeScope: runtime?.scope || null,
     projection,
     snapshotLastVerifiedAt: snapshot.lastVerifiedAt,
   });
