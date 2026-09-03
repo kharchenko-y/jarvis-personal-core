@@ -8,6 +8,11 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   lines.push(`Courses: ${brief.summary.activeCourses} | Assignments: ${brief.summary.totalAssignments} | Action required: ${brief.summary.actionRequired} | Complete: ${brief.summary.studentComplete} | Active quizzes: ${brief.summary.activeQuizzes}`);
   lines.push(`Attention: overdue ${brief.attention.overdueAssignments}, due within 24h ${brief.attention.assignmentsDueWithin24Hours}, undated ${brief.attention.undatedActions}, quiz closing within 24h ${brief.attention.quizzesClosingWithin24Hours}, source conflicts ${brief.attention.sourceConflicts}`);
 
+  if (brief.activityCompletion && brief.coverage?.activityCompletion) {
+    const c = brief.activityCompletion;
+    lines.push(`Moodle completion signal: tracked ${c.totalTracked}, incomplete ${c.incomplete}, complete ${c.complete}, passed ${c.passed}, failed ${c.failed}, unknown ${c.unknown} (manual ${c.manual}, automatic ${c.automatic}).`);
+  }
+
   lines.push("");
   lines.push("Next dated items:");
   if (brief.nextItems.length === 0) {
