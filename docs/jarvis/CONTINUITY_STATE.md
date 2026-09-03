@@ -39,53 +39,54 @@ completed:
   - WAL-safe SQLite backup uses native SQLite backup API; it refuses source=target, silent overwrite and active ingestion locks and verifies the restored snapshot.
   - Windows backup/restore checkpoint passed 95 tests and restored the same 6 runs, 112 events, 3 checkpoints, 77 current entities and 3 projection scopes entirely offline.
   - Technical source-capability snapshot stores no token or user profile fields and shares readiness semantics with the connector through regression coverage.
-  - Capability checkpoint passed 100 tests and recorded 11 of 12 audited read-only Moodle functions as available.
-  - The only unavailable audited function is core_calendar_get_calendar_upcoming; upcoming and connector composite study_brief are therefore unavailable.
-  - Verified available capabilities include courses, course contents, course updates, activity completion, assignments, assignment status, quizzes, grades and announcements.
-  - New source CLIs can use a reusable fail-closed capability gate: stale, uninitialized or unavailable capability state blocks source execution.
-  - Capability-gated quiz ingestion uses verified local active_courses instead of rereading courses and only calls mod_quiz_get_quizzes_by_courses for the provider fact it lacks.
-  - Quiz Windows checkpoint passed 108 tests: VU Moodle Connector 48/48 and Jarvis Core 60/60.
-  - First controlled live active_quizzes refresh completed verified with inserted 0, duplicates 0, changed 0, restored 0 and removed 0.
-  - active_quizzes is a verified empty scope: Moodle was checked and there are currently 0 active quizzes in the 7 verified active courses.
-  - After the quiz checkpoint the live World State reports integrity ok, schemaVersion 2, runs 8, events 113, checkpoints 5, currentEntities 78, projectionScopes 5, staleProjectionScopes 0 and activeLocks 0.
+  - Capability checkpoint passed 100 tests and recorded 11 of 12 audited read-only Moodle functions as advertised available.
+  - The only function absent from the advertised list is core_calendar_get_calendar_upcoming; upcoming and connector composite study_brief are therefore provider-advertised unavailable.
+  - Capability-gated quiz ingestion uses verified local active_courses and active_quizzes is a verified empty scope with 0 active quizzes.
+  - Quiz Windows checkpoint passed 108 tests; World State then reported 8 runs, 113 events, 5 checkpoints, 78 current entities and 5 verified projection scopes.
   - First fully offline Academic Brief was Windows-verified in halt mode with network disabled.
-  - Academic Brief checkpoint passed 111 tests: VU Moodle Connector 48/48 and Jarvis Core 63/63.
-  - Verified Brief coverage is courses verified, assignments verified, submissions verified, quizzes verified, capabilities verified and calendar unavailable.
-  - Verified Brief summary reports 7 active courses, 35 total assignments, 35 action required, 0 student complete, 0 manual check, 0 unknown work, 0 active quizzes and 1 source-conflict candidate.
-  - Verified Brief attention reports no overdue assignments, no assignments due within 24 hours, no quizzes closing within 24 hours and one source conflict.
-  - Verified Brief surfaced the same high-confidence December-vs-September source conflict and explicitly preserved Moodle's provider fact.
-  - Verified Brief limitation states that unavailable Moodle calendar coverage means absence from the brief does not prove that no calendar-only event exists.
-  - Core remained in halt mode and the Git working tree was clean after the Brief checkpoint.
+  - Academic Brief checkpoint passed 111 tests and reported 7 active courses, 35 assignments, 35 action required, 0 active quizzes and 1 source-conflict candidate.
+  - Improved Brief Windows checkpoint passed 118 tests: VU Moodle Connector 48/48 and Jarvis Core 70/70.
+  - Human --text Brief preserves Unicode such as På vei and separates one dated item from two undated Language Cafe actions.
+  - Improved Brief reports undatedActionRequired 2 and never presents assignment opening time as a deadline.
+  - First capability-gated live grade read failed with provider error code nopermissions even though site_info advertised gradereport_user_get_grade_items.
+  - Grade failure was fail-closed: active_grade_items remained uninitialized; no events, checkpoints, current entities or projection scopes were created or removed.
+  - After grade denial the live database remained integrity ok with runs 9, events 113, checkpoints 5, currentEntities 78, projectionScopes 5, staleProjectionScopes 0 and activeLocks 0; Core returned to halt and Git was clean.
 
 in_progress:
-  item: Improve Academic Brief semantics and add capability-gated grade World State.
-  last_verified_result: Jarvis can generate a verified Academic Brief entirely offline from five healthy local scopes, with explicit source coverage and limitations.
+  item: Distinguish provider-advertised capabilities from runtime-proven capability evidence, then add bounded activity-completion World State.
+  last_verified_result: Improved Academic Brief is verified; gradebook is provider-advertised but runtime-denied with nopermissions, and existing World State remained untouched.
   unverified_code_since_last_checkpoint:
-    - Separate true dated nextItems from undated academic actions so assignment opening time is never presented as a pseudo-deadline.
-    - Add undatedActionRequired and undatedActions counts independent of display limits.
-    - Add deterministic human-readable Academic Brief renderer via current:moodle:brief -- 14 --text.
-    - Add capability-gated bounded Moodle grade adapter using verified local active_courses and gradereport_user_get_grade_items.
-    - Add offline current:moodle:grades view without pass/fail or GPA inference.
+    - Add latest verified/failed source-scope run lookup so runtime capability evidence is derived from immutable run history without a new table.
+    - Treat only deterministic provider nopermissions as runtime denial; transient failures remain inconclusive.
+    - Ignore newer blocked/halt runs when selecting provider runtime evidence.
+    - Expose advertisedStatus and effectiveStatus separately in offline current:moodle:capabilities so provider facts are never overwritten.
+    - Make capability gate block a previously runtime-denied source before creating a Moodle client.
+    - Add bounded activity_completion_states adapter using verified active_courses, concurrency 2 and tracked visible Moodle completion facts only.
+    - Add offline current:moodle:completion view.
 
 pending:
-  - Windows-verify the improved Brief semantics and human-readable renderer without any Moodle call.
-  - Run one controlled capability-gated live grade refresh against the existing World State; grade calls are bounded to concurrency 2.
-  - Verify active_grade_items offline in halt mode and inspect the real Moodle grade response shape before integrating grades into the Brief.
-  - Expand later to activity completion, announcements and course updates according to value and call cost.
+  - Windows-verify runtime capability learning against the existing grade nopermissions run; grades should show advertised available but effective runtime_denied without any new Moodle call.
+  - Prove a repeat grade command is blocked locally before network by the new runtime capability gate.
+  - Run one controlled activity-completion refresh. MoodleClient requires one cached site-info read for userid plus up to seven course completion reads, bounded to concurrency 2.
+  - If completion succeeds, inspect provider-recorded incomplete/complete/pass/fail states before integrating them into Academic Brief.
+  - Expand later to announcements and course updates according to value and call cost.
   - Do not add Moodle calendar ingestion while core_calendar_get_calendar_upcoming remains unavailable to this token.
   - Run the academic Core in shadow mode before replacing any established report or automation.
 
 blocked:
   - source: vu_moodle/upcoming
     reason: core_calendar_get_calendar_upcoming is not advertised to the current token.
+  - source: vu_moodle/active_grade_items
+    reason: gradereport_user_get_grade_items is advertised by site_info but the real provider call returned nopermissions on 2026-09-04 local development session.
 
-next_exact_action: Pull the Brief semantic fixes plus grade slice on Windows, run the full verification suite, inspect current:moodle:brief -- 14 --text offline, then perform one bounded read-only active_grade_items refresh and inspect current:moodle:grades after returning Core to halt.
+next_exact_action: Pull runtime capability learning plus activity completion slice on Windows, run full verification, inspect current:moodle:capabilities offline, prove grade retry is locally blocked without loading the Moodle token, then perform one bounded read-only activity completion refresh and inspect it after returning Core to halt.
 
 do_not_repeat:
   - Do not modify or move the preserved annotated Phase 1 tags.
   - Do not enable Moodle, email, calendar or other external write actions without separate user approval.
   - Do not force-push or rewrite repository history during ordinary development.
   - Do not replace existing production automations before shadow comparison.
+  - Do not retry runtime-denied grades unless policy or provider evidence changes.
   - Do not attempt core_calendar_get_calendar_upcoming again unless a future capability snapshot advertises it.
   - Do not begin World Awareness or Jarvis Lab before the Core academic state foundation is proven.
 ```
