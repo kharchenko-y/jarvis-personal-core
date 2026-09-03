@@ -12,6 +12,8 @@ A projection can be structurally `verified` because its last provider refresh co
 
 Expiration never deletes facts, changes immutable journals, rewrites provider verification history, or changes replay digests. It is derived when data is read.
 
+Freshness age is measured from the last successful complete source checkpoint (`source_checkpoint.updated_at`). `projection_scope.updated_at` is kept separately because after a failed refresh it records when the projection became stale, not when the retained facts were last successfully verified.
+
 ## `academic-v1` TTLs
 
 | Logical source | World State scope | Class | Maximum age | Required for workload freshness |
@@ -31,15 +33,15 @@ These values are explicit initial operational choices, not universal truths. The
 
 ### `fresh`
 
-The projection is structurally verified and its `updated_at` is within the source TTL.
+The projection is structurally verified and its last successful complete checkpoint is within the source TTL.
 
 ### `expired`
 
-The projection is structurally verified, but its successful verification is older than the source TTL. Facts remain available as last-known state, but Jarvis must label them as potentially outdated.
+The projection is structurally verified, but its last successful complete checkpoint is older than the source TTL. Facts remain available as last-known state, but Jarvis must label them as potentially outdated.
 
 ### `stale`
 
-A refresh failed or was incomplete after a previously successful projection. This state comes from provider/runtime evidence and takes precedence over age-based expiration.
+A refresh failed or was incomplete after a previously successful projection. This state comes from provider/runtime evidence and takes precedence over age-based expiration. Jarvis still reports the retained facts' age from the last successful checkpoint rather than from the failure time.
 
 ### `uninitialized`
 
@@ -47,7 +49,7 @@ No verified projection exists for the source.
 
 ### `unknown`
 
-Freshness cannot be evaluated safely, for example because a verified projection has an invalid timestamp or a timestamp materially in the future.
+Freshness cannot be evaluated safely, for example because a verified source lacks a valid last-successful verification timestamp or that timestamp is materially in the future.
 
 ## Academic Brief aggregation
 
@@ -72,6 +74,13 @@ sourceFreshness.assignments = expired
 ```
 
 This means the last assignment refresh succeeded, but it is now older than the 6-hour planning TTL. The two fields intentionally answer different questions.
+
+For stale data, Jarvis can also expose both timestamps:
+
+```text
+projectionUpdatedAt = time the failed refresh marked the scope stale
+lastVerifiedAt      = time of the retained last-good complete checkpoint
+```
 
 ## Refresh policy vs scheduling
 
