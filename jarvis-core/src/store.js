@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { canonicalJson, sha256 } from "./canonical.js";
 
 const MIGRATIONS = Object.freeze([
   {
@@ -61,6 +62,42 @@ const MIGRATIONS = Object.freeze([
       );
     `,
   },
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE observation_event ADD COLUMN operation TEXT NOT NULL DEFAULT 'observed';
+
+      CREATE TABLE current_entity (
+        source_type TEXT NOT NULL,
+        source_account TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        first_observed_at TEXT NOT NULL,
+        last_verified_at TEXT NOT NULL,
+        last_event_id INTEGER NOT NULL REFERENCES observation_event(id),
+        last_run_id TEXT NOT NULL REFERENCES automation_run(id),
+        verification_status TEXT NOT NULL CHECK (verification_status IN ('verified', 'stale')),
+        PRIMARY KEY (source_type, source_account, scope, entity_type, entity_key)
+      );
+
+      CREATE INDEX current_entity_scope
+        ON current_entity(source_type, source_account, scope, entity_type);
+
+      CREATE TABLE projection_scope (
+        source_type TEXT NOT NULL,
+        source_account TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('verified', 'stale')),
+        last_complete_run_id TEXT NOT NULL REFERENCES automation_run(id),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (source_type, source_account, scope)
+      );
+    `,
+  },
 ]);
 
 export function openStore(dbPath) {
@@ -106,23 +143,193 @@ export function openStore(dbPath) {
         updatedAt: row.updated_at,
       } : null;
     },
+    getProjectionScope: ({ sourceType, sourceAccount, scope }) => {
+      const row = db.prepare(`
+        SELECT status, last_complete_run_id, updated_at
+        FROM projection_scope
+        WHERE source_type = ? AND source_account = ? AND scope = ?
+      `).get(sourceType, sourceAccount, scope);
+      return row ? {
+        status: row.status,
+        lastCompleteRunId: row.last_complete_run_id,
+        updatedAt: row.updated_at,
+      } : { status: "uninitialized", lastCompleteRunId: null, updatedAt: null };
+    },
+    getCurrentEntities: ({ sourceType, sourceAccount, scope, entityType = null }) => {
+      const rows = entityType
+        ? db.prepare(`
+            SELECT entity_type, entity_key, content_hash, payload_json, evidence_json,
+                   first_observed_at, last_verified_at, last_event_id, last_run_id, verification_status
+            FROM current_entity
+            WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ?
+            ORDER BY entity_key
+          `).all(sourceType, sourceAccount, scope, entityType)
+        : db.prepare(`
+            SELECT entity_type, entity_key, content_hash, payload_json, evidence_json,
+                   first_observed_at, last_verified_at, last_event_id, last_run_id, verification_status
+            FROM current_entity
+            WHERE source_type = ? AND source_account = ? AND scope = ?
+            ORDER BY entity_type, entity_key
+          `).all(sourceType, sourceAccount, scope);
+      return rows.map((row) => ({
+        entityType: row.entity_type,
+        entityKey: row.entity_key,
+        contentHash: row.content_hash,
+        payload: JSON.parse(row.payload_json),
+        evidence: JSON.parse(row.evidence_json),
+        firstObservedAt: row.first_observed_at,
+        lastVerifiedAt: row.last_verified_at,
+        lastEventId: Number(row.last_event_id),
+        lastRunId: row.last_run_id,
+        verificationStatus: row.verification_status,
+      }));
+    },
+    markProjectionStale: ({ sourceType, sourceAccount, scope, updatedAt }) => db.prepare(`
+      UPDATE projection_scope
+      SET status = 'stale', updated_at = ?
+      WHERE source_type = ? AND source_account = ? AND scope = ?
+    `).run(updatedAt, sourceType, sourceAccount, scope),
     commitCompleteScope: ({ runId, sourceType, sourceAccount, scope, observedAt, cursor, events }) => {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const insert = db.prepare(`
+        const insertObservation = db.prepare(`
           INSERT OR IGNORE INTO observation_event
             (event_fingerprint, run_id, source_type, source_account, scope, entity_type, entity_key,
-             observed_at, content_hash, payload_json, evidence_json, schema_version)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+             observed_at, content_hash, payload_json, evidence_json, schema_version, operation)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         `);
+        const selectObservation = db.prepare(`
+          SELECT id, observed_at FROM observation_event WHERE event_fingerprint = ?
+        `);
+        const selectLatestOperation = db.prepare(`
+          SELECT operation FROM observation_event
+          WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
+          ORDER BY id DESC LIMIT 1
+        `);
+        const selectFirstObserved = db.prepare(`
+          SELECT MIN(observed_at) AS first_observed_at FROM observation_event
+          WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
+        `);
+        const selectCurrent = db.prepare(`
+          SELECT content_hash, first_observed_at, last_event_id
+          FROM current_entity
+          WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
+        `);
+        const upsertCurrent = db.prepare(`
+          INSERT INTO current_entity
+            (source_type, source_account, scope, entity_type, entity_key, content_hash, payload_json, evidence_json,
+             first_observed_at, last_verified_at, last_event_id, last_run_id, verification_status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified')
+          ON CONFLICT(source_type, source_account, scope, entity_type, entity_key) DO UPDATE SET
+            content_hash = excluded.content_hash,
+            payload_json = excluded.payload_json,
+            evidence_json = excluded.evidence_json,
+            last_verified_at = excluded.last_verified_at,
+            last_event_id = excluded.last_event_id,
+            last_run_id = excluded.last_run_id,
+            verification_status = 'verified'
+        `);
+        const listCurrentScope = db.prepare(`
+          SELECT entity_type, entity_key, content_hash, last_event_id
+          FROM current_entity
+          WHERE source_type = ? AND source_account = ? AND scope = ?
+        `);
+        const deleteCurrent = db.prepare(`
+          DELETE FROM current_entity
+          WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
+        `);
+
         let inserted = 0;
+        let duplicates = 0;
+        let changed = 0;
+        let restored = 0;
+        let removed = 0;
+        const incoming = new Set();
+
         for (const event of events) {
-          const result = insert.run(
-            event.fingerprint, runId, sourceType, sourceAccount, scope, event.entityType, event.entityKey,
-            observedAt, event.contentHash, event.payloadJson, event.evidenceJson,
+          const identity = JSON.stringify([event.entityType, event.entityKey]);
+          if (incoming.has(identity)) throw new Error(`Duplicate entity identity in complete scope: ${identity}`);
+          incoming.add(identity);
+
+          const current = selectCurrent.get(sourceType, sourceAccount, scope, event.entityType, event.entityKey);
+          let operation;
+          if (current) {
+            operation = current.content_hash === event.contentHash ? null : "changed";
+          } else {
+            const latest = selectLatestOperation.get(
+              sourceType, sourceAccount, scope, event.entityType, event.entityKey,
+            );
+            operation = latest?.operation === "removed" ? "restored" : "observed";
+          }
+
+          let eventId = current?.last_event_id ? Number(current.last_event_id) : null;
+          if (operation) {
+            const fingerprint = operation === "observed"
+              ? event.fingerprint
+              : sha256({ baseFingerprint: event.fingerprint, operation, runId });
+            const result = insertObservation.run(
+              fingerprint, runId, sourceType, sourceAccount, scope, event.entityType, event.entityKey,
+              observedAt, event.contentHash, event.payloadJson, event.evidenceJson, operation,
+            );
+            const observation = selectObservation.get(fingerprint);
+            if (!observation) throw new Error("Observation insert could not be resolved");
+            eventId = Number(observation.id);
+            if (Number(result.changes) === 1) {
+              inserted += 1;
+              if (operation === "changed") changed += 1;
+              if (operation === "restored") restored += 1;
+            } else {
+              duplicates += 1;
+            }
+          } else {
+            duplicates += 1;
+          }
+
+          const firstObserved = current?.first_observed_at || selectFirstObserved.get(
+            sourceType, sourceAccount, scope, event.entityType, event.entityKey,
+          )?.first_observed_at || observedAt;
+          upsertCurrent.run(
+            sourceType, sourceAccount, scope, event.entityType, event.entityKey, event.contentHash,
+            event.payloadJson, event.evidenceJson, firstObserved, observedAt, eventId, runId,
           );
-          inserted += Number(result.changes);
         }
+
+        for (const row of listCurrentScope.all(sourceType, sourceAccount, scope)) {
+          const identity = JSON.stringify([row.entity_type, row.entity_key]);
+          if (incoming.has(identity)) continue;
+          const payloadJson = canonicalJson({ removed: true });
+          const evidenceJson = canonicalJson({
+            reason: "absent_from_complete_scope",
+            previousContentHash: row.content_hash,
+            previousEventId: Number(row.last_event_id),
+          });
+          const fingerprint = sha256({
+            sourceType,
+            sourceAccount,
+            scope,
+            entityType: row.entity_type,
+            entityKey: row.entity_key,
+            operation: "removed",
+            runId,
+          });
+          const result = insertObservation.run(
+            fingerprint, runId, sourceType, sourceAccount, scope, row.entity_type, row.entity_key,
+            observedAt, sha256(payloadJson), payloadJson, evidenceJson, "removed",
+          );
+          removed += Number(result.changes);
+          deleteCurrent.run(sourceType, sourceAccount, scope, row.entity_type, row.entity_key);
+        }
+
+        db.prepare(`
+          INSERT INTO projection_scope
+            (source_type, source_account, scope, status, last_complete_run_id, updated_at)
+          VALUES (?, ?, ?, 'verified', ?, ?)
+          ON CONFLICT(source_type, source_account, scope) DO UPDATE SET
+            status = 'verified',
+            last_complete_run_id = excluded.last_complete_run_id,
+            updated_at = excluded.updated_at
+        `).run(sourceType, sourceAccount, scope, runId, observedAt);
+
         db.prepare(`
           INSERT INTO source_checkpoint
             (source_type, source_account, scope, cursor_json, last_complete_run_id, updated_at)
@@ -132,8 +339,9 @@ export function openStore(dbPath) {
             last_complete_run_id = excluded.last_complete_run_id,
             updated_at = excluded.updated_at
         `).run(sourceType, sourceAccount, scope, JSON.stringify(cursor), runId, observedAt);
+
         db.exec("COMMIT");
-        return { inserted, duplicates: events.length - inserted };
+        return { inserted, duplicates, changed, restored, removed };
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
@@ -141,6 +349,7 @@ export function openStore(dbPath) {
     },
     countEvents: () => Number(db.prepare("SELECT COUNT(*) AS count FROM observation_event").get().count),
     countRuns: () => Number(db.prepare("SELECT COUNT(*) AS count FROM automation_run").get().count),
+    countCurrentEntities: () => Number(db.prepare("SELECT COUNT(*) AS count FROM current_entity").get().count),
     getRun: (id) => db.prepare("SELECT * FROM automation_run WHERE id = ?").get(id) || null,
     getStatus: () => ({
       integrity: db.prepare("PRAGMA integrity_check").get().integrity_check,
@@ -148,6 +357,9 @@ export function openStore(dbPath) {
       runs: Number(db.prepare("SELECT COUNT(*) AS count FROM automation_run").get().count),
       events: Number(db.prepare("SELECT COUNT(*) AS count FROM observation_event").get().count),
       checkpoints: Number(db.prepare("SELECT COUNT(*) AS count FROM source_checkpoint").get().count),
+      currentEntities: Number(db.prepare("SELECT COUNT(*) AS count FROM current_entity").get().count),
+      projectionScopes: Number(db.prepare("SELECT COUNT(*) AS count FROM projection_scope").get().count),
+      staleProjectionScopes: Number(db.prepare("SELECT COUNT(*) AS count FROM projection_scope WHERE status = 'stale'").get().count),
       activeLocks: Number(db.prepare("SELECT COUNT(*) AS count FROM ingestion_lock").get().count),
       latestRun: db.prepare(`
         SELECT id, trigger_name, source_type, scope, operation_mode, status, started_at, finished_at, error_code
