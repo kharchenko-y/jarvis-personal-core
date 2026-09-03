@@ -53,6 +53,7 @@ try {
     summary: brief.summary,
     attention: brief.attention,
     nextItems: brief.nextItems.map(formatItem),
+    undatedActions: brief.undatedActions.map(formatItem),
     sourceConflicts: brief.sourceConflicts,
     limitations: brief.limitations,
   }, null, 2)}\n`);
@@ -107,6 +108,7 @@ function formatItem(item) {
     providerStatus: item.providerStatus,
     deadlineKind: item.deadlineKind,
     effectiveDeadline: iso(item.effectiveDeadlineUnix),
+    opens: iso(item.opensUnix),
     sourceConflict: item.sourceConflict,
   };
 }
