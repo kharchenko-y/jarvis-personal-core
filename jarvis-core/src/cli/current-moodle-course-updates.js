@@ -22,8 +22,17 @@ try {
     .sort((left, right) => timestamp(right) - timestamp(left)
       || String(left.courseName || "").localeCompare(String(right.courseName || ""))
       || String(left.name || "").localeCompare(String(right.name || "")));
+  const coverageGaps = store.getCurrentEntities({ ...identity, entityType: "academic_course_update_gap" })
+    .map((entity) => ({
+      ...entity.payload,
+      lastVerifiedAt: entity.lastVerifiedAt,
+      verificationStatus: entity.verificationStatus,
+    }))
+    .sort((left, right) => String(left.courseName || "").localeCompare(String(right.courseName || ""))
+      || Number(left.courseModuleId || 0) - Number(right.courseModuleId || 0));
 
   const courseIds = new Set(updates.map((item) => item.courseId));
+  const gapCourseIds = new Set(coverageGaps.map((item) => item.courseId));
   const within24Hours = updates.filter((item) => timestamp(item) >= nowUnix - 86_400).length;
   const within7Days = updates.filter((item) => timestamp(item) >= nowUnix - 7 * 86_400).length;
 
@@ -38,12 +47,15 @@ try {
       coursesWithUpdates: courseIds.size,
       within24Hours,
       within7Days,
+      coverageGaps: coverageGaps.length,
+      coursesWithCoverageGaps: gapCourseIds.size,
     },
     updates: updates.map((item) => ({
       ...item,
       changedAt: iso(item.changedAtUnix),
       firstSeenAt: iso(item.firstSeenUnix),
     })),
+    coverageGaps,
   }, null, 2)}\n`);
 } catch (error) {
   process.stderr.write(`${JSON.stringify({
