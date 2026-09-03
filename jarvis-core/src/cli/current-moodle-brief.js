@@ -18,6 +18,7 @@ try {
     quizzes: identity(account, "active_quizzes"),
     capabilities: identity(account, "source_capabilities"),
     grades: identity(account, "active_grade_items"),
+    activityCompletion: identity(account, "activity_completion_states"),
   };
 
   const projections = Object.fromEntries(
@@ -31,6 +32,10 @@ try {
     .map((entity) => entity.payload);
   const quizzes = store.getCurrentEntities({ ...identities.quizzes, entityType: "academic_quiz" })
     .map((entity) => entity.payload);
+  const activityCompletionStates = store.getCurrentEntities({
+    ...identities.activityCompletion,
+    entityType: "academic_activity_completion",
+  }).map((entity) => entity.payload);
   const capabilitySnapshot = store.getCurrentEntities({ ...identities.capabilities, entityType: "source_capability_snapshot" })[0]?.payload || null;
   const runtimeCapabilities = {
     grades: getRuntimeCapabilityEvidence({
@@ -46,6 +51,7 @@ try {
     assignments,
     submissionStates,
     quizzes,
+    activityCompletionStates,
     capabilitySnapshot,
     runtimeCapabilities,
     projections,
@@ -66,6 +72,7 @@ try {
       coverage: brief.coverage,
       summary: brief.summary,
       attention: brief.attention,
+      activityCompletion: brief.activityCompletion,
       nextItems: brief.nextItems.map(formatItem),
       undatedActions: brief.undatedActions.map(formatItem),
       sourceConflicts: brief.sourceConflicts,
