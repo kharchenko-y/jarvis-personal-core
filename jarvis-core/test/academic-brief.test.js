@@ -130,3 +130,20 @@ test("uninitialized projection keeps the brief incomplete and horizon filtering 
   assert.deepEqual(brief.undatedActions.map((item) => item.id), [3]);
   assert.equal(brief.limitations.some((item) => item.source === "quizzes" && item.code === "projection_uninitialized"), true);
 });
+
+test("display limits do not undercount undated academic work", () => {
+  const assignments = [1, 2, 3].map((id) => ({ id, courseId: 1, courseName: "C", name: `Undated ${id}` }));
+  const submissionStates = [1, 2, 3].map((assignmentId) => ({ assignmentId, completionState: "not_submitted", providerStatus: "new" }));
+  const brief = buildAcademicBrief({
+    nowUnix,
+    maxItems: 1,
+    assignments,
+    submissionStates,
+    capabilitySnapshot: capabilities("available"),
+    projections: verifiedProjections(),
+  });
+
+  assert.equal(brief.summary.undatedActionRequired, 3);
+  assert.equal(brief.attention.undatedActions, 3);
+  assert.equal(brief.undatedActions.length, 1);
+});
