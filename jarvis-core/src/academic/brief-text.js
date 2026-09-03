@@ -15,6 +15,13 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   if (brief.coverage?.announcements) {
     lines.push(`Moodle announcements signal: recent ${brief.summary.recentAnnouncements ?? 0}, within 24h ${brief.summary.announcementsWithin24Hours ?? 0}, within 7d ${brief.summary.announcementsWithin7Days ?? 0}.`);
   }
+  if (brief.courseUpdates && brief.coverage?.courseUpdates) {
+    const u = brief.courseUpdates;
+    lines.push(`Moodle course-update signal: rolling ${u.total} facts across ${u.coursesWithUpdates} courses; exact-timed ${u.providerTimed} (${u.within24Hours} within 24h, ${u.within7Days} within 7d), interval-bounded untimed ${u.untimedSignals}; coverage gaps ${u.coverageGaps} across ${u.coursesWithCoverageGaps} courses.`);
+    if (Array.isArray(u.updateKinds) && u.updateKinds.length > 0) {
+      lines.push(`Course-update kinds: ${u.updateKinds.slice(0, 6).map((item) => `${item.name}=${item.total}`).join(", ")}.`);
+    }
+  }
 
   lines.push("");
   lines.push("Next dated items:");
