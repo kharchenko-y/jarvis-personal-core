@@ -68,6 +68,7 @@ export function calendarOccurrenceTiming(occurrence, nowUnix) {
 
 export function isBlockingCalendarOccurrence(occurrence) {
   if (!occurrence || occurrence.status === "cancelled") return false;
+  if (occurrence.selfResponseStatus === "declined") return false;
   return occurrence.transparency !== "transparent";
 }
 
