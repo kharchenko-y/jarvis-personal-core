@@ -60,6 +60,18 @@ test("all-day end date remains exclusive rather than becoming an invented UTC ti
   assert.equal(calendarOccurrenceTiming(occurrence, nowUnix), "all_day");
 });
 
+test("impossible all-day dates fail closed instead of passing a shape-only regex", () => {
+  assert.throws(() => normalizeGoogleCalendarOccurrence({
+    id: "event-impossible-date",
+    start: { date: "2026-02-30" },
+    end: { date: "2026-03-02" },
+  }, { calendarId: "calendar-1" }), (error) => {
+    assert.equal(error instanceof CalendarOccurrenceError, true);
+    assert.equal(error.code, "invalid_calendar_all_day_date");
+    return true;
+  });
+});
+
 test("recurring occurrence identity uses original start and remains stable if actual start is moved", () => {
   const base = {
     id: "instance-1",
