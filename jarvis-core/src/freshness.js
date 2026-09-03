@@ -4,24 +4,16 @@ export const ACADEMIC_FRESHNESS_POLICY = Object.freeze({
   id: "academic-v1",
   description: "Initial explicit local freshness policy for academic World State reads.",
   sources: Object.freeze({
-    courses: policyEntry("active_courses", "slow_metadata", 24 * HOUR),
-    assignments: policyEntry("active_assignments", "workload", 6 * HOUR),
-    submissions: policyEntry("assignment_submission_states", "workload", 6 * HOUR),
-    quizzes: policyEntry("active_quizzes", "workload", 6 * HOUR),
-    capabilities: policyEntry("source_capabilities", "slow_metadata", 24 * HOUR),
-    activityCompletion: policyEntry("activity_completion_states", "workload_signal", 6 * HOUR),
-    announcements: policyEntry("recent_announcements", "fast_signal", 2 * HOUR),
-    courseUpdates: policyEntry("recent_course_updates", "fast_signal", 2 * HOUR),
+    courses: policyEntry("active_courses", "slow_metadata", 24 * HOUR, true),
+    assignments: policyEntry("active_assignments", "workload", 6 * HOUR, true),
+    submissions: policyEntry("assignment_submission_states", "workload", 6 * HOUR, true),
+    quizzes: policyEntry("active_quizzes", "workload", 6 * HOUR, true),
+    capabilities: policyEntry("source_capabilities", "slow_metadata", 24 * HOUR, true),
+    activityCompletion: policyEntry("activity_completion_states", "workload_signal", 6 * HOUR, false),
+    announcements: policyEntry("recent_announcements", "fast_signal", 2 * HOUR, false),
+    courseUpdates: policyEntry("recent_course_updates", "fast_signal", 2 * HOUR, false),
   }),
 });
-
-const REQUIRED_WORKLOAD_SOURCES = Object.freeze([
-  "courses",
-  "assignments",
-  "submissions",
-  "quizzes",
-  "capabilities",
-]);
 
 export function evaluateAcademicFreshness({ projections = {}, nowUnix, policy = ACADEMIC_FRESHNESS_POLICY } = {}) {
   if (!Number.isInteger(nowUnix) || nowUnix < 0) {
@@ -42,7 +34,7 @@ export function evaluateAcademicFreshness({ projections = {}, nowUnix, policy = 
   return Object.freeze({
     policyId: policy.id,
     evaluatedAtUnix: nowUnix,
-    state: combinedRequiredState(sources),
+    state: combinedRequiredState(sources, policy),
     sources: Object.freeze(sources),
   });
 }
@@ -57,6 +49,7 @@ export function evaluateProjectionFreshness({ projection, nowUnix, sourceName, p
     scope: entry.scope,
     class: entry.class,
     maxAgeSeconds: entry.maxAgeSeconds,
+    requiredForWorkload: entry.requiredForWorkload,
     projectionStatus: ["verified", "stale", "uninitialized"].includes(projectionStatus)
       ? projectionStatus
       : "uninitialized",
@@ -144,16 +137,18 @@ export function durationLabel(seconds) {
   return `${seconds}s`;
 }
 
-function combinedRequiredState(sources) {
-  const states = REQUIRED_WORKLOAD_SOURCES.map((name) => sources[name]?.state || "uninitialized");
+function combinedRequiredState(sources, policy) {
+  const states = Object.entries(policy.sources)
+    .filter(([, entry]) => entry.requiredForWorkload)
+    .map(([name]) => sources[name]?.state || "uninitialized");
   if (states.includes("stale")) return "stale";
   if (states.includes("unknown") || states.includes("uninitialized")) return "incomplete";
   if (states.includes("expired")) return "expired";
   return "fresh";
 }
 
-function policyEntry(scope, sourceClass, maxAgeSeconds) {
-  return Object.freeze({ scope, class: sourceClass, maxAgeSeconds });
+function policyEntry(scope, sourceClass, maxAgeSeconds, requiredForWorkload) {
+  return Object.freeze({ scope, class: sourceClass, maxAgeSeconds, requiredForWorkload });
 }
 
 function validatePolicy(policy) {
@@ -165,7 +160,8 @@ function validatePolicy(policy) {
 
 function validateEntry(name, entry) {
   if (!entry || typeof entry.scope !== "string" || typeof entry.class !== "string"
-    || !Number.isInteger(entry.maxAgeSeconds) || entry.maxAgeSeconds <= 0) {
+    || !Number.isInteger(entry.maxAgeSeconds) || entry.maxAgeSeconds <= 0
+    || typeof entry.requiredForWorkload !== "boolean") {
     throw new TypeError(`freshness policy entry is invalid for ${name || "source"}`);
   }
 }
