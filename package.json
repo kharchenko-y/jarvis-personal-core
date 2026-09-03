@@ -28,6 +28,7 @@
     "current:moodle:completion": "npm run current:moodle:completion --workspace jarvis-core",
     "current:moodle:announcements": "npm run current:moodle:announcements --workspace jarvis-core",
     "current:moodle:course-updates": "npm run current:moodle:course-updates --workspace jarvis-core",
+    "current:moodle:freshness": "npm run current:moodle:freshness --workspace jarvis-core",
     "current:moodle:brief": "npm run current:moodle:brief --workspace jarvis-core --",
     "current:moodle:capabilities": "npm run current:moodle:capabilities --workspace jarvis-core",
     "current:moodle:courses": "npm run current:moodle:courses --workspace jarvis-core",
