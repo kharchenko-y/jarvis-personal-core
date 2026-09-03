@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildAcademicShadowRunRecord } from "../src/academic/shadow-run-record.js";
+
+function evidence(overrides = {}) {
+  return {
+    semanticFingerprint: "semantic-a",
+    evidenceFingerprint: "evidence-a",
+    worldStateDigest: "world-a",
+    replayMatched: true,
+    ...overrides,
+  };
+}
+
+function evaluation(overrides = {}) {
+  return {
+    version: "shadow-evaluator-v1",
+    hardPass: true,
+    hardFailureCount: 0,
+    warningCount: 0,
+    hardFailures: [],
+    ...overrides,
+  };
+}
+
+function delivery(overrides = {}) {
+  return {
+    policy: "shadow-delivery-v1",
+    decision: "candidate",
+    reason: "semantic_change",
+    externalWriteAuthorized: false,
+    ...overrides,
+  };
+}
+
+test("valid evidence-backed shadow transcript is marked shadow_valid", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-1",
+    startedAtUnix: 100,
+    finishedAtUnix: 110,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence({ semanticFingerprint: "semantic-b", evidenceFingerprint: "evidence-b", worldStateDigest: "world-b" }),
+    sourceOutcomes: [
+      {
+        source: "courses",
+        scope: "active_courses",
+        requiredForWorkload: true,
+        plannedDecision: "refresh",
+        status: "verified",
+        runId: "run-courses",
+        replannedAfter: true,
+      },
+      {
+        source: "assignments",
+        scope: "active_assignments",
+        requiredForWorkload: true,
+        plannedDecision: "skip",
+        status: "skipped",
+      },
+      {
+        source: "grades",
+        scope: "active_grade_items",
+        requiredForWorkload: false,
+        plannedDecision: "blocked",
+        status: "blocked",
+        errorCode: "nopermissions",
+      },
+    ],
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+    externalWriteCount: 0,
+  });
+
+  assert.equal(record.status, "shadow_valid");
+  assert.equal(record.semanticChanged, true);
+  assert.equal(record.worldStateChanged, true);
+  assert.equal(record.summary.verified, 1);
+  assert.equal(record.summary.skipped, 1);
+  assert.equal(record.summary.blocked, 1);
+  assert.equal(record.summary.externalWriteCount, 0);
+});
+
+test("any external write is a shadow policy violation", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-2",
+    startedAtUnix: 100,
+    finishedAtUnix: 101,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+    externalWriteCount: 1,
+  });
+
+  assert.equal(record.status, "policy_violation");
+});
+
+test("required source failure blocks a valid shadow result", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-3",
+    startedAtUnix: 100,
+    finishedAtUnix: 105,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    sourceOutcomes: [{
+      source: "assignments",
+      requiredForWorkload: true,
+      plannedDecision: "refresh",
+      status: "failed",
+      errorCode: "network_error",
+    }],
+    evaluation: evaluation(),
+    deliveryDecision: delivery({ decision: "suppress", reason: "shadow_evaluation_failed" }),
+  });
+
+  assert.equal(record.status, "required_source_failed");
+  assert.equal(record.summary.requiredFailures, 1);
+});
+
+test("transcript inconsistency is visible instead of silently normalized", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-4",
+    startedAtUnix: 100,
+    finishedAtUnix: 105,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    sourceOutcomes: [{
+      source: "courses",
+      requiredForWorkload: true,
+      plannedDecision: "skip",
+      status: "verified",
+      runId: "should-not-run",
+    }],
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+  });
+
+  assert.equal(record.status, "invalid_transcript");
+  assert.equal(record.consistencyFindings.some((item) => item.code === "skip_plan_executed"), true);
+});
+
+test("replay mismatch outranks evaluator success", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-5",
+    startedAtUnix: 100,
+    finishedAtUnix: 101,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence({ replayMatched: false }),
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+  });
+
+  assert.equal(record.status, "invalid_world_state");
+});
+
+test("evaluator hard failure is retained in run record", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-6",
+    startedAtUnix: 100,
+    finishedAtUnix: 101,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    evaluation: evaluation({
+      hardPass: false,
+      hardFailureCount: 1,
+      hardFailures: [{ code: "missing_expected_action" }],
+    }),
+    deliveryDecision: delivery({ decision: "suppress", reason: "shadow_evaluation_failed" }),
+  });
+
+  assert.equal(record.status, "evaluation_failed");
+  assert.deepEqual(record.evaluation.hardFailureCodes, ["missing_expected_action"]);
+});
