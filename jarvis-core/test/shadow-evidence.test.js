@@ -79,7 +79,7 @@ function fixture({ freshness = "fresh", timestampUnix = 2_000_100_000, ageSecond
   return { plan, brief, replay, database };
 }
 
-test("evidence fingerprint ignores generated time and age-only drift", () => {
+test("semantic fingerprint ignores generated time and age-only drift", () => {
   const firstFixture = fixture({ ageSeconds: 60 });
   const secondFixture = fixture({ ageSeconds: 120 });
 
@@ -92,12 +92,13 @@ test("evidence fingerprint ignores generated time and age-only drift", () => {
     ...secondFixture,
   });
 
-  assert.equal(first.contentFingerprint, second.contentFingerprint);
+  assert.equal(first.semanticFingerprint, second.semanticFingerprint);
+  assert.equal(first.evidenceFingerprint, second.evidenceFingerprint);
   assert.equal(first.worldStateDigest, "abc123");
   assert.equal(first.replayMatched, true);
 });
 
-test("meaningful action deadline change changes fingerprint", () => {
+test("meaningful action deadline change changes both fingerprints", () => {
   const first = buildAcademicShadowEvidence({
     generatedAtUnix: 2_000_000_000,
     ...fixture({ timestampUnix: 2_000_100_000 }),
@@ -107,10 +108,11 @@ test("meaningful action deadline change changes fingerprint", () => {
     ...fixture({ timestampUnix: 2_000_100_001 }),
   });
 
-  assert.notEqual(first.contentFingerprint, second.contentFingerprint);
+  assert.notEqual(first.semanticFingerprint, second.semanticFingerprint);
+  assert.notEqual(first.evidenceFingerprint, second.evidenceFingerprint);
 });
 
-test("freshness state change changes fingerprint even when World State digest is identical", () => {
+test("freshness state change changes semantic fingerprint even when World State digest is identical", () => {
   const first = buildAcademicShadowEvidence({
     generatedAtUnix: 2_000_000_000,
     ...fixture({ freshness: "fresh" }),
@@ -123,10 +125,32 @@ test("freshness state change changes fingerprint even when World State digest is
   });
 
   assert.equal(first.worldStateDigest, second.worldStateDigest);
-  assert.notEqual(first.contentFingerprint, second.contentFingerprint);
+  assert.notEqual(first.semanticFingerprint, second.semanticFingerprint);
 });
 
-test("replay divergence changes fingerprint and is preserved as evidence", () => {
+test("audit-only run counters change evidence fingerprint but preserve semantic dedup fingerprint", () => {
+  const firstFixture = fixture();
+  const secondFixture = fixture();
+  secondFixture.database = {
+    ...secondFixture.database,
+    runs: secondFixture.database.runs + 1,
+    scopeCommits: secondFixture.database.scopeCommits + 1,
+  };
+  secondFixture.replay = {
+    ...secondFixture.replay,
+    actualDigest: "new-audit-digest",
+    expectedDigest: "new-audit-digest",
+  };
+
+  const first = buildAcademicShadowEvidence({ generatedAtUnix: 2_000_000_000, ...firstFixture });
+  const second = buildAcademicShadowEvidence({ generatedAtUnix: 2_000_000_100, ...secondFixture });
+
+  assert.equal(first.semanticFingerprint, second.semanticFingerprint);
+  assert.notEqual(first.evidenceFingerprint, second.evidenceFingerprint);
+  assert.notEqual(first.worldStateDigest, second.worldStateDigest);
+});
+
+test("replay divergence changes evidence fingerprint and is preserved as evidence without inventing semantic change", () => {
   const goodFixture = fixture();
   const badFixture = fixture();
   badFixture.replay = {
@@ -140,5 +164,6 @@ test("replay divergence changes fingerprint and is preserved as evidence", () =>
 
   assert.equal(good.replayMatched, true);
   assert.equal(bad.replayMatched, false);
-  assert.notEqual(good.contentFingerprint, bad.contentFingerprint);
+  assert.equal(good.semanticFingerprint, bad.semanticFingerprint);
+  assert.notEqual(good.evidenceFingerprint, bad.evidenceFingerprint);
 });
