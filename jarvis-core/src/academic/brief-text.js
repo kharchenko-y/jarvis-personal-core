@@ -6,11 +6,14 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   lines.push(`Coverage: ${coverageText(brief.coverage)}`);
   lines.push("");
   lines.push(`Courses: ${brief.summary.activeCourses} | Assignments: ${brief.summary.totalAssignments} | Action required: ${brief.summary.actionRequired} | Complete: ${brief.summary.studentComplete} | Active quizzes: ${brief.summary.activeQuizzes}`);
-  lines.push(`Attention: overdue ${brief.attention.overdueAssignments}, due within 24h ${brief.attention.assignmentsDueWithin24Hours}, undated ${brief.attention.undatedActions}, quiz closing within 24h ${brief.attention.quizzesClosingWithin24Hours}, source conflicts ${brief.attention.sourceConflicts}`);
+  lines.push(`Attention: overdue ${brief.attention.overdueAssignments}, due within 24h ${brief.attention.assignmentsDueWithin24Hours}, undated ${brief.attention.undatedActions}, quiz closing within 24h ${brief.attention.quizzesClosingWithin24Hours}, announcements within 24h ${brief.attention.announcementsWithin24Hours ?? 0}, source conflicts ${brief.attention.sourceConflicts}`);
 
   if (brief.activityCompletion && brief.coverage?.activityCompletion) {
     const c = brief.activityCompletion;
     lines.push(`Moodle completion signal: tracked ${c.totalTracked}, incomplete ${c.incomplete}, complete ${c.complete}, passed ${c.passed}, failed ${c.failed}, unknown ${c.unknown} (manual ${c.manual}, automatic ${c.automatic}).`);
+  }
+  if (brief.coverage?.announcements) {
+    lines.push(`Moodle announcements signal: recent ${brief.summary.recentAnnouncements ?? 0}, within 24h ${brief.summary.announcementsWithin24Hours ?? 0}, within 7d ${brief.summary.announcementsWithin7Days ?? 0}.`);
   }
 
   lines.push("");
@@ -28,6 +31,17 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   } else {
     for (const item of brief.undatedActions) {
       lines.push(`  - ${item.courseName}: ${item.name}${futureOpenText(item, brief.generatedAtUnix, locale)}`);
+    }
+  }
+
+  if (Array.isArray(brief.recentAnnouncements) && brief.recentAnnouncements.length > 0) {
+    lines.push("");
+    lines.push("Recent announcements:");
+    for (const item of brief.recentAnnouncements) {
+      const whenUnix = Number.isInteger(item.modifiedUnix) ? item.modifiedUnix : item.createdUnix;
+      const when = Number.isInteger(whenUnix) ? formatUnix(whenUnix, locale) : "unknown time";
+      lines.push(`  - ${when} | ${item.courseName}: ${item.title}`);
+      if (item.messagePreview) lines.push(`    ${item.messagePreview}`);
     }
   }
 
