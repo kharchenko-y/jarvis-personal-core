@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { openStore } from "../src/store.js";
 
-test("v1 database migrates to projection schema without inventing current state", (t) => {
+test("v1 database migrates to replay schema without inventing current state", (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-v1-migration-"));
   const dbPath = path.join(directory, "state.sqlite");
   const legacy = new DatabaseSync(dbPath);
@@ -74,9 +74,10 @@ test("v1 database migrates to projection schema without inventing current state"
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  assert.equal(store.getStatus().schemaVersion, 2);
+  assert.equal(store.getStatus().schemaVersion, 3);
   assert.equal(store.integrityCheck(), "ok");
   assert.equal(store.countCurrentEntities(), 0);
+  assert.equal(store.countScopeCommits(), 0);
   assert.deepEqual(
     store.getProjectionScope({ sourceType: "vu_moodle", sourceAccount: "emokymai.vu.lt", scope: "active_courses" }),
     { status: "uninitialized", lastCompleteRunId: null, updatedAt: null },
