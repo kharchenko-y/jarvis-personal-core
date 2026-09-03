@@ -33,7 +33,7 @@ export function buildCalendarSchedule({
       cancelled.push(item);
       continue;
     }
-    if (timing === "ended") {
+    if (timing === "ended" || timing === "all_day_ended") {
       ended.push(item);
       continue;
     }
@@ -41,7 +41,7 @@ export function buildCalendarSchedule({
       unknown.push(item);
       continue;
     }
-    if (timing === "all_day") {
+    if (timing === "all_day_current" || timing === "all_day_upcoming") {
       allDay.push(item);
       continue;
     }
@@ -51,7 +51,7 @@ export function buildCalendarSchedule({
   timed.sort(compareTimed);
   allDay.sort(compareAllDay);
   cancelled.sort(compareProviderKey);
-  ended.sort(compareTimed);
+  ended.sort(compareEnded);
   unknown.sort(compareProviderKey);
 
   const conflicts = detectTimedCalendarConflicts(timed);
@@ -62,6 +62,8 @@ export function buildCalendarSchedule({
       totalInput: occurrences.length,
       timedVisible: timed.length,
       allDayVisible: allDay.length,
+      allDayCurrent: allDay.filter((item) => item.timing === "all_day_current").length,
+      allDayUpcoming: allDay.filter((item) => item.timing === "all_day_upcoming").length,
       cancelled: cancelled.length,
       ended: ended.length,
       unknown: unknown.length,
@@ -139,6 +141,12 @@ function compareAllDay(left, right) {
   return String(left.startDate || "").localeCompare(String(right.startDate || ""))
     || String(left.endDateExclusive || "").localeCompare(String(right.endDateExclusive || ""))
     || compareProviderKey(left, right);
+}
+
+function compareEnded(left, right) {
+  if (left.allDay && right.allDay) return compareAllDay(left, right);
+  if (!left.allDay && !right.allDay) return compareTimed(left, right);
+  return left.allDay ? 1 : -1;
 }
 
 function compareProviderKey(left, right) {
