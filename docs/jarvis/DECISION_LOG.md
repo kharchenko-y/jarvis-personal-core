@@ -148,3 +148,35 @@ Date basis: `Europe/Vilnius`.
 - **Reason:** Future modules must reuse shared state and policy without forcing a rewrite or coupling themselves to one model/provider.
 - **Consequences:** New functionality has an explicit integration contract and cannot bypass policy or self-promote arbitrary Internet code.
 - **Reversibility:** Architectural; intentionally expensive to weaken.
+
+## ADR-015 — Complete-scope commit journal for deterministic replay
+
+- **Status:** Accepted and verified
+- **Date:** 2026-09-04
+- **Context:** Observation events alone cannot reproduce duplicate-only refresh metadata such as fresh evidence/checkpoints because unchanged content intentionally creates no new observation event.
+- **Decision:** Schema v3 adds append-only `scope_commit` plus `scope_commit_member` snapshots for every successful complete-scope commit. Existing v2 state migrates as explicit `migration_baseline` commits.
+- **Reason:** Rebuild must reproduce the exact projection/checkpoint state rather than only approximately reconstruct entity membership.
+- **Consequences:** Projection state is now deterministically replayable while observation history remains immutable; migration baselines are explicitly distinguished from historical provider observations.
+- **Verification:** Windows snapshot rebuild reproduced 8 scopes / 227 entities with identical before/expected/after digest and byte-identical Academic Brief.
+- **Reversibility:** Schema migration is forward-oriented; rollback uses verified pre-migration backup rather than destructive down-migration.
+
+## ADR-016 — Query-time freshness does not mutate provider history
+
+- **Status:** Accepted and verified
+- **Date:** 2026-09-04
+- **Context:** A structurally verified projection can become too old for current planning without any provider failure.
+- **Decision:** Keep provider projection status separate from `academic-v1` query-time freshness. TTL expiration is derived from the last successful checkpoint and never rewrites projections, journals or replay commits.
+- **Reason:** `stale because refresh failed` and `expired because time passed` are different facts and must remain distinguishable.
+- **Consequences:** `coverage.assignments=verified` may coexist with `sourceFreshness.assignments=expired`; optional fast signals may expire without degrading core workload freshness.
+- **Verification:** Windows freshness checkpoint passed 168/168 and preserved the replay digest and all database counters.
+- **Reversibility:** Policy TTLs can be versioned/recalibrated without migrating source facts.
+
+## ADR-017 — Shadow planning precedes shadow execution
+
+- **Status:** Accepted as Phase 3 implementation rule
+- **Date:** 2026-09-04
+- **Context:** Freshness can identify sources that need revalidation, but a due refresh is not itself authorization to use the network. Capability/course/assignment refreshes can also change downstream source eligibility and IDs.
+- **Decision:** Implement an offline dry-run refresh planner before any automatic shadow runner. The planner must expose `executionAuthorized=false`, capability blocks, dependencies and mandatory replan boundaries after capabilities, courses and assignments refresh.
+- **Reason:** Prevents TTL logic from silently becoming autonomous account access and prevents a runner from executing a stale plan after authoritative prerequisites change.
+- **Consequences:** The first Phase 3 orchestration artifact is `current:moodle:shadow-plan`; automatic network execution remains disabled until the planner contract is verified.
+- **Reversibility:** Fully reversible; it only adds a conservative boundary.
