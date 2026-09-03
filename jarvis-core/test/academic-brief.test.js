@@ -147,3 +147,19 @@ test("display limits do not undercount undated academic work", () => {
   assert.equal(brief.attention.undatedActions, 3);
   assert.equal(brief.undatedActions.length, 1);
 });
+
+test("runtime-denied gradebook is a limitation without degrading verified workload freshness", () => {
+  const brief = buildAcademicBrief({
+    nowUnix,
+    capabilitySnapshot: capabilities("available"),
+    runtimeCapabilities: {
+      grades: { status: "denied", lastRun: { errorCode: "nopermissions" } },
+    },
+    projections: verifiedProjections({ grades: { status: "uninitialized" } }),
+  });
+
+  assert.equal(brief.freshness, "verified");
+  assert.equal(brief.coverage.grades, "runtime_denied");
+  assert.equal(brief.limitations.some((item) => item.source === "grades" && item.code === "runtime_capability_denied"), true);
+  assert.equal(brief.limitations.some((item) => item.source === "grades" && item.code === "projection_uninitialized"), false);
+});
