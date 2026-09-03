@@ -1,0 +1,175 @@
+import { sha256 } from "../canonical.js";
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const EVENT_STATUSES = new Set(["confirmed", "tentative", "cancelled"]);
+
+export function normalizeGoogleCalendarOccurrence(event, {
+  calendarId,
+  calendarName = null,
+} = {}) {
+  if (!event || typeof event !== "object") throw new CalendarOccurrenceError("Calendar event payload is invalid", "invalid_calendar_event_shape");
+  if (!calendarId || typeof calendarId !== "string") throw new TypeError("calendarId is required");
+  if (!event.id || typeof event.id !== "string") throw new CalendarOccurrenceError("Calendar event id is missing", "invalid_calendar_event_shape");
+
+  const timing = normalizeTiming(event.start, event.end);
+  const originalStart = normalizeOriginalStart(event.originalStartTime);
+  const status = EVENT_STATUSES.has(event.status) ? event.status : "unknown";
+  const selfAttendee = Array.isArray(event.attendees)
+    ? event.attendees.find((attendee) => attendee?.self === true)
+    : null;
+  const updatedUnix = parseOptionalDateTime(event.updated, "updated");
+  const occurrenceIdentity = originalStart.identity || timing.identity;
+  const providerKey = `${calendarId}:${event.id}:${occurrenceIdentity}`;
+
+  return Object.freeze({
+    providerKey,
+    calendarId,
+    calendarName: stringOrNull(calendarName),
+    eventId: event.id,
+    recurringEventId: stringOrNull(event.recurringEventId),
+    originalStartDateTime: originalStart.dateTime,
+    originalStartDate: originalStart.date,
+    summary: stringOrNull(event.summary),
+    location: stringOrNull(event.location),
+    status,
+    eventType: stringOrNull(event.eventType),
+    transparency: event.transparency === "transparent" ? "transparent" : event.transparency === "opaque" ? "opaque" : null,
+    visibility: stringOrNull(event.visibility),
+    htmlLink: safeHttpUrl(event.htmlLink),
+    allDay: timing.allDay,
+    startsUnix: timing.startsUnix,
+    endsUnix: timing.endsUnix,
+    startDate: timing.startDate,
+    endDateExclusive: timing.endDateExclusive,
+    startDateTime: timing.startDateTime,
+    endDateTime: timing.endDateTime,
+    startTimeZone: timing.startTimeZone,
+    endTimeZone: timing.endTimeZone,
+    selfResponseStatus: stringOrNull(selfAttendee?.responseStatus),
+    organizerSelf: event.organizer?.self === true ? true : event.organizer ? false : null,
+    sourceUpdatedUnix: updatedUnix,
+    descriptionHash: typeof event.description === "string" && event.description.length > 0
+      ? sha256(normalizeText(event.description))
+      : null,
+  });
+}
+
+export function calendarOccurrenceTiming(occurrence, nowUnix) {
+  if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
+  if (occurrence?.status === "cancelled") return "cancelled";
+  if (occurrence?.allDay) return "all_day";
+  if (!Number.isInteger(occurrence?.startsUnix) || !Number.isInteger(occurrence?.endsUnix)) return "unknown";
+  if (occurrence.endsUnix <= nowUnix) return "ended";
+  if (occurrence.startsUnix <= nowUnix) return "ongoing";
+  if (occurrence.startsUnix <= nowUnix + 86_400) return "starts_within_24h";
+  return "upcoming";
+}
+
+export function isBlockingCalendarOccurrence(occurrence) {
+  if (!occurrence || occurrence.status === "cancelled") return false;
+  return occurrence.transparency !== "transparent";
+}
+
+export class CalendarOccurrenceError extends Error {
+  constructor(message, code = "calendar_occurrence_error") {
+    super(message);
+    this.name = "CalendarOccurrenceError";
+    this.code = code;
+  }
+}
+
+function normalizeTiming(start, end) {
+  if (!start || typeof start !== "object" || !end || typeof end !== "object") {
+    throw new CalendarOccurrenceError("Calendar start/end is missing", "invalid_calendar_event_shape");
+  }
+
+  if (typeof start.date === "string" || typeof end.date === "string") {
+    if (!DATE_RE.test(start.date || "") || !DATE_RE.test(end.date || "")) {
+      throw new CalendarOccurrenceError("All-day calendar dates are malformed", "invalid_calendar_all_day_date");
+    }
+    if (end.date <= start.date) {
+      throw new CalendarOccurrenceError("All-day calendar end date must be exclusive and after start date", "invalid_calendar_all_day_range");
+    }
+    return {
+      allDay: true,
+      startsUnix: null,
+      endsUnix: null,
+      startDate: start.date,
+      endDateExclusive: end.date,
+      startDateTime: null,
+      endDateTime: null,
+      startTimeZone: stringOrNull(start.timeZone),
+      endTimeZone: stringOrNull(end.timeZone),
+      identity: `date:${start.date}`,
+    };
+  }
+
+  if (typeof start.dateTime !== "string" || typeof end.dateTime !== "string") {
+    throw new CalendarOccurrenceError("Timed calendar event requires dateTime start/end", "invalid_calendar_event_shape");
+  }
+  const startsUnix = parseRequiredDateTime(start.dateTime, "start.dateTime");
+  const endsUnix = parseRequiredDateTime(end.dateTime, "end.dateTime");
+  if (endsUnix <= startsUnix) {
+    throw new CalendarOccurrenceError("Timed calendar event end must be after start", "invalid_calendar_time_range");
+  }
+  return {
+    allDay: false,
+    startsUnix,
+    endsUnix,
+    startDate: null,
+    endDateExclusive: null,
+    startDateTime: start.dateTime,
+    endDateTime: end.dateTime,
+    startTimeZone: stringOrNull(start.timeZone),
+    endTimeZone: stringOrNull(end.timeZone),
+    identity: `time:${start.dateTime}`,
+  };
+}
+
+function normalizeOriginalStart(value) {
+  if (!value || typeof value !== "object") return { identity: null, dateTime: null, date: null };
+  if (typeof value.dateTime === "string") {
+    parseRequiredDateTime(value.dateTime, "originalStartTime.dateTime");
+    return { identity: `original-time:${value.dateTime}`, dateTime: value.dateTime, date: null };
+  }
+  if (typeof value.date === "string") {
+    if (!DATE_RE.test(value.date)) throw new CalendarOccurrenceError("Recurring original all-day date is malformed", "invalid_calendar_original_start");
+    return { identity: `original-date:${value.date}`, dateTime: null, date: value.date };
+  }
+  throw new CalendarOccurrenceError("Recurring original start is malformed", "invalid_calendar_original_start");
+}
+
+function parseRequiredDateTime(value, field) {
+  const millis = Date.parse(value);
+  if (!Number.isFinite(millis)) throw new CalendarOccurrenceError(`Calendar ${field} is malformed`, "invalid_calendar_datetime");
+  return Math.floor(millis / 1000);
+}
+
+function parseOptionalDateTime(value, field) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseRequiredDateTime(value, field);
+}
+
+function safeHttpUrl(value) {
+  if (typeof value !== "string" || value.length === 0) return null;
+  try {
+    const url = new URL(value);
+    if (!new Set(["http:", "https:"]).has(url.protocol)) return null;
+    url.username = "";
+    url.password = "";
+    for (const key of [...url.searchParams.keys()]) {
+      if (/token|key|auth|secret/i.test(key)) url.searchParams.delete(key);
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeText(value) {
+  return value.replace(/\r\n?/g, "\n").trim();
+}
+
+function stringOrNull(value) {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
