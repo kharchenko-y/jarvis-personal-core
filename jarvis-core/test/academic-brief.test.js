@@ -44,10 +44,18 @@ test("academic brief merges outstanding work, quizzes, conflicts, and coverage c
         name: "Already sent",
         dueUnix: nowUnix + 3 * 86_400,
       },
+      {
+        id: 40,
+        courseId: 1,
+        courseName: "Course A",
+        name: "Undated action",
+        allowsSubmissionsFromUnix: nowUnix - 86_400,
+      },
     ],
     submissionStates: [
       { assignmentId: 10, completionState: "not_submitted", providerStatus: "new", graded: false },
       { assignmentId: 20, completionState: "submitted", providerStatus: "submitted", graded: false },
+      { assignmentId: 40, completionState: "not_submitted", providerStatus: "new", graded: false },
     ],
     quizzes: [{
       id: 30,
@@ -65,14 +73,19 @@ test("academic brief merges outstanding work, quizzes, conflicts, and coverage c
   assert.equal(brief.freshness, "verified");
   assert.equal(brief.coverage.calendar, "unavailable");
   assert.equal(brief.summary.activeCourses, 2);
-  assert.equal(brief.summary.totalAssignments, 2);
-  assert.equal(brief.summary.actionRequired, 1);
+  assert.equal(brief.summary.totalAssignments, 3);
+  assert.equal(brief.summary.actionRequired, 2);
   assert.equal(brief.summary.studentComplete, 1);
+  assert.equal(brief.summary.undatedActionRequired, 1);
   assert.equal(brief.summary.activeQuizzes, 1);
   assert.equal(brief.summary.quizzesClosingWithin24Hours, 1);
   assert.equal(brief.summary.sourceConflictCandidates, 1);
   assert.equal(brief.nextItems[0].kind, "quiz");
   assert.equal(brief.nextItems.some((item) => item.id === 20), false);
+  assert.equal(brief.nextItems.some((item) => item.id === 40), false);
+  assert.deepEqual(brief.undatedActions.map((item) => item.id), [40]);
+  assert.equal(brief.undatedActions[0].timestampUnix, null);
+  assert.equal(brief.undatedActions[0].opensUnix, nowUnix - 86_400);
   assert.equal(brief.sourceConflicts[0].assignmentId, 10);
   assert.equal(brief.limitations.some((item) => item.code === "capability_unavailable"), true);
 });
@@ -100,10 +113,12 @@ test("uninitialized projection keeps the brief incomplete and horizon filtering 
     assignments: [
       { id: 1, courseId: 1, courseName: "C", name: "Soon", dueUnix: nowUnix + 2 * 86_400 },
       { id: 2, courseId: 1, courseName: "C", name: "Later", dueUnix: nowUnix + 20 * 86_400 },
+      { id: 3, courseId: 1, courseName: "C", name: "No date", allowsSubmissionsFromUnix: nowUnix - 86_400 },
     ],
     submissionStates: [
       { assignmentId: 1, completionState: "not_submitted", providerStatus: "new" },
       { assignmentId: 2, completionState: "not_submitted", providerStatus: "new" },
+      { assignmentId: 3, completionState: "not_submitted", providerStatus: "new" },
     ],
     quizzes: [],
     capabilitySnapshot: capabilities("available"),
@@ -112,5 +127,6 @@ test("uninitialized projection keeps the brief incomplete and horizon filtering 
 
   assert.equal(brief.freshness, "incomplete");
   assert.deepEqual(brief.nextItems.map((item) => item.id), [1]);
+  assert.deepEqual(brief.undatedActions.map((item) => item.id), [3]);
   assert.equal(brief.limitations.some((item) => item.source === "quizzes" && item.code === "projection_uninitialized"), true);
 });
