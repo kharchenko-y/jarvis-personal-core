@@ -6,7 +6,7 @@ const nowUnix = 2_000_000_000;
 
 function source(state, requiredForWorkload, expiresAtUnix = nowUnix + 3_600) {
   return {
-    scope: `scope-${Math.random()}`,
+    scope: "fixture_scope",
     class: requiredForWorkload ? "workload" : "signal",
     maxAgeSeconds: 3_600,
     requiredForWorkload,
