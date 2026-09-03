@@ -1,5 +1,6 @@
 import { buildAcademicBrief } from "../academic/brief.js";
 import { renderAcademicBriefText } from "../academic/brief-text.js";
+import { deriveCourseUpdateFact } from "../academic/course-updates.js";
 import { loadConfig } from "../config.js";
 import { getRuntimeCapabilityEvidence } from "../runtime-capabilities.js";
 import { openStore } from "../store.js";
@@ -20,6 +21,7 @@ try {
     grades: identity(account, "active_grade_items"),
     activityCompletion: identity(account, "activity_completion_states"),
     announcements: identity(account, "recent_announcements"),
+    courseUpdates: identity(account, "recent_course_updates"),
   };
 
   const projections = Object.fromEntries(
@@ -39,6 +41,12 @@ try {
   }).map((entity) => entity.payload);
   const announcements = store.getCurrentEntities({ ...identities.announcements, entityType: "academic_announcement" })
     .map((entity) => entity.payload);
+  const courseUpdates = store.getCurrentEntities({ ...identities.courseUpdates, entityType: "academic_course_update" })
+    .map(deriveCourseUpdateFact);
+  const courseUpdateCoverageGaps = store.getCurrentEntities({
+    ...identities.courseUpdates,
+    entityType: "academic_course_update_gap",
+  }).map((entity) => entity.payload);
   const capabilitySnapshot = store.getCurrentEntities({ ...identities.capabilities, entityType: "source_capability_snapshot" })[0]?.payload || null;
   const runtimeCapabilities = {
     grades: getRuntimeCapabilityEvidence({
@@ -56,6 +64,8 @@ try {
     quizzes,
     activityCompletionStates,
     announcements,
+    courseUpdates,
+    courseUpdateCoverageGaps,
     capabilitySnapshot,
     runtimeCapabilities,
     projections,
@@ -77,6 +87,7 @@ try {
       summary: brief.summary,
       attention: brief.attention,
       activityCompletion: brief.activityCompletion,
+      courseUpdates: brief.courseUpdates,
       recentAnnouncements: brief.recentAnnouncements.map(formatAnnouncement),
       nextItems: brief.nextItems.map(formatItem),
       undatedActions: brief.undatedActions.map(formatItem),
