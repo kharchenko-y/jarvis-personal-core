@@ -71,11 +71,22 @@ test("untried and transient failures remain non-authoritative runtime evidence",
   assert.equal(effectiveCapabilityStatus("available", transient), "advertised");
 });
 
-test("capabilities without a mapped source scope remain untracked", () => {
+test("announcements use the recent-announcements runtime scope", () => {
   const runtime = getRuntimeCapabilityEvidence({
     store: storeWithRun(null),
     sourceAccount: "emokymai.vu.lt",
     capability: "announcements",
+  });
+  assert.equal(runtime.status, "unproven");
+  assert.equal(runtime.scope, "recent_announcements");
+  assert.equal(effectiveCapabilityStatus("available", runtime), "advertised");
+});
+
+test("capabilities without a mapped source scope remain untracked", () => {
+  const runtime = getRuntimeCapabilityEvidence({
+    store: storeWithRun(null),
+    sourceAccount: "emokymai.vu.lt",
+    capability: "course_contents",
   });
   assert.equal(runtime.status, "untracked");
   assert.equal(runtime.scope, null);
