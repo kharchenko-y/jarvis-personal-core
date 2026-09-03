@@ -1,5 +1,5 @@
 import { loadConfig } from "../config.js";
-import { effectiveCapabilityStatus, getRuntimeCapabilityEvidence } from "../runtime-capabilities.js";
+import { buildEffectiveCapabilityView } from "../runtime-capabilities.js";
 import { openStore } from "../store.js";
 
 let store;
@@ -14,24 +14,12 @@ try {
   store = openStore(config.dbPath);
   const projection = store.getProjectionScope(identity);
   const snapshot = store.getCurrentEntities({ ...identity, entityType: "source_capability_snapshot" })[0] || null;
-  const effectiveCapabilities = snapshot?.payload?.capabilities
-    ? Object.fromEntries(Object.entries(snapshot.payload.capabilities).map(([name, providerState]) => {
-      const runtime = getRuntimeCapabilityEvidence({
-        store,
-        sourceType: identity.sourceType,
-        sourceAccount: identity.sourceAccount,
-        capability: name,
-      });
-      return [name, {
-        advertisedStatus: providerState?.status || "unknown",
-        effectiveStatus: effectiveCapabilityStatus(providerState?.status, runtime),
-        missingFunctions: providerState?.missing_functions || [],
-        runtimeStatus: runtime.status,
-        runtimeScope: runtime.scope,
-        lastRuntimeRun: runtime.lastRun,
-      }];
-    }))
-    : {};
+  const effectiveCapabilities = buildEffectiveCapabilityView({
+    store,
+    snapshot: snapshot?.payload || null,
+    sourceType: identity.sourceType,
+    sourceAccount: identity.sourceAccount,
+  });
 
   process.stdout.write(`${JSON.stringify({
     instanceId: config.instanceId,
