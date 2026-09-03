@@ -21,7 +21,9 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   if (brief.undatedActions.length === 0) {
     lines.push("  None.");
   } else {
-    for (const item of brief.undatedActions) lines.push(`  - ${item.courseName}: ${item.name}${futureOpenText(item, locale)}`);
+    for (const item of brief.undatedActions) {
+      lines.push(`  - ${item.courseName}: ${item.name}${futureOpenText(item, brief.generatedAtUnix, locale)}`);
+    }
   }
 
   if (brief.sourceConflicts.length > 0) {
@@ -54,10 +56,9 @@ function datedItemLine(item, locale) {
   return `- ${when} | ${label} | ${item.courseName}: ${item.name}`;
 }
 
-function futureOpenText(item, locale) {
-  if (!Number.isInteger(item.opensUnix)) return "";
-  const now = Math.floor(Date.now() / 1000);
-  return item.opensUnix > now ? ` (opens ${formatUnix(item.opensUnix, locale)})` : "";
+function futureOpenText(item, generatedAtUnix, locale) {
+  if (!Number.isInteger(item.opensUnix) || !Number.isInteger(generatedAtUnix)) return "";
+  return item.opensUnix > generatedAtUnix ? ` (opens ${formatUnix(item.opensUnix, locale)})` : "";
 }
 
 function formatUnix(unix, locale) {
