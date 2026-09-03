@@ -259,12 +259,6 @@ function expectedScopeFromCommit(db, commit) {
 
   return {
     identity,
-    commit: {
-      id: Number(commit.id),
-      runId: commit.run_id,
-      kind: commit.commit_kind,
-      maxEventId: Number(commit.max_event_id),
-    },
     projection: {
       status: projectionStatus,
       lastCompleteRunId: commit.run_id,
