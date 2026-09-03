@@ -1,0 +1,175 @@
+import { buildAcademicWorkState } from "./work-state.js";
+import { quizTiming } from "./quizzes.js";
+import { detectAssignmentDeadlineConflict } from "./source-conflicts.js";
+
+export function buildAcademicBrief({
+  courses = [],
+  assignments = [],
+  submissionStates = [],
+  quizzes = [],
+  capabilitySnapshot = null,
+  projections = {},
+  nowUnix,
+  horizonDays = 14,
+  maxItems = 12,
+}) {
+  if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
+  if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) {
+    throw new RangeError("horizonDays must be between 1 and 90");
+  }
+  if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 100) {
+    throw new RangeError("maxItems must be between 1 and 100");
+  }
+
+  const work = buildAcademicWorkState({ assignments, submissionStates, nowUnix });
+  const assignmentById = new Map(assignments.map((assignment) => [String(assignment.id), assignment]));
+  const conflicts = assignments
+    .map((assignment) => ({ assignment, conflict: detectAssignmentDeadlineConflict(assignment) }))
+    .filter(({ conflict }) => conflict)
+    .map(({ assignment, conflict }) => ({
+      assignmentId: assignment.id,
+      courseId: assignment.courseId,
+      courseName: assignment.courseName,
+      name: assignment.name,
+      conflict,
+    }));
+
+  const horizonEnd = nowUnix + horizonDays * 86_400;
+  const assignmentItems = work.outstanding.map((item) => ({
+    kind: "assignment",
+    id: item.assignmentId,
+    courseId: item.courseId,
+    courseName: item.courseName,
+    name: item.name,
+    actionState: item.actionState,
+    timing: item.timing,
+    timestampUnix: item.effectiveDeadlineUnix || item.allowsSubmissionsFromUnix || null,
+    effectiveDeadlineUnix: item.effectiveDeadlineUnix,
+    deadlineKind: item.deadlineKind,
+    completionState: item.completionState,
+    providerStatus: item.providerStatus,
+    sourceConflict: detectAssignmentDeadlineConflict(assignmentById.get(String(item.assignmentId))),
+  }));
+
+  const quizItems = quizzes
+    .map((quiz) => ({
+      kind: "quiz",
+      id: quiz.id,
+      courseId: quiz.courseId,
+      courseName: quiz.courseName,
+      name: quiz.name,
+      timing: quizTiming(quiz, nowUnix),
+      timestampUnix: quiz.closesUnix || quiz.opensUnix || null,
+      opensUnix: quiz.opensUnix || null,
+      closesUnix: quiz.closesUnix || null,
+      timeLimitSeconds: quiz.timeLimitSeconds ?? null,
+      attemptsAllowed: quiz.attemptsAllowed ?? null,
+    }))
+    .filter((quiz) => quiz.timing !== "closed_since_refresh");
+
+  const nextItems = [...assignmentItems, ...quizItems]
+    .filter((item) => item.timestampUnix === null || item.timestampUnix <= horizonEnd)
+    .sort(compareBriefItems)
+    .slice(0, maxItems);
+
+  const coverage = {
+    courses: projectionStatus(projections.courses),
+    assignments: projectionStatus(projections.assignments),
+    submissions: projectionStatus(projections.submissions),
+    quizzes: projectionStatus(projections.quizzes),
+    capabilities: projectionStatus(projections.capabilities),
+    calendar: capabilityStatus(capabilitySnapshot, "upcoming"),
+  };
+
+  const limitations = [];
+  if (coverage.calendar === "unavailable") {
+    limitations.push({
+      source: "moodle_calendar",
+      code: "capability_unavailable",
+      message: "Moodle calendar upcoming events are unavailable to the current token; absence from this brief does not prove that no calendar-only event exists.",
+    });
+  } else if (coverage.calendar === "unknown") {
+    limitations.push({
+      source: "moodle_calendar",
+      code: "capability_unknown",
+      message: "Moodle calendar capability is unknown; calendar-only events are not represented with verified coverage.",
+    });
+  }
+  for (const [source, status] of Object.entries(coverage)) {
+    if (source === "calendar") continue;
+    if (status === "stale" || status === "uninitialized") {
+      limitations.push({
+        source,
+        code: status === "stale" ? "projection_stale" : "projection_uninitialized",
+        message: `${source} projection is ${status}.`,
+      });
+    }
+  }
+
+  return {
+    generatedAtUnix: nowUnix,
+    horizonDays,
+    freshness: combinedFreshness(coverage),
+    coverage,
+    summary: {
+      activeCourses: courses.length,
+      totalAssignments: work.summary.totalAssignments,
+      actionRequired: work.summary.actionRequired,
+      studentComplete: work.summary.studentComplete,
+      manualCheck: work.summary.manualCheck,
+      unknownWork: work.summary.unknown,
+      overdueActionRequired: work.summary.overdueActionRequired,
+      dueWithin24HoursActionRequired: work.summary.dueWithin24HoursActionRequired,
+      activeQuizzes: quizItems.length,
+      quizzesClosingWithin24Hours: quizItems.filter((quiz) => quiz.timing === "closing_within_24h").length,
+      sourceConflictCandidates: conflicts.length,
+    },
+    attention: {
+      overdueAssignments: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "overdue_open").length,
+      assignmentsDueWithin24Hours: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "due_within_24h").length,
+      quizzesClosingWithin24Hours: quizItems.filter((item) => item.timing === "closing_within_24h").length,
+      sourceConflicts: conflicts.length,
+    },
+    nextItems,
+    sourceConflicts: conflicts,
+    limitations,
+  };
+}
+
+function projectionStatus(projection) {
+  const status = projection?.status;
+  return ["verified", "stale", "uninitialized"].includes(status) ? status : "uninitialized";
+}
+
+function capabilityStatus(snapshot, capability) {
+  const status = snapshot?.capabilities?.[capability]?.status;
+  return ["available", "unavailable", "unknown"].includes(status) ? status : "unknown";
+}
+
+function combinedFreshness(coverage) {
+  const projectionStatuses = [coverage.courses, coverage.assignments, coverage.submissions, coverage.quizzes, coverage.capabilities];
+  if (projectionStatuses.includes("stale")) return "stale";
+  if (projectionStatuses.every((status) => status === "verified")) return "verified";
+  return "incomplete";
+}
+
+function compareBriefItems(left, right) {
+  const urgency = {
+    overdue_open: 0,
+    due_within_24h: 1,
+    closing_within_24h: 1,
+    open: 2,
+    upcoming: 3,
+    not_open_yet: 4,
+    open_no_close: 5,
+    no_due_date: 6,
+  };
+  return (urgency[left.timing] ?? 9) - (urgency[right.timing] ?? 9)
+    || timestampValue(left) - timestampValue(right)
+    || String(left.courseName || "").localeCompare(String(right.courseName || ""))
+    || String(left.name || "").localeCompare(String(right.name || ""));
+}
+
+function timestampValue(item) {
+  return Number.isInteger(item.timestampUnix) ? item.timestampUnix : Number.MAX_SAFE_INTEGER;
+}
