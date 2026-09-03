@@ -15,7 +15,7 @@ export function buildAcademicShadowEvidence({
   if (!replay || typeof replay !== "object") throw new TypeError("replay verification is required");
   if (!database || typeof database !== "object") throw new TypeError("database status is required");
 
-  const content = {
+  const semantic = {
     freshnessPolicyId: brief.freshnessPolicyId || plan.freshnessPolicyId || null,
     workloadFreshness: brief.freshness || plan.workloadFreshness || null,
     sourceFreshness: compactSourceFreshness(brief.sourceFreshness),
@@ -57,6 +57,9 @@ export function buildAcademicShadowEvidence({
         code: item.code,
       })),
     },
+  };
+
+  const audit = {
     replay: {
       matched: replay.matched === true,
       actualDigest: replay.actualDigest || null,
@@ -78,13 +81,18 @@ export function buildAcademicShadowEvidence({
     },
   };
 
+  const semanticFingerprint = sha256(semantic);
+  const evidenceFingerprint = sha256({ semanticFingerprint, audit });
+
   return Object.freeze({
     version: "shadow-evidence-v1",
     generatedAtUnix,
-    contentFingerprint: sha256(content),
+    semanticFingerprint,
+    evidenceFingerprint,
     worldStateDigest: replay.actualDigest || null,
     replayMatched: replay.matched === true,
-    content: Object.freeze(content),
+    semantic: Object.freeze(semantic),
+    audit: Object.freeze(audit),
   });
 }
 
