@@ -1,20 +1,24 @@
-export function effectiveDeadlineUnix(assignment) {
+export function effectiveDeadlineUnix(assignment, submissionState = null) {
+  if (Number.isInteger(submissionState?.extensionDueUnix) && submissionState.extensionDueUnix > 0) {
+    return submissionState.extensionDueUnix;
+  }
   if (Number.isInteger(assignment?.dueUnix) && assignment.dueUnix > 0) return assignment.dueUnix;
   if (Number.isInteger(assignment?.cutoffUnix) && assignment.cutoffUnix > 0) return assignment.cutoffUnix;
   return null;
 }
 
-export function deadlineKind(assignment) {
+export function deadlineKind(assignment, submissionState = null) {
+  if (Number.isInteger(submissionState?.extensionDueUnix) && submissionState.extensionDueUnix > 0) return "extension";
   if (Number.isInteger(assignment?.dueUnix) && assignment.dueUnix > 0) return "due";
   if (Number.isInteger(assignment?.cutoffUnix) && assignment.cutoffUnix > 0) return "cutoff";
   return null;
 }
 
-export function assignmentTiming(assignment, nowUnix) {
+export function assignmentTiming(assignment, nowUnix, submissionState = null) {
   if (assignment?.allowsSubmissionsFromUnix && assignment.allowsSubmissionsFromUnix > nowUnix) {
     return "not_open_yet";
   }
-  const deadlineUnix = effectiveDeadlineUnix(assignment);
+  const deadlineUnix = effectiveDeadlineUnix(assignment, submissionState);
   if (deadlineUnix === null) return "no_due_date";
   if (deadlineUnix < nowUnix) return "overdue_open";
   if (deadlineUnix - nowUnix <= 86_400) return "due_within_24h";
