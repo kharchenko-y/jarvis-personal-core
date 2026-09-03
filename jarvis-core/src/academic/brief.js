@@ -180,10 +180,9 @@ function compareBriefItems(left, right) {
 
 function compareUndatedActions(left, right) {
   const stateOrder = { action_required: 0, manual_check: 1, unknown: 2 };
-  const leftFutureOpen = Number.isInteger(left.opensUnix) && left.opensUnix > 0 ? left.opensUnix : Number.MAX_SAFE_INTEGER;
-  const rightFutureOpen = Number.isInteger(right.opensUnix) && right.opensUnix > 0 ? right.opensUnix : Number.MAX_SAFE_INTEGER;
+  const timingOrder = { no_due_date: 0, not_open_yet: 1 };
   return (stateOrder[left.actionState] ?? 9) - (stateOrder[right.actionState] ?? 9)
-    || leftFutureOpen - rightFutureOpen
+    || (timingOrder[left.timing] ?? 9) - (timingOrder[right.timing] ?? 9)
     || String(left.courseName || "").localeCompare(String(right.courseName || ""))
     || String(left.name || "").localeCompare(String(right.name || ""));
 }
