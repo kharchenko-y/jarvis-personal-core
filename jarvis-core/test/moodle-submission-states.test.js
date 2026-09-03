@@ -5,14 +5,14 @@ import {
   normalizeSubmissionState,
 } from "../src/adapters/moodle-submission-states.js";
 
-test("normalizes provider-recorded submission state without retaining plugin bodies", () => {
+test("normalizes provider-recorded submission state from Moodle lastattempt without retaining plugin bodies", () => {
   const item = normalizeSubmissionState({
     id: 42,
     courseId: 7,
     courseName: "Networks",
     name: "Lab 1",
   }, {
-    status: {
+    lastattempt: {
       submission: {
         id: 100,
         status: "submitted",
@@ -26,6 +26,7 @@ test("normalizes provider-recorded submission state without retaining plugin bod
       graded: true,
       gradingstatus: "graded",
       canedit: false,
+      caneditowner: false,
       cansubmit: false,
       extensionduedate: 3000,
       submissiondata: "must-not-be-retained",
@@ -54,12 +55,14 @@ test("normalizes provider-recorded submission state without retaining plugin bod
     graded: true,
     gradingStatus: "graded",
     canEdit: false,
+    canEditOwner: false,
     canSubmit: false,
     extensionDueUnix: 3000,
     gradeDisplay: "9.0",
     gradedUnix: 2500,
     warningCodes: ["example"],
   });
+  assert.equal(item.evidence.responseSection, "lastattempt");
   assert.equal(JSON.stringify(item).includes("secret.txt"), false);
   assert.equal(JSON.stringify(item).includes("must-not-be-retained"), false);
 });
@@ -73,7 +76,7 @@ test("preserves Moodle submission lifecycle states conservatively", () => {
     [null, "unknown"],
   ]) {
     const item = normalizeSubmissionState({ id: 1, courseId: 2, courseName: "C", name: "A" }, {
-      status: { submission: providerStatus ? { status: providerStatus } : null, graded: false },
+      lastattempt: { submission: providerStatus ? { status: providerStatus } : null, graded: false },
     });
     assert.equal(item.payload.completionState, expected);
   }
@@ -81,7 +84,7 @@ test("preserves Moodle submission lifecycle states conservatively", () => {
 
 test("graded status is represented separately from raw submission status", () => {
   const item = normalizeSubmissionState({ id: 1, courseId: 2, courseName: "C", name: "A" }, {
-    status: { submission: { status: "submitted" }, graded: true, gradingstatus: "graded" },
+    lastattempt: { submission: { status: "submitted" }, graded: true, gradingstatus: "graded" },
   });
   assert.equal(item.payload.providerStatus, "submitted");
   assert.equal(item.payload.completionState, "graded");
@@ -89,10 +92,17 @@ test("graded status is represented separately from raw submission status", () =>
 
 test("missing graded flag remains unknown instead of becoming false", () => {
   const item = normalizeSubmissionState({ id: 1, courseId: 2, courseName: "C", name: "A" }, {
-    status: {},
+    lastattempt: {},
   });
   assert.equal(item.payload.graded, null);
   assert.equal(item.payload.completionState, "unknown");
+});
+
+test("unrecognized Moodle submission response fails closed", () => {
+  assert.throws(
+    () => normalizeSubmissionState({ id: 1, courseId: 2, courseName: "C", name: "A" }, { status: {} }),
+    /lacks lastattempt/,
+  );
 });
 
 test("adapter skips assignments that explicitly require no submission", async () => {
@@ -106,7 +116,7 @@ test("adapter skips assignments that explicitly require no submission", async ()
     client: {
       async getAssignmentStatus(id) {
         calls.push(id);
-        return { status: { submission: { status: "new" }, graded: false } };
+        return { lastattempt: { submission: { status: "new" }, graded: false } };
       },
     },
   });
@@ -137,7 +147,7 @@ test("adapter enforces bounded concurrency", async () => {
         maxActive = Math.max(maxActive, active);
         await new Promise((resolve) => setTimeout(resolve, 5));
         active -= 1;
-        return { status: { submission: { status: "new" }, graded: false } };
+        return { lastattempt: { submission: { status: "new" }, graded: false } };
       },
     },
   });
