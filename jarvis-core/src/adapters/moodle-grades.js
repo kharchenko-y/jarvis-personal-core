@@ -8,23 +8,17 @@ export function createMoodleGradesAdapter({
   now = Date.now,
   concurrency = DEFAULT_CONCURRENCY,
 }) {
-  if (!client || typeof client.getGrades !== "function") {
-    throw new TypeError("Moodle client with grade reads is required");
-  }
+  if (!client || typeof client.getGrades !== "function") throw new TypeError("Moodle client with grade reads is required");
   if (!account) throw new TypeError("Moodle account identifier is required");
   if (!Array.isArray(courses)) throw new TypeError("Verified course projection is required");
   if (courses.length > MAX_COURSES) throw new RangeError(`Grade refresh is limited to ${MAX_COURSES} courses`);
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) {
-    throw new RangeError("Grade refresh concurrency must be between 1 and 4");
-  }
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw new RangeError("Grade refresh concurrency must be between 1 and 4");
 
   const normalizedCourses = courses.map((course) => ({
     id: Number(course?.id),
     name: stringValue(course?.name || course?.fullName || course?.displayName || course?.shortName),
   }));
-  if (normalizedCourses.some((course) => !Number.isInteger(course.id) || course.id <= 0)) {
-    throw new TypeError("Course projection contains an invalid provider id");
-  }
+  if (normalizedCourses.some((course) => !Number.isInteger(course.id) || course.id <= 0)) throw new TypeError("Course projection contains an invalid provider id");
 
   return Object.freeze({
     sourceType: "vu_moodle",
@@ -32,21 +26,11 @@ export function createMoodleGradesAdapter({
     readOnly: true,
     async read() {
       const observedUnix = Math.floor(now() / 1000);
-      const responses = await mapLimit(normalizedCourses, concurrency, async (course) => ({
-        course,
-        payload: await client.getGrades(course.id),
-      }));
-      const items = [];
-      for (const response of responses) {
-        items.push(...normalizeCourseGrades(response.course, response.payload));
-      }
+      const responses = await mapLimit(normalizedCourses, concurrency, async (course) => ({ course, payload: await client.getGrades(course.id) }));
+      const items = responses.flatMap(({ course, payload }) => normalizeCourseGrades(course, payload));
       return {
         complete: true,
-        cursor: {
-          observed_unix: observedUnix,
-          course_ids: normalizedCourses.map((course) => course.id),
-          source_scope: "active_courses",
-        },
+        cursor: { observed_unix: observedUnix, course_ids: normalizedCourses.map((course) => course.id), source_scope: "active_courses" },
         items,
       };
     },
@@ -54,16 +38,12 @@ export function createMoodleGradesAdapter({
 }
 
 export function normalizeCourseGrades(course, payload) {
-  if (!Array.isArray(payload?.usergrades)) {
-    throw new TypeError("Moodle grade response lacks usergrades");
-  }
-  const reports = payload.usergrades.filter((report) => {
-    const reportCourseId = positiveIntegerOrNull(report?.courseid);
-    return reportCourseId === null || reportCourseId === course.id;
-  });
+  if (!Array.isArray(payload?.usergrades)) throw new TypeError("Moodle grade response lacks usergrades");
   const items = [];
-  for (const report of reports) {
-    if (!Array.isArray(report?.gradeitems)) continue;
+  for (const report of payload.usergrades) {
+    const reportCourseId = positiveIntegerOrNull(report?.courseid);
+    if (reportCourseId !== null && reportCourseId !== course.id) throw new TypeError("Moodle grade response returned an unexpected course");
+    if (!Array.isArray(report?.gradeitems)) throw new TypeError("Moodle grade report lacks gradeitems");
     for (const gradeItem of report.gradeitems) {
       if (isHidden(gradeItem?.gradeishidden)) continue;
       const gradeItemId = positiveIntegerOrNull(gradeItem?.id);
@@ -91,13 +71,7 @@ export function normalizeCourseGrades(course, payload) {
           locked: booleanOrNull(gradeItem?.gradeislocked),
           overridden: booleanOrNull(gradeItem?.gradeisoverridden),
         },
-        evidence: {
-          connector: "vu-moodle-connector",
-          connectorVersion: "0.1.12",
-          moodleFunction: "gradereport_user_get_grade_items",
-          courseId: course.id,
-          gradeItemId,
-        },
+        evidence: { connector: "vu-moodle-connector", connectorVersion: "0.1.12", moodleFunction: "gradereport_user_get_grade_items", courseId: course.id, gradeItemId },
       });
     }
   }
@@ -109,8 +83,7 @@ async function mapLimit(items, limit, worker) {
   let next = 0;
   async function runWorker() {
     while (true) {
-      const index = next;
-      next += 1;
+      const index = next++;
       if (index >= items.length) return;
       results[index] = await worker(items[index], index);
     }
@@ -119,34 +92,9 @@ async function mapLimit(items, limit, worker) {
   return results;
 }
 
-function isHidden(value) {
-  return value === true || value === 1 || value === "1";
-}
-
-function stringValue(value) {
-  return typeof value === "string" ? value : "";
-}
-
-function stringOrNull(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function positiveIntegerOrNull(value) {
-  const number = Number(value);
-  return Number.isInteger(number) && number > 0 ? number : null;
-}
-
-function finiteNumberOrNull(value) {
-  if (value === null || value === undefined || value === "") return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
-}
-
-function booleanOrNull(value) {
-  if (typeof value === "boolean") return value;
-  if (value === 0 || value === "0") return false;
-  if (value === 1 || value === "1") return true;
-  return null;
-}
+function isHidden(value) { return value === true || value === 1 || value === "1"; }
+function stringValue(value) { return typeof value === "string" ? value : ""; }
+function stringOrNull(value) { if (typeof value !== "string") return null; const trimmed = value.trim(); return trimmed.length > 0 ? trimmed : null; }
+function positiveIntegerOrNull(value) { const number = Number(value); return Number.isInteger(number) && number > 0 ? number : null; }
+function finiteNumberOrNull(value) { if (value === null || value === undefined || value === "") return null; const number = Number(value); return Number.isFinite(number) ? number : null; }
+function booleanOrNull(value) { if (typeof value === "boolean") return value; if (value === 0 || value === "0") return false; if (value === 1 || value === "1") return true; return null; }
