@@ -68,3 +68,39 @@ export function effectiveCapabilityStatus(advertisedStatus, runtimeEvidence) {
   if (runtimeEvidence?.status === "verified") return "runtime_verified";
   return "advertised";
 }
+
+export function buildEffectiveCapabilityView({
+  store,
+  snapshot,
+  sourceType = "vu_moodle",
+  sourceAccount,
+}) {
+  if (!store) throw new TypeError("Jarvis store is required");
+  if (!sourceAccount) throw new TypeError("Source account is required");
+  const providerCapabilities = snapshot?.capabilities;
+  if (!providerCapabilities || typeof providerCapabilities !== "object" || Array.isArray(providerCapabilities)) {
+    return Object.freeze({});
+  }
+
+  const result = {};
+  for (const [name, providerState] of Object.entries(providerCapabilities)) {
+    const runtime = getRuntimeCapabilityEvidence({
+      store,
+      sourceType,
+      sourceAccount,
+      capability: name,
+    });
+    const advertisedStatus = providerState?.status || "unknown";
+    result[name] = Object.freeze({
+      advertisedStatus,
+      effectiveStatus: effectiveCapabilityStatus(advertisedStatus, runtime),
+      missingFunctions: Array.isArray(providerState?.missing_functions)
+        ? [...providerState.missing_functions]
+        : [],
+      runtimeStatus: runtime.status,
+      runtimeScope: runtime.scope,
+      lastRuntimeRun: runtime.lastRun,
+    });
+  }
+  return Object.freeze(result);
+}
