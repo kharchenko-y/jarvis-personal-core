@@ -21,7 +21,7 @@ test("first rolling refresh backfills seven days and normalizes provider deltas"
           instances: [{
             contextlevel: "module",
             id: 42,
-            updates: [{ name: "configuration", timeupdated: nowUnix - 100, itemids: [9, "10"] }],
+            updates: [{ name: "configuration", timeupdated: nowUnix - 100, itemids: [10, 9, "10"] }],
           }],
           warnings: [],
         };
@@ -94,7 +94,7 @@ test("later refresh merges retained changes, deduplicates overlap, and expires o
   assert.equal(result.items[0].payload.name, "items");
 });
 
-test("course-update refresh is bounded and fail-closed on provider warnings", async () => {
+test("course-update refresh is bounded", async () => {
   let active = 0;
   let maxActive = 0;
   const courses = Array.from({ length: 7 }, (_, index) => ({ id: index + 1, name: `C${index + 1}` }));
@@ -117,22 +117,61 @@ test("course-update refresh is bounded and fail-closed on provider warnings", as
   assert.equal(result.items.length, 0);
   assert.ok(maxActive <= 2);
   assert.ok(maxActive >= 2);
+});
 
+test("Moodle missingcallback warnings become explicit coverage gaps", () => {
+  const result = normalizeCourseUpdateResponse({
+    course: { id: 7, name: "Networks" },
+    sinceUnix: nowUnix - 100,
+    checkedAtUnix: nowUnix,
+    payload: {
+      instances: [{
+        contextlevel: "module",
+        id: 42,
+        updates: [{ name: "configuration", timeupdated: nowUnix - 5 }],
+      }],
+      warnings: [{
+        item: "module",
+        itemid: 99,
+        warningcode: "missingcallback",
+        message: "This module does not implement the check_updates_since callback: module",
+      }],
+    },
+  });
+
+  assert.equal(result.length, 2);
+  const update = result.find((item) => item.entityType === "academic_course_update");
+  const gap = result.find((item) => item.entityType === "academic_course_update_gap");
+  assert.ok(update);
+  assert.ok(gap);
+  assert.equal(gap.payload.courseId, 7);
+  assert.equal(gap.payload.courseModuleId, 99);
+  assert.equal(gap.payload.warningCode, "missingcallback");
+  assert.equal(gap.payload.message.includes("check_updates_since"), true);
+});
+
+test("unexpected provider warnings remain fail-closed with a safe error code", () => {
   assert.throws(() => normalizeCourseUpdateResponse({
     course: { id: 1, name: "C" },
     sinceUnix: 1,
     checkedAtUnix: 2,
-    payload: { instances: [], warnings: [{ warningcode: "partial" }] },
-  }), /warnings/);
+    payload: { instances: [], warnings: [{ warningcode: "nonuservisible", itemid: 10 }] },
+  }), (error) => {
+    assert.equal(error.code, "course_update_provider_warning");
+    return true;
+  });
 });
 
-test("malformed course-update shapes and future checkpoints fail closed", async () => {
+test("malformed course-update shapes and future checkpoints fail closed with diagnostic codes", async () => {
   assert.throws(() => normalizeCourseUpdateResponse({
     course: { id: 1, name: "C" },
     sinceUnix: 1,
     checkedAtUnix: 2,
     payload: { instances: {} },
-  }), /malformed instances/);
+  }), (error) => {
+    assert.equal(error.code, "invalid_provider_shape");
+    return true;
+  });
 
   const adapter = createMoodleCourseUpdatesAdapter({
     account: "emokymai.vu.lt",
@@ -142,7 +181,10 @@ test("malformed course-update shapes and future checkpoints fail closed", async 
   });
   await assert.rejects(
     adapter.read({ checkpoint: { course_since: { 1: nowUnix + 1 } } }),
-    /cannot be in the future/,
+    (error) => {
+      assert.equal(error.code, "invalid_course_update_checkpoint");
+      return true;
+    },
   );
 });
 
