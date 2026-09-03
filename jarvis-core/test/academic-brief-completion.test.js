@@ -3,6 +3,7 @@ import test from "node:test";
 import { buildAcademicBrief } from "../src/academic/brief.js";
 
 const nowUnix = Math.floor(Date.parse("2026-09-04T00:00:00Z") / 1000);
+const verifiedAt = new Date(nowUnix * 1000).toISOString();
 
 test("activity completion is informational and does not create action-required work", () => {
   const brief = buildAcademicBrief({
@@ -17,17 +18,18 @@ test("activity completion is informational and does not create action-required w
     ],
     capabilitySnapshot: { capabilities: { upcoming: { status: "unavailable" } } },
     projections: {
-      courses: { status: "verified" },
-      assignments: { status: "verified" },
-      submissions: { status: "verified" },
-      quizzes: { status: "verified" },
-      capabilities: { status: "verified" },
-      activityCompletion: { status: "verified" },
+      courses: { status: "verified", updatedAt: verifiedAt },
+      assignments: { status: "verified", updatedAt: verifiedAt },
+      submissions: { status: "verified", updatedAt: verifiedAt },
+      quizzes: { status: "verified", updatedAt: verifiedAt },
+      capabilities: { status: "verified", updatedAt: verifiedAt },
+      activityCompletion: { status: "verified", updatedAt: verifiedAt },
     },
   });
 
-  assert.equal(brief.freshness, "verified");
+  assert.equal(brief.freshness, "fresh");
   assert.equal(brief.coverage.activityCompletion, "verified");
+  assert.equal(brief.sourceFreshness.activityCompletion.state, "fresh");
   assert.equal(brief.summary.actionRequired, 1);
   assert.equal(brief.nextItems.length, 1);
   assert.deepEqual(brief.activityCompletion, {
