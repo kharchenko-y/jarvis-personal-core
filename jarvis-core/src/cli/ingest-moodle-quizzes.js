@@ -6,6 +6,9 @@ import { runIngestion } from "../ingest.js";
 import { createLogger } from "../logger.js";
 import { openStore } from "../store.js";
 
+const COURSE_SCOPE = "active_courses";
+const QUIZ_SCOPE = "active_quizzes";
+
 let store;
 try {
   const config = loadConfig();
@@ -17,7 +20,7 @@ try {
       store,
       config,
       logger,
-      scope: "active_quizzes",
+      scope: QUIZ_SCOPE,
       adapter: stoppedAdapter(),
       triggerName: "cli",
     });
@@ -26,14 +29,23 @@ try {
     if (!config.allowNetwork) throw new ConfigurationError("Network reads require JARVIS_ALLOW_NETWORK=true");
     const account = new URL(config.moodleBaseUrl).host;
     requireVerifiedCapability({ store, sourceAccount: account, capability: "quizzes" });
+
+    const courseIdentity = { sourceType: "vu_moodle", sourceAccount: account, scope: COURSE_SCOPE };
+    const courseProjection = store.getProjectionScope(courseIdentity);
+    if (courseProjection.status !== "verified") {
+      throw new ConfigurationError("Quiz refresh requires a verified active_courses projection");
+    }
+    const courses = store.getCurrentEntities({ ...courseIdentity, entityType: "academic_course" })
+      .map((entity) => entity.payload);
+
     const client = new MoodleClient({ baseUrl: config.moodleBaseUrl, token: process.env.VU_MOODLE_TOKEN });
-    const adapter = createMoodleQuizzesAdapter({ client, account });
+    const adapter = createMoodleQuizzesAdapter({ client, account, courses });
     const result = await runIngestion({
       store,
       adapter,
       config,
       logger,
-      scope: "active_quizzes",
+      scope: QUIZ_SCOPE,
       triggerName: "cli",
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
