@@ -5,7 +5,7 @@ project: Jarvis
 architecture_version: v1-accepted
 updated_at: 2026-09-04
 phase: Phase 2 state foundation
-status: activity_completion_verified
+status: announcements_verified
 
 confirmed_facts:
   - Repository is MarilynMonroe11/jarvis-personal-core, private, default branch main.
@@ -34,27 +34,33 @@ completed:
   - Runtime capability learning derives evidence from immutable automation_run history: grades are advertised available but effective runtime_denied.
   - Repeat grade execution was Windows-proven to fail locally with source_capability_runtime_denied while VU_MOODLE_TOKEN was absent, proving no retry reached Moodle.
   - Blocked/halt runs do not mask the latest verified/failed provider outcome used for runtime capability evidence.
-  - Course projection now preserves tri-state provider completion flags without guessing missing values.
+  - Course projection preserves tri-state provider completion flags without guessing missing values.
   - Live course refresh recorded completion flags for all 7 active courses; only Creation of Information Systems on the Basis of Team Work has completionEnabled=true.
   - Activity-completion adapter skips courses with completion explicitly disabled, uses bounded concurrency 2 and stores only visible tracked provider completion facts.
-  - Live activity_completion_states refresh succeeded and is runtime_verified with 32 tracked activities: 32 incomplete, 0 complete, 0 pass, 0 fail, 0 unknown; 21 manual and 11 automatic.
-  - Windows checkpoint passed 132 tests: VU Moodle Connector 48/48 and Jarvis Core 84/84.
-  - Current live World State after completion checkpoint: schemaVersion 2, integrity ok, runs 11, events 152, checkpoints 6, currentEntities 110, projectionScopes 6, staleProjectionScopes 0, activeLocks 0.
+  - Live activity_completion_states refresh is runtime_verified with 32 tracked activities: 32 incomplete, 0 complete, 0 pass, 0 fail, 0 unknown; 21 manual and 11 automatic.
+  - Completion is integrated into Academic Brief as an informational provider signal and does not create action-required tasks; live Brief remained at 35 action required while reporting 32 tracked incomplete completion markers separately.
+  - Announcements use rolling recent_announcements scope, bounded forum reads and minimized message storage rather than full HTML bodies.
+  - Windows announcement checkpoint passed 138 tests: VU Moodle Connector 48/48 and Jarvis Core 90/90.
+  - recent_announcements is runtime_verified and currently a verified empty scope with 0 recent announcement/news discussions.
+  - A second live announcement refresh also verified empty with inserted 0, duplicates 0, changed 0, restored 0 and removed 0.
+  - Current live World State after announcement checkpoint: schemaVersion 2, integrity ok, runs 13, events 152, checkpoints 7, currentEntities 110, projectionScopes 7, staleProjectionScopes 0 and activeLocks 0.
   - Core returned to halt after every controlled live read and Git working tree was clean.
 
 in_progress:
-  item: Integrate activity completion conservatively into Academic Brief and add capability-gated announcements World State.
-  last_verified_result: Six healthy local scopes exist; activity_completion is runtime_verified, grades are runtime_denied, calendar upcoming is advertised unavailable.
+  item: Integrate verified announcements into Academic Brief and build safe incremental course-update World State.
+  last_verified_result: Seven healthy local scopes exist; activity_completion and announcements are runtime_verified, grades are runtime_denied, calendar upcoming is advertised unavailable.
   design_constraints:
-    - Do not convert all 32 incomplete completion markers into action-required work; Moodle completion is informational unless another source establishes an actual obligation/deadline.
-    - Brief may report completion coverage/counts without changing assignment action counts.
-    - Announcements must be read-only, bounded, local-first and capability-gated; provider forum/discussion bodies should be minimized rather than copied wholesale.
+    - Do not convert incomplete completion markers into independent action-required work.
+    - Empty verified announcements means checked-and-empty, not unknown.
+    - core_course_get_updates_since is incremental and must not be fed directly into complete-scope deletion semantics.
+    - recent_course_updates must merge provider deltas with retained local observations inside a bounded rolling window before committing a complete derived scope.
 
 pending:
-  - Add optional completion coverage and summary to Academic Brief without degrading workload freshness or creating duplicate tasks.
-  - Build active_announcements from verified active_courses using mod_forum_get_forums_by_courses and bounded mod_forum_get_forum_discussions reads.
-  - Learn announcements runtime capability from the first controlled provider outcome exactly as grades/activity_completion already do.
-  - After announcements, evaluate incremental course_updates as the next high-value source.
+  - Add announcement coverage/counts to Academic Brief; because the current verified scope is empty this should add coverage without inventing attention items.
+  - Build recent_course_updates as a rolling 7-day derived scope using per-course checkpoints, verified active_courses and bounded core_course_get_updates_since reads.
+  - First course-update refresh should backfill the rolling window; later refreshes should request only deltas since each course's last successful checkpoint.
+  - Provider update absence in an incremental response must never be interpreted as provider deletion; local retention/window expiry determines rolling-scope removal.
+  - Learn course_updates runtime capability from controlled provider outcomes exactly as grades/activity_completion/announcements do.
   - Do not add Moodle calendar ingestion while core_calendar_get_calendar_upcoming remains unavailable to this token.
   - Run the academic Core in shadow mode before replacing any established report or automation.
 
@@ -62,7 +68,7 @@ blocked:
   - source: vu_moodle/upcoming
     reason: core_calendar_get_calendar_upcoming is not advertised to the current token.
   - source: vu_moodle/active_grade_items
-    reason: gradereport_user_get_grade_items is advertised but the real provider call returned nopermissions; runtime gate now blocks retries locally.
+    reason: gradereport_user_get_grade_items is advertised but the real provider call returned nopermissions; runtime gate blocks retries locally.
 
 do_not_repeat:
   - Do not modify or move the preserved annotated Phase 1 tags.
@@ -70,5 +76,6 @@ do_not_repeat:
   - Do not force-push or rewrite repository history during ordinary development.
   - Do not retry runtime-denied grades unless provider or policy evidence changes.
   - Do not treat incomplete Moodle completion markers as independent deadlines/tasks.
+  - Do not treat incremental course-update omissions as deletions.
   - Do not attempt core_calendar_get_calendar_upcoming unless a future capability snapshot advertises it.
 ```
