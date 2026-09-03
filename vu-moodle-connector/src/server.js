@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
@@ -595,7 +596,11 @@ function authorized(header, key) {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
+export function isMainModule(metaUrl, argvPath) {
+  return Boolean(argvPath && metaUrl === pathToFileURL(argvPath).href);
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   const client = new MoodleClient({ baseUrl: process.env.VU_MOODLE_BASE_URL || "https://emokymai.vu.lt", token: process.env.VU_MOODLE_TOKEN });
   const port = Number(process.env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be between 1 and 65535");

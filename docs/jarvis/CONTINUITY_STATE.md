@@ -29,14 +29,18 @@ completed:
   - Implemented SQLite tables for automation runs, observation events, checkpoints and ingestion locks.
   - Implemented atomic complete-scope ingestion and content-addressed deduplication.
   - Implemented a read-only active Moodle courses adapter and CLI.
-  - Verified the unchanged connector: 45 passed, 0 failed.
+  - Verified the reconciled connector: 46 passed, 0 failed.
   - Verified Jarvis Core: 11 passed, 0 failed.
   - Measured Core coverage: 95.08% lines, 76.92% branches, 84.09% functions.
   - Verified default CLI behavior: blocked in halt mode without invoking Moodle.
+  - Reconciled the Windows connector: 17 files matched; server.js contained the known Windows entrypoint fix plus one corrupted display character.
+  - Merged platform-safe pathToFileURL entrypoint detection, preserved the correct ellipsis and added a regression test.
+  - Added root .gitattributes with LF normalization for cross-platform reproducibility.
+  - Fixed the plugin validator to recognize an exact .env entry with either LF or CRLF on Windows.
 
 in_progress:
   item: Prepare a portable checkpoint for transfer to the Windows production-development machine.
-  last_verified_result: npm run verify passed with 56 total tests and git diff --check passed.
+  last_verified_result: npm run verify passed with 57 total tests and git diff --check passed.
 
 pending:
   - Compare the Windows folder C:\\Users\\Yaroslav\\Downloads\\VU-Moodle-Connector-v0.1.0 with the tagged connector baseline.

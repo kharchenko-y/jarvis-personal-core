@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import test from "node:test";
-import { createApp, parseAllowedHosts } from "../src/server.js";
+import { pathToFileURL } from "node:url";
+import { createApp, isMainModule, parseAllowedHosts } from "../src/server.js";
+
+test("main-module detection uses a platform-safe file URL", () => {
+  const entryPath = process.argv[1];
+  assert.equal(isMainModule(pathToFileURL(entryPath).href, entryPath), true);
+  assert.equal(isMainModule("file:///different/server.js", entryPath), false);
+  assert.equal(isMainModule(pathToFileURL(entryPath).href, undefined), false);
+});
 
 test("HTTP endpoint rejects missing connector authorization", async () => {
   const app = createApp({ client: {}, connectorKey: "123456789012345678901234" });

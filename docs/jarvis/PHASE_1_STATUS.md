@@ -18,12 +18,19 @@ Status: first vertical slice implemented in an isolated repository.
 
 ## Verification evidence
 
-- VU Moodle Connector: 45 passed, 0 failed.
+- VU Moodle Connector: 46 passed, 0 failed.
 - Jarvis Core: 11 passed, 0 failed.
 - Core coverage: 95.08% lines, 76.92% branches, 84.09% functions.
 - Default CLI: produces a `blocked` run in halt mode and never calls Moodle.
 - Clean `npm ci`: deferred because this execution environment denied registry access;
   it must be repeated on Windows with the committed lockfile.
+- Windows source reconciliation found one intentional production-only change:
+  platform-safe entrypoint detection with `pathToFileURL`. It has now been merged
+  into the checkpoint while preserving the correctly encoded ellipsis character.
+- Root `.gitattributes` fixes repository text files to LF for reproducible hashes
+  across Linux and Windows checkouts.
+- Plugin validation accepts both LF and CRLF line endings while still requiring
+  an exact `.env` ignore entry.
 
 ## Not yet connected to production
 

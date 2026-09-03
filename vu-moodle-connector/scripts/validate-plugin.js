@@ -29,7 +29,7 @@ assert.equal(packageLock.packages?.[""]?.version, packageJson.version, "root loc
 assert.equal(manifest.name, packageJson.name.replace(/-connector$/, ""), "plugin name must match the package identity");
 assert.deepEqual(manifest.interface?.capabilities, ["Read"], "plugin must expose only the Read capability");
 assert.ok(manifest.interface?.defaultPrompt?.length > 0, "plugin must include at least one default prompt");
-assert.match(gitignore, /(^|\n)\.env($|\n)/, ".env must be excluded from the archive and version control");
+assert.match(gitignore, /(^|\r?\n)\.env($|\r?\n)/, ".env must be excluded from the archive and version control");
 
 const forbiddenMoodleVerbs = /(?:^|_)(?:add|create|delete|grade|save|send|submit|unenrol|update|upload)(?:_|$)/i;
 const verifiedReadOnlyNameExceptions = new Set([
