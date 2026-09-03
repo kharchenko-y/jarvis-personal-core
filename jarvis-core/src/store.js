@@ -351,6 +351,29 @@ export function openStore(dbPath) {
     countRuns: () => Number(db.prepare("SELECT COUNT(*) AS count FROM automation_run").get().count),
     countCurrentEntities: () => Number(db.prepare("SELECT COUNT(*) AS count FROM current_entity").get().count),
     getRun: (id) => db.prepare("SELECT * FROM automation_run WHERE id = ?").get(id) || null,
+    getLatestRunForScope: ({ sourceType, sourceAccount, scope }) => {
+      const row = db.prepare(`
+        SELECT id, trigger_name, source_type, source_account, scope, operation_mode, status,
+               started_at, finished_at, error_code, stats_json
+        FROM automation_run
+        WHERE source_type = ? AND source_account = ? AND scope = ?
+        ORDER BY started_at DESC, rowid DESC
+        LIMIT 1
+      `).get(sourceType, sourceAccount, scope);
+      return row ? {
+        id: row.id,
+        triggerName: row.trigger_name,
+        sourceType: row.source_type,
+        sourceAccount: row.source_account,
+        scope: row.scope,
+        operationMode: row.operation_mode,
+        status: row.status,
+        startedAt: row.started_at,
+        finishedAt: row.finished_at,
+        errorCode: row.error_code,
+        stats: JSON.parse(row.stats_json || "{}"),
+      } : null;
+    },
     getStatus: () => ({
       integrity: db.prepare("PRAGMA integrity_check").get().integrity_check,
       schemaVersion: Number(db.prepare("PRAGMA user_version").get().user_version),
