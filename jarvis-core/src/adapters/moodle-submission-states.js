@@ -54,12 +54,16 @@ export function createMoodleSubmissionStatesAdapter({
 }
 
 export function normalizeSubmissionState(assignment, payload) {
-  const status = object(payload?.status);
-  const individual = object(status?.submission);
-  const team = object(status?.teamsubmission);
+  const lastAttempt = object(payload?.lastattempt);
+  if (!lastAttempt) {
+    throw new TypeError("Moodle submission status response lacks lastattempt");
+  }
+
+  const individual = object(lastAttempt.submission);
+  const team = object(lastAttempt.teamsubmission);
   const submission = individual || team;
   const providerStatus = stringOrNull(submission?.status);
-  const graded = booleanOrNull(status?.graded);
+  const graded = booleanOrNull(lastAttempt.graded);
 
   return {
     entityType: "academic_submission_state",
@@ -75,13 +79,14 @@ export function normalizeSubmissionState(assignment, payload) {
       attemptNumber: integerOrNull(submission?.attemptnumber),
       createdUnix: positiveIntegerOrNull(submission?.timecreated),
       modifiedUnix: positiveIntegerOrNull(submission?.timemodified),
-      submissionsEnabled: booleanOrNull(status?.submissionsenabled),
-      locked: booleanOrNull(status?.locked),
+      submissionsEnabled: booleanOrNull(lastAttempt.submissionsenabled),
+      locked: booleanOrNull(lastAttempt.locked),
       graded,
-      gradingStatus: stringOrNull(status?.gradingstatus),
-      canEdit: booleanOrNull(status?.canedit),
-      canSubmit: booleanOrNull(status?.cansubmit),
-      extensionDueUnix: positiveIntegerOrNull(status?.extensionduedate),
+      gradingStatus: stringOrNull(lastAttempt.gradingstatus),
+      canEdit: booleanOrNull(lastAttempt.canedit),
+      canEditOwner: booleanOrNull(lastAttempt.caneditowner),
+      canSubmit: booleanOrNull(lastAttempt.cansubmit),
+      extensionDueUnix: positiveIntegerOrNull(lastAttempt.extensionduedate),
       gradeDisplay: stringOrNull(payload?.feedback?.gradefordisplay),
       gradedUnix: positiveIntegerOrNull(payload?.feedback?.gradeddate),
       warningCodes: (Array.isArray(payload?.warnings) ? payload.warnings : [])
@@ -92,6 +97,7 @@ export function normalizeSubmissionState(assignment, payload) {
       connector: "vu-moodle-connector",
       connectorVersion: "0.1.12",
       moodleFunction: "mod_assign_get_submission_status",
+      responseSection: "lastattempt",
       assignmentId: assignment.id,
     },
   };
