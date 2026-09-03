@@ -66,23 +66,23 @@ function capabilities(overrides = {}) {
   };
 }
 
-test("all fresh supported sources produce an all-skip shadow plan", () => {
-  const plan = buildAcademicShadowRefreshPlan({
-    freshness: freshness(),
-    effectiveCapabilities: capabilities(),
-    nowUnix,
-  });
+test("all fresh supported sources produce an all-skip dry-run plan", () => {
+  const plan = buildAcademicShadowRefreshPlan({ freshness: freshness(), effectiveCapabilities: capabilities(), nowUnix });
+  assert.equal(plan.executionPolicy, "dry_run_only");
+  assert.equal(plan.executionAuthorized, false);
   assert.equal(plan.summary.refreshNow, 0);
   assert.equal(plan.summary.skippedFresh, 8);
   assert.equal(plan.summary.blocked, 0);
+  assert.deepEqual(plan.summary.replanAfterSources, []);
   assert.equal(plan.steps.every((step) => step.decision === "skip"), true);
   assert.equal(plan.blockedCapabilities.some((item) => item.capability === "grades" && item.effectiveStatus === "runtime_denied"), true);
   assert.equal(plan.blockedCapabilities.some((item) => item.capability === "upcoming" && item.effectiveStatus === "unavailable"), true);
 });
 
-test("expired sources are scheduled in dependency-safe source order", () => {
+test("expired sources are scheduled in dependency-safe source order and mark replan boundaries", () => {
   const plan = buildAcademicShadowRefreshPlan({
     freshness: freshness({
+      capabilities: source("expired", true, nowUnix - 1),
       courses: source("expired", true, nowUnix - 1),
       assignments: source("expired", true, nowUnix - 1),
       submissions: source("expired", true, nowUnix - 1),
@@ -92,14 +92,15 @@ test("expired sources are scheduled in dependency-safe source order", () => {
     nowUnix,
   });
   const refresh = plan.steps.filter((step) => step.decision === "refresh");
-  assert.deepEqual(refresh.map((step) => step.source), ["courses", "assignments", "submissions", "announcements"]);
+  assert.deepEqual(refresh.map((step) => step.source), ["capabilities", "courses", "assignments", "submissions", "announcements"]);
   assert.deepEqual(refresh.find((step) => step.source === "assignments").dependencies, ["courses"]);
   assert.deepEqual(refresh.find((step) => step.source === "submissions").dependencies, ["assignments"]);
-  assert.equal(plan.summary.requiredRefreshNow, 3);
+  assert.deepEqual(plan.summary.replanAfterSources, ["capabilities", "courses", "assignments"]);
+  assert.equal(plan.summary.requiredRefreshNow, 4);
   assert.equal(plan.summary.optionalRefreshNow, 1);
 });
 
-test("runtime-denied or unavailable source capability blocks refresh instead of retrying", () => {
+test("runtime-denied source capability blocks refresh instead of retrying", () => {
   const plan = buildAcademicShadowRefreshPlan({
     freshness: freshness({ quizzes: source("expired", true, nowUnix - 1) }),
     effectiveCapabilities: capabilities({
