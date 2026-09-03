@@ -1,10 +1,3 @@
-const FRESHNESS_PRECEDENCE = Object.freeze({
-  stale: 4,
-  incomplete: 3,
-  expired: 2,
-  fresh: 1,
-});
-
 export function evaluateAcademicShadowBrief({
   brief,
   expectations = {},
