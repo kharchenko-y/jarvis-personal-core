@@ -87,6 +87,14 @@ test("graded status is represented separately from raw submission status", () =>
   assert.equal(item.payload.completionState, "graded");
 });
 
+test("missing graded flag remains unknown instead of becoming false", () => {
+  const item = normalizeSubmissionState({ id: 1, courseId: 2, courseName: "C", name: "A" }, {
+    status: {},
+  });
+  assert.equal(item.payload.graded, null);
+  assert.equal(item.payload.completionState, "unknown");
+});
+
 test("adapter skips assignments that explicitly require no submission", async () => {
   const calls = [];
   const adapter = createMoodleSubmissionStatesAdapter({
