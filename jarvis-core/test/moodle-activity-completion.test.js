@@ -60,6 +60,28 @@ test("activity completion adapter uses verified courses and bounded concurrency"
   assert.ok(maxActive >= 2);
 });
 
+test("courses with completion explicitly disabled are skipped without provider calls", async () => {
+  const calls = [];
+  const adapter = createMoodleActivityCompletionAdapter({
+    account: "emokymai.vu.lt",
+    courses: [
+      { id: 1, name: "Enabled", completionEnabled: true },
+      { id: 2, name: "Disabled", completionEnabled: false },
+      { id: 3, name: "Unknown", completionEnabled: null },
+    ],
+    client: {
+      async getActivityCompletion(courseId) {
+        calls.push(courseId);
+        return { statuses: [] };
+      },
+    },
+  });
+  const result = await adapter.read();
+  assert.deepEqual(calls, [1, 3]);
+  assert.deepEqual(result.cursor.course_ids, [1, 3]);
+  assert.deepEqual(result.cursor.skipped_completion_disabled_course_ids, [2]);
+});
+
 test("activity completion adapter returns a complete empty scope for zero verified courses", async () => {
   let calls = 0;
   const adapter = createMoodleActivityCompletionAdapter({
