@@ -23,6 +23,14 @@ test("cutoff becomes the effective deadline when due is absent", () => {
   assert.equal(assignmentTiming(assignment, now), "upcoming");
 });
 
+test("personal extension overrides assignment due and cutoff for planning", () => {
+  const assignment = { dueUnix: now - 3_600, cutoffUnix: now + 3_600 };
+  const submissionState = { extensionDueUnix: now + 172_800 };
+  assert.equal(effectiveDeadlineUnix(assignment, submissionState), now + 172_800);
+  assert.equal(deadlineKind(assignment, submissionState), "extension");
+  assert.equal(assignmentTiming(assignment, now, submissionState), "upcoming");
+});
+
 test("cutoff-only soft deadline becomes overdue after its final submission time", () => {
   const assignment = { dueUnix: null, cutoffUnix: now - 1 };
   assert.equal(assignmentTiming(assignment, now), "overdue_open");
