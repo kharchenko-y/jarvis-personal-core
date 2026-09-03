@@ -98,6 +98,204 @@ const MIGRATIONS = Object.freeze([
       );
     `,
   },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE scope_commit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_type TEXT NOT NULL,
+        source_account TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        run_id TEXT NOT NULL REFERENCES automation_run(id),
+        committed_at TEXT NOT NULL,
+        cursor_json TEXT NOT NULL,
+        max_event_id INTEGER NOT NULL CHECK (max_event_id >= 0),
+        entity_count INTEGER NOT NULL CHECK (entity_count >= 0),
+        commit_kind TEXT NOT NULL CHECK (commit_kind IN ('complete_scope', 'migration_baseline')),
+        UNIQUE(source_type, source_account, scope, run_id)
+      );
+
+      CREATE INDEX scope_commit_identity
+        ON scope_commit(source_type, source_account, scope, id);
+
+      CREATE TABLE scope_commit_member (
+        commit_id INTEGER NOT NULL REFERENCES scope_commit(id) ON DELETE CASCADE,
+        entity_type TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        first_observed_at TEXT NOT NULL,
+        last_event_id INTEGER NOT NULL REFERENCES observation_event(id),
+        PRIMARY KEY (commit_id, entity_type, entity_key)
+      );
+
+      CREATE TABLE replay_control (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        suppress_scope_commit INTEGER NOT NULL DEFAULT 0 CHECK (suppress_scope_commit IN (0, 1))
+      );
+      INSERT INTO replay_control(id, suppress_scope_commit) VALUES (1, 0);
+
+      INSERT INTO scope_commit
+        (source_type, source_account, scope, run_id, committed_at, cursor_json,
+         max_event_id, entity_count, commit_kind)
+      SELECT
+        cp.source_type,
+        cp.source_account,
+        cp.scope,
+        cp.last_complete_run_id,
+        cp.updated_at,
+        cp.cursor_json,
+        COALESCE((
+          SELECT MAX(oe.id)
+          FROM observation_event oe
+          WHERE oe.source_type = cp.source_type
+            AND oe.source_account = cp.source_account
+            AND oe.scope = cp.scope
+        ), 0),
+        (
+          SELECT COUNT(*)
+          FROM current_entity ce
+          WHERE ce.source_type = cp.source_type
+            AND ce.source_account = cp.source_account
+            AND ce.scope = cp.scope
+        ),
+        'migration_baseline'
+      FROM source_checkpoint cp
+      JOIN projection_scope ps
+        ON ps.source_type = cp.source_type
+       AND ps.source_account = cp.source_account
+       AND ps.scope = cp.scope
+       AND ps.last_complete_run_id = cp.last_complete_run_id;
+
+      INSERT INTO scope_commit_member
+        (commit_id, entity_type, entity_key, content_hash, payload_json, evidence_json,
+         first_observed_at, last_event_id)
+      SELECT
+        sc.id,
+        ce.entity_type,
+        ce.entity_key,
+        ce.content_hash,
+        ce.payload_json,
+        ce.evidence_json,
+        ce.first_observed_at,
+        ce.last_event_id
+      FROM scope_commit sc
+      JOIN current_entity ce
+        ON ce.source_type = sc.source_type
+       AND ce.source_account = sc.source_account
+       AND ce.scope = sc.scope
+      WHERE sc.commit_kind = 'migration_baseline';
+
+      CREATE TRIGGER scope_commit_after_checkpoint_insert
+      AFTER INSERT ON source_checkpoint
+      WHEN (SELECT suppress_scope_commit FROM replay_control WHERE id = 1) = 0
+      BEGIN
+        INSERT OR IGNORE INTO scope_commit
+          (source_type, source_account, scope, run_id, committed_at, cursor_json,
+           max_event_id, entity_count, commit_kind)
+        VALUES (
+          NEW.source_type,
+          NEW.source_account,
+          NEW.scope,
+          NEW.last_complete_run_id,
+          NEW.updated_at,
+          NEW.cursor_json,
+          COALESCE((
+            SELECT MAX(oe.id)
+            FROM observation_event oe
+            WHERE oe.source_type = NEW.source_type
+              AND oe.source_account = NEW.source_account
+              AND oe.scope = NEW.scope
+          ), 0),
+          (
+            SELECT COUNT(*)
+            FROM current_entity ce
+            WHERE ce.source_type = NEW.source_type
+              AND ce.source_account = NEW.source_account
+              AND ce.scope = NEW.scope
+          ),
+          'complete_scope'
+        );
+
+        INSERT OR IGNORE INTO scope_commit_member
+          (commit_id, entity_type, entity_key, content_hash, payload_json, evidence_json,
+           first_observed_at, last_event_id)
+        SELECT
+          sc.id,
+          ce.entity_type,
+          ce.entity_key,
+          ce.content_hash,
+          ce.payload_json,
+          ce.evidence_json,
+          ce.first_observed_at,
+          ce.last_event_id
+        FROM scope_commit sc
+        JOIN current_entity ce
+          ON ce.source_type = NEW.source_type
+         AND ce.source_account = NEW.source_account
+         AND ce.scope = NEW.scope
+        WHERE sc.source_type = NEW.source_type
+          AND sc.source_account = NEW.source_account
+          AND sc.scope = NEW.scope
+          AND sc.run_id = NEW.last_complete_run_id;
+      END;
+
+      CREATE TRIGGER scope_commit_after_checkpoint_update
+      AFTER UPDATE ON source_checkpoint
+      WHEN (SELECT suppress_scope_commit FROM replay_control WHERE id = 1) = 0
+      BEGIN
+        INSERT OR IGNORE INTO scope_commit
+          (source_type, source_account, scope, run_id, committed_at, cursor_json,
+           max_event_id, entity_count, commit_kind)
+        VALUES (
+          NEW.source_type,
+          NEW.source_account,
+          NEW.scope,
+          NEW.last_complete_run_id,
+          NEW.updated_at,
+          NEW.cursor_json,
+          COALESCE((
+            SELECT MAX(oe.id)
+            FROM observation_event oe
+            WHERE oe.source_type = NEW.source_type
+              AND oe.source_account = NEW.source_account
+              AND oe.scope = NEW.scope
+          ), 0),
+          (
+            SELECT COUNT(*)
+            FROM current_entity ce
+            WHERE ce.source_type = NEW.source_type
+              AND ce.source_account = NEW.source_account
+              AND ce.scope = NEW.scope
+          ),
+          'complete_scope'
+        );
+
+        INSERT OR IGNORE INTO scope_commit_member
+          (commit_id, entity_type, entity_key, content_hash, payload_json, evidence_json,
+           first_observed_at, last_event_id)
+        SELECT
+          sc.id,
+          ce.entity_type,
+          ce.entity_key,
+          ce.content_hash,
+          ce.payload_json,
+          ce.evidence_json,
+          ce.first_observed_at,
+          ce.last_event_id
+        FROM scope_commit sc
+        JOIN current_entity ce
+          ON ce.source_type = NEW.source_type
+         AND ce.source_account = NEW.source_account
+         AND ce.scope = NEW.scope
+        WHERE sc.source_type = NEW.source_type
+          AND sc.source_account = NEW.source_account
+          AND sc.scope = NEW.scope
+          AND sc.run_id = NEW.last_complete_run_id;
+      END;
+    `,
+  },
 ]);
 
 export function openStore(dbPath) {
@@ -350,6 +548,7 @@ export function openStore(dbPath) {
     countEvents: () => Number(db.prepare("SELECT COUNT(*) AS count FROM observation_event").get().count),
     countRuns: () => Number(db.prepare("SELECT COUNT(*) AS count FROM automation_run").get().count),
     countCurrentEntities: () => Number(db.prepare("SELECT COUNT(*) AS count FROM current_entity").get().count),
+    countScopeCommits: () => Number(db.prepare("SELECT COUNT(*) AS count FROM scope_commit").get().count),
     getRun: (id) => db.prepare("SELECT * FROM automation_run WHERE id = ?").get(id) || null,
     getLatestRunForScope: ({ sourceType, sourceAccount, scope }) => {
       const row = db.prepare(`
@@ -383,6 +582,7 @@ export function openStore(dbPath) {
       checkpoints: Number(db.prepare("SELECT COUNT(*) AS count FROM source_checkpoint").get().count),
       currentEntities: Number(db.prepare("SELECT COUNT(*) AS count FROM current_entity").get().count),
       projectionScopes: Number(db.prepare("SELECT COUNT(*) AS count FROM projection_scope").get().count),
+      scopeCommits: Number(db.prepare("SELECT COUNT(*) AS count FROM scope_commit").get().count),
       staleProjectionScopes: Number(db.prepare("SELECT COUNT(*) AS count FROM projection_scope WHERE status = 'stale'").get().count),
       activeLocks: Number(db.prepare("SELECT COUNT(*) AS count FROM ingestion_lock").get().count),
       latestRun: db.prepare(`
