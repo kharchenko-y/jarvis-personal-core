@@ -1,8 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import * as sqlite from "node:sqlite";
+
+const { DatabaseSync } = sqlite;
 
 export async function createVerifiedSnapshot({ sourcePath, targetPath, replace = false }) {
+  if (typeof sqlite.backup !== "function") {
+    throw new Error("Verified SQLite backup requires Node.js 22.16.0 or newer");
+  }
+
   const source = path.resolve(sourcePath);
   const target = path.resolve(targetPath);
   if (samePath(source, target)) throw new Error("Backup target must differ from the source database");
@@ -19,7 +25,7 @@ export async function createVerifiedSnapshot({ sourcePath, targetPath, replace =
     assertHealthy(before, "source");
     if (before.activeLocks !== 0) throw new Error("Refusing backup while an ingestion lock is active");
 
-    const pages = await sqliteBackup(sourceDb, target, { rate: 100 });
+    const pages = await sqlite.backup(sourceDb, target, { rate: 100 });
     const after = readJarvisSnapshotStatus(sourceDb);
     assertHealthy(after, "source after backup");
     if (after.activeLocks !== 0) throw new Error("Source gained an ingestion lock during backup");
