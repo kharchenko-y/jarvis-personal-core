@@ -3,14 +3,19 @@ import { sha256 } from "../canonical.js";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const OFFSET_DATETIME_RE = /(?:Z|[+-]\d{2}:\d{2})$/i;
 const EVENT_STATUSES = new Set(["confirmed", "tentative", "cancelled"]);
+const DEFAULT_ACADEMIC_TIME_ZONE = "Europe/Vilnius";
 
 export function normalizeGoogleCalendarOccurrence(event, {
   calendarId,
   calendarName = null,
+  calendarTimeZone = null,
 } = {}) {
   if (!event || typeof event !== "object") throw new CalendarOccurrenceError("Calendar event payload is invalid", "invalid_calendar_event_shape");
   if (!calendarId || typeof calendarId !== "string") throw new TypeError("calendarId is required");
   if (!event.id || typeof event.id !== "string") throw new CalendarOccurrenceError("Calendar event id is missing", "invalid_calendar_event_shape");
+  if (calendarTimeZone !== null && !isValidTimeZone(calendarTimeZone)) {
+    throw new CalendarOccurrenceError("Calendar timezone is invalid", "invalid_calendar_timezone");
+  }
 
   const timing = normalizeTiming(event.start, event.end);
   const originalStart = normalizeOriginalStart(event.originalStartTime);
@@ -26,6 +31,7 @@ export function normalizeGoogleCalendarOccurrence(event, {
     providerKey,
     calendarId,
     calendarName: stringOrNull(calendarName),
+    calendarTimeZone: stringOrNull(calendarTimeZone),
     eventId: event.id,
     recurringEventId: stringOrNull(event.recurringEventId),
     originalStartDateTime: originalStart.dateTime,
@@ -55,10 +61,20 @@ export function normalizeGoogleCalendarOccurrence(event, {
   });
 }
 
-export function calendarOccurrenceTiming(occurrence, nowUnix) {
+export function calendarOccurrenceTiming(occurrence, nowUnix, {
+  defaultTimeZone = DEFAULT_ACADEMIC_TIME_ZONE,
+} = {}) {
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
   if (occurrence?.status === "cancelled") return "cancelled";
-  if (occurrence?.allDay) return "all_day";
+  if (occurrence?.allDay) {
+    if (!isValidDateOnly(occurrence.startDate) || !isValidDateOnly(occurrence.endDateExclusive)) return "unknown";
+    const timeZone = occurrence.calendarTimeZone || defaultTimeZone;
+    if (!isValidTimeZone(timeZone)) return "unknown";
+    const currentDate = dateOnlyInTimeZone(nowUnix, timeZone);
+    if (occurrence.endDateExclusive <= currentDate) return "all_day_ended";
+    if (occurrence.startDate <= currentDate) return "all_day_current";
+    return "all_day_upcoming";
+  }
   if (!Number.isInteger(occurrence?.startsUnix) || !Number.isInteger(occurrence?.endsUnix)) return "unknown";
   if (occurrence.endsUnix <= nowUnix) return "ended";
   if (occurrence.startsUnix <= nowUnix) return "ongoing";
@@ -159,6 +175,27 @@ function isValidDateOnly(value) {
   if (typeof value !== "string" || !DATE_RE.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function isValidTimeZone(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date(0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function dateOnlyInTimeZone(unix, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(unix * 1000));
+  const values = Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function safeHttpUrl(value) {
