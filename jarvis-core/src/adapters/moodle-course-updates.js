@@ -70,6 +70,7 @@ export function createMoodleCourseUpdatesAdapter({
 
       for (const { course, sinceUnix, payload } of responses) {
         for (const item of normalizeCourseUpdateResponse({ course, sinceUnix, checkedAtUnix, payload })) {
+          if (retentionAnchor(item.payload) < windowStartUnix) continue;
           if (!retained.has(item.entityKey)) retained.set(item.entityKey, item);
         }
       }
@@ -100,18 +101,24 @@ export function normalizeCourseUpdateResponse({ course, sinceUnix, checkedAtUnix
   if (payload.instances !== undefined && !Array.isArray(payload.instances)) {
     throw new TypeError("Moodle course-update response has malformed instances");
   }
+  if (payload.warnings !== undefined && !Array.isArray(payload.warnings)) {
+    throw new TypeError("Moodle course-update response has malformed warnings");
+  }
   if (Array.isArray(payload.warnings) && payload.warnings.length > 0) {
     throw new TypeError("Moodle course-update response contains warnings and cannot be treated as complete");
   }
 
   const items = [];
   for (const instance of payload.instances || []) {
-    if (!instance || typeof instance !== "object" || !Array.isArray(instance.updates)) {
+    if (!instance || typeof instance !== "object") {
+      throw new TypeError("Moodle course-update instance is malformed");
+    }
+    if (instance.updates !== undefined && !Array.isArray(instance.updates)) {
       throw new TypeError("Moodle course-update instance has malformed updates");
     }
     const contextLevel = stringOrNull(instance.contextlevel);
     const contextId = integerOrNull(instance.id);
-    for (const update of instance.updates) {
+    for (const update of instance.updates || []) {
       if (!update || typeof update !== "object") {
         throw new TypeError("Moodle course-update entry is malformed");
       }
@@ -119,7 +126,7 @@ export function normalizeCourseUpdateResponse({ course, sinceUnix, checkedAtUnix
       if (!name) throw new TypeError("Moodle course-update entry lacks a change name");
       const changedAtUnix = nonNegativeIntegerOrNull(update.timeupdated);
       const itemIds = Array.isArray(update.itemids)
-        ? update.itemids.map(integerOrNull).filter((value) => value !== null)
+        ? [...new Set(update.itemids.map(integerOrNull).filter((value) => value !== null))].sort((a, b) => a - b)
         : [];
       const updateKey = sha256({
         courseId: course.id,
