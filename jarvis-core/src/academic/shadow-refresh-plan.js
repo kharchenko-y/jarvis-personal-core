@@ -30,6 +30,7 @@ const SOURCE_DEPENDENCIES = Object.freeze({
   courseUpdates: ["courses"],
 });
 
+const REPLAN_AFTER_REFRESH = new Set(["capabilities", "courses", "assignments"]);
 const BLOCKING_CAPABILITY_STATES = new Set(["unavailable", "runtime_denied", "unknown"]);
 
 export function buildAcademicShadowRefreshPlan({
@@ -63,6 +64,7 @@ export function buildAcademicShadowRefreshPlan({
       capability,
       capabilityState,
       dependencies: [...(SOURCE_DEPENDENCIES[source] || [])],
+      replanAfterRefresh: REPLAN_AFTER_REFRESH.has(source),
     };
 
     if (capability && BLOCKING_CAPABILITY_STATES.has(capabilityState)) {
@@ -97,9 +99,14 @@ export function buildAcademicShadowRefreshPlan({
     .filter((step) => step.decision === "skip" && Number.isInteger(step.expiresAtUnix))
     .map((step) => step.expiresAtUnix)
     .sort((left, right) => left - right)[0] ?? null;
+  const replanAfterSources = refreshSteps
+    .filter((step) => step.replanAfterRefresh)
+    .map((step) => step.source);
 
   return Object.freeze({
     generatedAtUnix: nowUnix,
+    executionPolicy: "dry_run_only",
+    executionAuthorized: false,
     freshnessPolicyId: freshness.policyId || null,
     workloadFreshness: freshness.state || "incomplete",
     summary: Object.freeze({
@@ -110,6 +117,7 @@ export function buildAcademicShadowRefreshPlan({
       requiredRefreshNow: refreshSteps.filter((step) => step.requiredForWorkload).length,
       optionalRefreshNow: refreshSteps.filter((step) => !step.requiredForWorkload).length,
       nextExpiryUnix: nextExpiry,
+      replanAfterSources: Object.freeze(replanAfterSources),
     }),
     steps: Object.freeze(steps),
     blockedCapabilities: Object.freeze(blockedCapabilities),
