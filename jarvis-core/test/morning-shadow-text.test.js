@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { renderAcademicMorningShadowText } from "../src/academic/morning-shadow-text.js";
+
+function model(overrides = {}) {
+  return {
+    generatedAtUnix: Math.floor(Date.parse("2026-09-04T04:00:00Z") / 1000),
+    health: "limited",
+    freshness: "fresh",
+    freshnessPolicyId: "academic-v1",
+    summary: {
+      actionRequired: 35,
+      overdue: 0,
+      dueWithin24Hours: 0,
+      undatedActions: 2,
+    },
+    nextActions: [{
+      kind: "assignment",
+      courseName: "Arqus",
+      name: "På vei",
+      timestampUnix: Math.floor(Date.parse("2026-09-10T04:00:00Z") / 1000),
+    }],
+    urgentItems: [],
+    announcements: [],
+    signals: {
+      activityCompletion: { totalTracked: 32, incomplete: 32, passed: 0, failed: 0 },
+      courseUpdates: { total: 111, coursesWithUpdates: 3, within24Hours: 3, untimedSignals: 84, coverageGaps: 6 },
+    },
+    sourceConflicts: [{ courseName: "Arqus", name: "3rd Self-reflection until 21st of December" }],
+    limitations: [{ message: "Moodle calendar upcoming events are unavailable." }],
+    ...overrides,
+  };
+}
+
+test("morning shadow renderer stays compact, preserves Unicode and states no-write boundary", () => {
+  const text = renderAcademicMorningShadowText(model(), { locale: "en-GB", timeZone: "Europe/Vilnius" });
+
+  assert.match(text, /Jarvis Morning Shadow/);
+  assert.match(text, /Action|required|Work: 35 action-required/i);
+  assert.match(text, /På vei/);
+  assert.match(text, /Course updates: 111 rolling facts/);
+  assert.match(text, /Source conflicts:/);
+  assert.match(text, /Coverage limitations:/);
+  assert.match(text, /no external writes or automation replacement authorized/);
+});
+
+test("spring DST transition renders the post-jump Vilnius time", () => {
+  const unix = Math.floor(Date.parse("2026-03-29T01:30:00Z") / 1000);
+  const text = renderAcademicMorningShadowText(model({
+    generatedAtUnix: unix,
+    nextActions: [{ kind: "assignment", courseName: "C", name: "After jump", timestampUnix: unix }],
+    signals: {},
+    sourceConflicts: [],
+    limitations: [],
+  }), { locale: "en-GB", timeZone: "Europe/Vilnius" });
+
+  assert.match(text, /04:30/);
+  assert.match(text, /EEST|GMT\+3/);
+});
+
+test("autumn repeated local hour remains distinguishable by timezone abbreviation", () => {
+  const summerSide = Math.floor(Date.parse("2026-10-25T00:30:00Z") / 1000);
+  const winterSide = Math.floor(Date.parse("2026-10-25T01:30:00Z") / 1000);
+  const text = renderAcademicMorningShadowText(model({
+    generatedAtUnix: summerSide,
+    nextActions: [
+      { kind: "assignment", courseName: "C", name: "Before fallback", timestampUnix: summerSide },
+      { kind: "assignment", courseName: "C", name: "After fallback", timestampUnix: winterSide },
+    ],
+    signals: {},
+    sourceConflicts: [],
+    limitations: [],
+  }), { locale: "en-GB", timeZone: "Europe/Vilnius" });
+
+  const clockMatches = text.match(/03:30/g) || [];
+  assert.equal(clockMatches.length >= 2, true);
+  assert.match(text, /EEST|GMT\+3/);
+  assert.match(text, /EET|GMT\+2/);
+});
