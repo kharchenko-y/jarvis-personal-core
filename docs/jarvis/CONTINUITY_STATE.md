@@ -3,9 +3,9 @@
 ```yaml
 project: Jarvis
 architecture_version: v1-accepted
-updated_at: 2026-09-03T23:03:00+03:00
+updated_at: 2026-09-03T23:02:57+03:00
 phase: Phase 2 state foundation
-status: offline_world_state_verified
+status: assignment_world_state_verified
 
 confirmed_facts:
   - Architecture v1 and its modular, local-first direction were accepted by the user.
@@ -29,7 +29,7 @@ completed:
   - Implemented atomic complete-scope ingestion, content-addressed deduplication and read-only Moodle active-course adapter.
   - Verified fail-closed halt behavior on Windows with no connector execution.
   - Performed controlled live read-only course ingestion against the real VU Moodle account: 7 active courses.
-  - Proved live idempotency: immediate identical read inserted 0 and reported 7 duplicates while event count remained 7.
+  - Proved live course idempotency: immediate identical read inserted 0 and reported 7 duplicates while event count remained 7.
   - Added and live-verified the safe VU Moodle origin fallback for the existing production .env.
   - Added schema migration v2 with generic current_entity and projection_scope tables.
   - Current projection is updated only by a complete authoritative scope commit.
@@ -37,31 +37,41 @@ completed:
   - Failed or incomplete refreshes preserve last-known current entities and mark an existing projection scope stale.
   - A migrated v1 database does not invent current state; projection remains uninitialized until a fresh complete read.
   - Added offline current:moodle:courses CLI that imports no Moodle client and reports networkUsed=false.
-  - Discovered an integration bug where relative JARVIS_DB_PATH resolved differently under direct-node and npm-workspace execution.
-  - Fixed relative database path resolution to use a stable repository root and added regression coverage for cross-working-directory execution.
-  - Final Windows verification after the path fix passed 64 tests: VU Moodle Connector 46/46 and Jarvis Core 18/18.
-  - Existing live smoke database reports schemaVersion 2, integrity ok, runs 2, events 7, checkpoints 1, currentEntities 7, projectionScopes 1, staleProjectionScopes 0 and activeLocks 0.
-  - In halt mode with JARVIS_ALLOW_NETWORK=false, offline World State successfully returned all 7 active Moodle courses with projection status verified and networkUsed=false.
-  - Git working tree remained clean after the verified World State checkpoint.
+  - Discovered and fixed an integration bug where relative JARVIS_DB_PATH resolved differently under direct-node and npm-workspace execution.
+  - Added regression coverage for stable database paths across working directories.
+  - World State Windows checkpoint passed 64 tests: VU Moodle Connector 46/46 and Jarvis Core 18/18.
+  - In halt mode with JARVIS_ALLOW_NETWORK=false, offline World State returned all 7 active Moodle courses with projection status verified and networkUsed=false.
+  - Added bounded read-only active-assignment adapter using core_enrol_get_users_courses plus mod_assign_get_assignments.
+  - Assignment scope includes assignments only from active courses and excludes assignments already closed by cutoff.
+  - Added offline current:moodle:assignments query with deadline-oriented summary and deterministic ordering.
+  - Assignment fixture verification increased the complete Windows suite to 66 passing tests: VU Moodle Connector 46/46 and Jarvis Core 20/20.
+  - First controlled live assignment read inserted 35 active assignments into the same local World State database.
+  - Immediate second live assignment read proved idempotency: inserted 0, duplicates 35, changed 0, restored 0 and removed 0.
+  - Combined database after the live assignment checkpoint reported integrity ok, runs 4, events 42, checkpoints 2, currentEntities 42, projectionScopes 2, staleProjectionScopes 0 and activeLocks 0.
+  - After returning Core to halt, offline assignment state remained available with projection status verified and networkUsed=false.
+  - Offline assignment summary from the verified live projection: total 35, overdue open 0, due within 24 hours 0, upcoming 26, not open yet 1 and 8 records originally classified as no due date.
+  - Live data exposed a deadline-semantics issue: several Mobile Applications soft-deadline assignments have no due field but do have a cutoff field.
+  - Core now treats due as the primary effective deadline and cutoff as the effective deadline when due is absent; output includes deadlineKind and effectiveDeadline.
+  - Added regression tests for due, cutoff-only soft deadlines, overdue cutoff, no-deadline and future-open timing semantics.
+  - Live data also exposed at least one source inconsistency candidate: an assignment title says 21st of December while Moodle's structured due field is 21 September; Core preserves the provider field and must not silently guess a correction.
+  - Git working tree remained clean after the verified live assignment checkpoint.
 
 in_progress:
-  item: Expand the academic World State from courses to assignment/deadline observations while preserving the same read-only and offline-query boundary.
-  last_verified_result: Jarvis can answer the current 7-course Moodle state from local memory while halted and with network disabled.
+  item: Verify the effective-deadline semantic fix on Windows, then add submission-state awareness so Jarvis can distinguish assigned work from work already submitted.
+  last_verified_result: Jarvis can answer 7 current courses and 35 current assignments from local memory while halted and with network disabled.
 
 pending:
-  - Add a bounded read-only active-assignment adapter using the audited Moodle function mod_assign_get_assignments.
-  - Normalize assignment provider IDs, course IDs, instructions, submission-open time, due time, cutoff time, modified time and attachment metadata.
-  - Add complete-scope assignment ingestion with current projection and the existing stale/absence semantics.
-  - Add an offline current:moodle:assignments command ordered by deadline.
-  - Verify assignment ingestion against fixtures before any live read.
-  - Perform one controlled live read-only assignment refresh and then prove offline deadline state in halt mode.
+  - Run the Windows verification suite after the effective-deadline fix and inspect the existing assignment projection offline without another Moodle call.
+  - Add source-conflict candidate detection for strong contradictions between provider structured fields and human-readable assignment titles, without auto-correcting provider facts.
+  - Add bounded read-only submission-state ingestion using mod_assign_get_submission_status with conservative call limits/concurrency.
+  - Reconcile assignment projection with provider-recorded submission state so completed work is not presented as outstanding merely because its deadline is future.
   - Add source capability snapshots and backup/restore verification before broader academic expansion.
-  - Expand later to quizzes, submission status, course changes and calendar events.
+  - Expand later to quizzes, course changes and Moodle calendar events.
   - Run the academic Core in shadow mode before replacing any established report.
 
 blocked: []
 
-next_exact_action: Implement and fixture-test the read-only assignment/deadline projection and offline assignment query, then run one bounded Windows live-read checkpoint.
+next_exact_action: Pull the effective-deadline fix on Windows, run the full verification suite, then query current:moodle:assignments offline to confirm cutoff-only soft deadlines are now categorized by their effective cutoff deadline without a new Moodle read.
 
 do_not_repeat:
   - Do not modify or move the preserved annotated Phase 1 tags.
