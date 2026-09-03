@@ -4,17 +4,15 @@ import { createMoodleQuizzesAdapter } from "../src/adapters/moodle-quizzes.js";
 
 const nowMs = 2_000_000 * 1000;
 
-test("quiz scope keeps only non-closed quizzes from active courses", async () => {
+test("quiz scope keeps only non-closed quizzes from verified active courses", async () => {
   const adapter = createMoodleQuizzesAdapter({
     account: "emokymai.vu.lt",
     now: () => nowMs,
+    courses: [
+      { id: 10, name: "Active", endUnix: 2_100_000 },
+      { id: 20, name: "Past", endUnix: 1_900_000 },
+    ],
     client: {
-      async listCourses() {
-        return [
-          { id: 10, fullname: "Active", enddate: 2_100_000 },
-          { id: 20, fullname: "Past", enddate: 1_900_000 },
-        ];
-      },
       async listQuizzes(courseIds) {
         assert.deepEqual(courseIds, [10]);
         return {
@@ -37,13 +35,13 @@ test("quiz scope keeps only non-closed quizzes from active courses", async () =>
   assert.equal(result.items[0].payload.timeLimitSeconds, 600);
 });
 
-test("quiz adapter returns a complete empty scope when there are no active courses", async () => {
+test("quiz adapter returns a complete empty scope when verified courses are no longer active", async () => {
   let quizCalls = 0;
   const adapter = createMoodleQuizzesAdapter({
     account: "emokymai.vu.lt",
     now: () => nowMs,
+    courses: [{ id: 20, name: "Past", endUnix: 1_900_000 }],
     client: {
-      async listCourses() { return [{ id: 20, enddate: 1_900_000 }]; },
       async listQuizzes() { quizCalls += 1; return { quizzes: [] }; },
     },
   });
@@ -58,8 +56,8 @@ test("quiz adapter normalizes text and preserves unknown optional booleans", asy
   const adapter = createMoodleQuizzesAdapter({
     account: "emokymai.vu.lt",
     now: () => nowMs,
+    courses: [{ id: 10, name: "Active", endUnix: null }],
     client: {
-      async listCourses() { return [{ id: 10, fullname: "Active" }]; },
       async listQuizzes() {
         return { quizzes: [{
           id: 9,
