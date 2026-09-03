@@ -14,16 +14,16 @@ Expiration never deletes facts, changes immutable journals, rewrites provider ve
 
 ## `academic-v1` TTLs
 
-| Logical source | World State scope | Class | Maximum age |
-| --- | --- | --- | ---: |
-| Courses | `active_courses` | slow metadata | 24 h |
-| Assignments | `active_assignments` | workload | 6 h |
-| Submission state | `assignment_submission_states` | workload | 6 h |
-| Quizzes | `active_quizzes` | workload | 6 h |
-| Source capabilities | `source_capabilities` | slow metadata | 24 h |
-| Activity completion | `activity_completion_states` | workload signal | 6 h |
-| Announcements | `recent_announcements` | fast signal | 2 h |
-| Course updates | `recent_course_updates` | fast signal | 2 h |
+| Logical source | World State scope | Class | Maximum age | Required for workload freshness |
+| --- | --- | --- | ---: | :---: |
+| Courses | `active_courses` | slow metadata | 24 h | yes |
+| Assignments | `active_assignments` | workload | 6 h | yes |
+| Submission state | `assignment_submission_states` | workload | 6 h | yes |
+| Quizzes | `active_quizzes` | workload | 6 h | yes |
+| Source capabilities | `source_capabilities` | slow metadata | 24 h | yes |
+| Activity completion | `activity_completion_states` | workload signal | 6 h | no |
+| Announcements | `recent_announcements` | fast signal | 2 h | no |
+| Course updates | `recent_course_updates` | fast signal | 2 h | no |
 
 These values are explicit initial operational choices, not universal truths. They should be recalibrated from real usage and source behavior rather than changed silently.
 
@@ -51,13 +51,7 @@ Freshness cannot be evaluated safely, for example because a verified projection 
 
 ## Academic Brief aggregation
 
-The primary Academic Brief workload freshness is determined only from these required sources:
-
-- courses;
-- assignments;
-- submission states;
-- quizzes;
-- source capabilities.
+The primary Academic Brief workload freshness is determined only from sources whose policy entry has `requiredForWorkload=true`: courses, assignments, submission states, quizzes and source capabilities.
 
 Precedence:
 
