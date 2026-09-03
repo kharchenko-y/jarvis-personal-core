@@ -1,6 +1,7 @@
 import { buildAcademicBrief } from "../academic/brief.js";
 import { renderAcademicBriefText } from "../academic/brief-text.js";
 import { loadConfig } from "../config.js";
+import { getRuntimeCapabilityEvidence } from "../runtime-capabilities.js";
 import { openStore } from "../store.js";
 
 let store;
@@ -16,6 +17,7 @@ try {
     submissions: identity(account, "assignment_submission_states"),
     quizzes: identity(account, "active_quizzes"),
     capabilities: identity(account, "source_capabilities"),
+    grades: identity(account, "active_grade_items"),
   };
 
   const projections = Object.fromEntries(
@@ -30,6 +32,13 @@ try {
   const quizzes = store.getCurrentEntities({ ...identities.quizzes, entityType: "academic_quiz" })
     .map((entity) => entity.payload);
   const capabilitySnapshot = store.getCurrentEntities({ ...identities.capabilities, entityType: "source_capability_snapshot" })[0]?.payload || null;
+  const runtimeCapabilities = {
+    grades: getRuntimeCapabilityEvidence({
+      store,
+      sourceAccount: account,
+      capability: "grades",
+    }),
+  };
   const nowUnix = Math.floor(Date.now() / 1000);
 
   const brief = buildAcademicBrief({
@@ -38,6 +47,7 @@ try {
     submissionStates,
     quizzes,
     capabilitySnapshot,
+    runtimeCapabilities,
     projections,
     nowUnix,
     horizonDays,
