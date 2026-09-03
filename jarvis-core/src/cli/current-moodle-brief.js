@@ -19,6 +19,7 @@ try {
     capabilities: identity(account, "source_capabilities"),
     grades: identity(account, "active_grade_items"),
     activityCompletion: identity(account, "activity_completion_states"),
+    announcements: identity(account, "recent_announcements"),
   };
 
   const projections = Object.fromEntries(
@@ -36,6 +37,8 @@ try {
     ...identities.activityCompletion,
     entityType: "academic_activity_completion",
   }).map((entity) => entity.payload);
+  const announcements = store.getCurrentEntities({ ...identities.announcements, entityType: "academic_announcement" })
+    .map((entity) => entity.payload);
   const capabilitySnapshot = store.getCurrentEntities({ ...identities.capabilities, entityType: "source_capability_snapshot" })[0]?.payload || null;
   const runtimeCapabilities = {
     grades: getRuntimeCapabilityEvidence({
@@ -52,6 +55,7 @@ try {
     submissionStates,
     quizzes,
     activityCompletionStates,
+    announcements,
     capabilitySnapshot,
     runtimeCapabilities,
     projections,
@@ -73,6 +77,7 @@ try {
       summary: brief.summary,
       attention: brief.attention,
       activityCompletion: brief.activityCompletion,
+      recentAnnouncements: brief.recentAnnouncements.map(formatAnnouncement),
       nextItems: brief.nextItems.map(formatItem),
       undatedActions: brief.undatedActions.map(formatItem),
       sourceConflicts: brief.sourceConflicts,
@@ -114,6 +119,14 @@ function parseArgs(args) {
     horizonDays = parsed;
   }
   return { horizonDays, format };
+}
+
+function formatAnnouncement(item) {
+  return {
+    ...item,
+    createdAt: iso(item.createdUnix),
+    modifiedAt: iso(item.modifiedUnix),
+  };
 }
 
 function formatItem(item) {
