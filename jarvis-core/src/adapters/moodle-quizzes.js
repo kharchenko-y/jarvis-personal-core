@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 
 const MAX_PREVIEW = 800;
 
-export function createMoodleQuizzesAdapter({ client, account, now = Date.now }) {
-  if (!client || typeof client.listCourses !== "function" || typeof client.listQuizzes !== "function") {
-    throw new TypeError("Moodle client with course and quiz reads is required");
+export function createMoodleQuizzesAdapter({ client, account, courses, now = Date.now }) {
+  if (!client || typeof client.listQuizzes !== "function") {
+    throw new TypeError("Moodle client with quiz reads is required");
   }
   if (!account) throw new TypeError("Moodle account identifier is required");
+  if (!Array.isArray(courses)) throw new TypeError("Verified active-course projection is required");
 
   return Object.freeze({
     sourceType: "vu_moodle",
@@ -14,10 +15,9 @@ export function createMoodleQuizzesAdapter({ client, account, now = Date.now }) 
     readOnly: true,
     async read() {
       const currentUnix = Math.floor(now() / 1000);
-      const activeCourses = (await client.listCourses())
-        .filter((course) => !course.enddate || course.enddate >= currentUnix);
-      const courseIds = activeCourses.map((course) => course.id);
-      const courseNames = new Map(activeCourses.map((course) => [String(course.id), course.fullname || course.displayname || course.shortname || ""]));
+      const activeCourses = courses.filter((course) => !course.endUnix || course.endUnix >= currentUnix);
+      const courseIds = activeCourses.map((course) => Number(course.id));
+      const courseNames = new Map(activeCourses.map((course) => [String(course.id), course.name || course.shortName || ""]));
       const activeCourseIds = new Set(courseIds.map(String));
       const result = courseIds.length > 0 ? await client.listQuizzes(courseIds) : { quizzes: [] };
       const items = [];
