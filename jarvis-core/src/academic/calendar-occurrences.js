@@ -85,7 +85,7 @@ function normalizeTiming(start, end) {
   }
 
   if (typeof start.date === "string" || typeof end.date === "string") {
-    if (!DATE_RE.test(start.date || "") || !DATE_RE.test(end.date || "")) {
+    if (!isValidDateOnly(start.date) || !isValidDateOnly(end.date)) {
       throw new CalendarOccurrenceError("All-day calendar dates are malformed", "invalid_calendar_all_day_date");
     }
     if (end.date <= start.date) {
@@ -134,7 +134,7 @@ function normalizeOriginalStart(value) {
     return { identity: `original-time:${value.dateTime}`, dateTime: value.dateTime, date: null };
   }
   if (typeof value.date === "string") {
-    if (!DATE_RE.test(value.date)) throw new CalendarOccurrenceError("Recurring original all-day date is malformed", "invalid_calendar_original_start");
+    if (!isValidDateOnly(value.date)) throw new CalendarOccurrenceError("Recurring original all-day date is malformed", "invalid_calendar_original_start");
     return { identity: `original-date:${value.date}`, dateTime: null, date: value.date };
   }
   throw new CalendarOccurrenceError("Recurring original start is malformed", "invalid_calendar_original_start");
@@ -152,6 +152,12 @@ function parseRequiredDateTime(value, field) {
 function parseOptionalDateTime(value, field) {
   if (value === undefined || value === null || value === "") return null;
   return parseRequiredDateTime(value, field);
+}
+
+function isValidDateOnly(value) {
+  if (typeof value !== "string" || !DATE_RE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function safeHttpUrl(value) {
