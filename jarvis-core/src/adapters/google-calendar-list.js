@@ -55,13 +55,11 @@ export function createGoogleCalendarListAdapter({
           payload: {
             id: row.id,
             name: stringOrNull(row.summaryOverride) || stringOrNull(row.summary),
-            descriptionHash: null,
             timeZone,
-            primary: row.primary === true,
-            selected: row.selected === true,
-            hidden: row.hidden === true,
+            primary: booleanOrNull(row.primary),
+            selected: booleanOrNull(row.selected),
+            hidden: booleanOrNull(row.hidden),
             accessRole,
-            writableByProviderRole: accessRole === "writer" || accessRole === "owner",
           },
           evidence: {
             connector: "google-calendar-contract",
@@ -72,7 +70,7 @@ export function createGoogleCalendarListAdapter({
         });
       }
 
-      items.sort((left, right) => Number(right.payload.primary) - Number(left.payload.primary)
+      items.sort((left, right) => Number(right.payload.primary === true) - Number(left.payload.primary === true)
         || String(left.payload.name || "").localeCompare(String(right.payload.name || ""))
         || left.entityKey.localeCompare(right.entityKey));
 
@@ -104,6 +102,10 @@ function isValidTimeZone(value) {
   } catch {
     return false;
   }
+}
+
+function booleanOrNull(value) {
+  return typeof value === "boolean" ? value : null;
 }
 
 function stringOrNull(value) {
