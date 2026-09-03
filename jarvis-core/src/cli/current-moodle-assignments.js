@@ -1,4 +1,5 @@
 import { assignmentTiming, deadlineKind, effectiveDeadlineUnix, summarizeAssignmentTimings } from "../academic/deadlines.js";
+import { detectAssignmentDeadlineConflict } from "../academic/source-conflicts.js";
 import { loadConfig } from "../config.js";
 import { openStore } from "../store.js";
 
@@ -25,6 +26,7 @@ try {
         timing: assignmentTiming(entity.payload, nowUnix),
         deadlineKind: deadlineKind(entity.payload),
         effectiveDeadline: iso(effectiveDeadline),
+        sourceConflict: detectAssignmentDeadlineConflict(entity.payload),
         allowsSubmissionsFrom: iso(entity.payload.allowsSubmissionsFromUnix),
         due: iso(entity.payload.dueUnix),
         cutoff: iso(entity.payload.cutoffUnix),
@@ -43,6 +45,7 @@ try {
         || String(left.courseName || "").localeCompare(String(right.courseName || ""))
         || String(left.name || "").localeCompare(String(right.name || ""));
     });
+  const summary = summarizeAssignmentTimings(assignments);
 
   process.stdout.write(`${JSON.stringify({
     instanceId: config.instanceId,
@@ -50,7 +53,10 @@ try {
     networkUsed: false,
     source: { type: identity.sourceType, account, scope: identity.scope },
     projection,
-    summary: summarizeAssignmentTimings(assignments),
+    summary: {
+      ...summary,
+      sourceConflictCandidates: assignments.filter((assignment) => assignment.sourceConflict).length,
+    },
     assignments,
   }, null, 2)}\n`);
 } catch (error) {
