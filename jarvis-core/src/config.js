@@ -10,6 +10,7 @@ const KNOWN_JARVIS_KEYS = new Set([
 
 const MODES = new Set(["halt", "read_only"]);
 const LOG_LEVELS = new Set(["debug", "info", "warn", "error"]);
+const DEFAULT_VU_MOODLE_BASE_URL = "https://emokymai.vu.lt";
 
 export class ConfigurationError extends Error {
   constructor(message) {
@@ -44,8 +45,9 @@ export function loadConfig(env = process.env, { cwd = process.cwd() } = {}) {
 
   const dbPath = path.resolve(cwd, env.JARVIS_DB_PATH || "data/jarvis.sqlite");
   const allowNetwork = parseBoolean(env.JARVIS_ALLOW_NETWORK, false, "JARVIS_ALLOW_NETWORK");
+  const moodleBaseUrl = env.VU_MOODLE_BASE_URL || DEFAULT_VU_MOODLE_BASE_URL;
 
-  return Object.freeze({ operationMode, logLevel, instanceId, dbPath, allowNetwork });
+  return Object.freeze({ operationMode, logLevel, instanceId, dbPath, allowNetwork, moodleBaseUrl });
 }
 
 function parseBoolean(value, fallback, name) {
@@ -54,4 +56,3 @@ function parseBoolean(value, fallback, name) {
   if (value === "false") return false;
   throw new ConfigurationError(`${name} must be true or false`);
 }
-
