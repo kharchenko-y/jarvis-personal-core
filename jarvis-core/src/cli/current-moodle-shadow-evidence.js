@@ -44,10 +44,12 @@ try {
     networkUsed: false,
     generatedAt: iso(evidence.generatedAtUnix),
     version: evidence.version,
-    contentFingerprint: evidence.contentFingerprint,
+    semanticFingerprint: evidence.semanticFingerprint,
+    evidenceFingerprint: evidence.evidenceFingerprint,
     worldStateDigest: evidence.worldStateDigest,
     replayMatched: evidence.replayMatched,
-    content: evidence.content,
+    semantic: evidence.semantic,
+    audit: evidence.audit,
   }, null, 2)}\n`);
 
   if (!evidence.replayMatched) process.exitCode = 2;
