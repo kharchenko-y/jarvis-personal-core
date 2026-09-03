@@ -142,6 +142,18 @@ export function openStore(dbPath) {
     countEvents: () => Number(db.prepare("SELECT COUNT(*) AS count FROM observation_event").get().count),
     countRuns: () => Number(db.prepare("SELECT COUNT(*) AS count FROM automation_run").get().count),
     getRun: (id) => db.prepare("SELECT * FROM automation_run WHERE id = ?").get(id) || null,
+    getStatus: () => ({
+      integrity: db.prepare("PRAGMA integrity_check").get().integrity_check,
+      schemaVersion: Number(db.prepare("PRAGMA user_version").get().user_version),
+      runs: Number(db.prepare("SELECT COUNT(*) AS count FROM automation_run").get().count),
+      events: Number(db.prepare("SELECT COUNT(*) AS count FROM observation_event").get().count),
+      checkpoints: Number(db.prepare("SELECT COUNT(*) AS count FROM source_checkpoint").get().count),
+      activeLocks: Number(db.prepare("SELECT COUNT(*) AS count FROM ingestion_lock").get().count),
+      latestRun: db.prepare(`
+        SELECT id, trigger_name, source_type, scope, operation_mode, status, started_at, finished_at, error_code
+        FROM automation_run ORDER BY started_at DESC LIMIT 1
+      `).get() || null,
+    }),
   });
 }
 
@@ -168,4 +180,3 @@ function migrate(db) {
     }
   }
 }
-

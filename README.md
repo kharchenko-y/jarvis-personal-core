@@ -30,9 +30,14 @@ Running the same unchanged read twice creates two verified run records but only
 one observation event per unchanged course. The source checkpoint advances only
 after the complete scope has been stored successfully.
 
+Inspect health and counters without printing stored Moodle payloads:
+
+```powershell
+node --env-file=.env jarvis-core/src/cli/status.js
+```
+
 The original connector can still be started independently:
 
 ```powershell
 node --env-file=vu-moodle-connector/.env vu-moodle-connector/src/server.js
 ```
-

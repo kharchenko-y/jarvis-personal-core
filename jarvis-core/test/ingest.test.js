@@ -47,6 +47,17 @@ test("identical complete reads are idempotent", async (t) => {
   assert.equal(fixture.store.countEvents(), 1);
   assert.equal(fixture.store.countRuns(), 2);
   assert.equal(fixture.store.integrityCheck(), "ok");
+  assert.deepEqual(
+    {
+      integrity: fixture.store.getStatus().integrity,
+      schemaVersion: fixture.store.getStatus().schemaVersion,
+      runs: fixture.store.getStatus().runs,
+      events: fixture.store.getStatus().events,
+      checkpoints: fixture.store.getStatus().checkpoints,
+      activeLocks: fixture.store.getStatus().activeLocks,
+    },
+    { integrity: "ok", schemaVersion: 1, runs: 2, events: 1, checkpoints: 1, activeLocks: 0 },
+  );
 });
 
 test("changed content creates a new observation", async (t) => {
