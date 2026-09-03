@@ -63,6 +63,8 @@ export function readJarvisSnapshotStatus(db) {
     checkpoints: count(db, "source_checkpoint"),
     currentEntities: count(db, "current_entity"),
     projectionScopes: count(db, "projection_scope"),
+    scopeCommits: countIfPresent(db, "scope_commit"),
+    scopeCommitMembers: countIfPresent(db, "scope_commit_member"),
     staleProjectionScopes: Number(db.prepare("SELECT COUNT(*) AS count FROM projection_scope WHERE status = 'stale'").get().count),
     activeLocks: count(db, "ingestion_lock"),
   });
@@ -70,6 +72,11 @@ export function readJarvisSnapshotStatus(db) {
 
 function count(db, table) {
   return Number(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count);
+}
+
+function countIfPresent(db, table) {
+  const exists = db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+  return exists ? count(db, table) : 0;
 }
 
 function assertHealthy(status, label) {
@@ -85,6 +92,8 @@ function assertEquivalent(source, snapshot) {
     "checkpoints",
     "currentEntities",
     "projectionScopes",
+    "scopeCommits",
+    "scopeCommitMembers",
     "staleProjectionScopes",
     "activeLocks",
   ]) {
