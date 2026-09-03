@@ -9,21 +9,23 @@ try {
   store = openStore(config.dbPath);
   const nowUnix = Math.floor(Date.now() / 1000);
 
-  const projections = Object.fromEntries(
-    Object.entries(ACADEMIC_FRESHNESS_POLICY.sources).map(([name, entry]) => [
-      name,
-      store.getProjectionScope({
-        sourceType: "vu_moodle",
-        sourceAccount: account,
-        scope: entry.scope,
-      }),
-    ]),
+  const identities = Object.fromEntries(
+    Object.entries(ACADEMIC_FRESHNESS_POLICY.sources).map(([name, entry]) => [name, {
+      sourceType: "vu_moodle",
+      sourceAccount: account,
+      scope: entry.scope,
+    }]),
   );
-  const freshness = evaluateAcademicFreshness({ projections, nowUnix });
+  const projections = Object.fromEntries(
+    Object.entries(identities).map(([name, identity]) => [name, store.getProjectionScope(identity)]),
+  );
+  const checkpoints = Object.fromEntries(
+    Object.entries(identities).map(([name, identity]) => [name, store.getCheckpoint(identity)]),
+  );
+  const freshness = evaluateAcademicFreshness({ projections, checkpoints, nowUnix });
   const sourceRows = Object.fromEntries(
     Object.entries(freshness.sources).map(([name, source]) => [name, {
       ...source,
-      updatedAt: source.updatedAt,
       expiresAt: iso(source.expiresAtUnix),
     }]),
   );
