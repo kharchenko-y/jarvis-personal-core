@@ -1,3 +1,4 @@
+import { evaluateAcademicFreshness, freshnessLimitations } from "../freshness.js";
 import { summarizeCourseUpdates } from "./course-updates.js";
 import { buildAcademicWorkState } from "./work-state.js";
 import { quizTiming } from "./quizzes.js";
@@ -117,6 +118,7 @@ export function buildAcademicBrief({
     coverage.courseUpdates = projectionStatus(projections.courseUpdates);
   }
 
+  const dataFreshness = evaluateAcademicFreshness({ projections, nowUnix });
   const completion = summarizeCompletion(activityCompletionStates);
   const limitations = [];
   if (coverage.calendar === "unavailable") {
@@ -149,11 +151,14 @@ export function buildAcademicBrief({
       });
     }
   }
+  limitations.push(...freshnessLimitations(dataFreshness));
 
   return {
     generatedAtUnix: nowUnix,
     horizonDays,
-    freshness: combinedFreshness(coverage),
+    freshness: dataFreshness.state,
+    freshnessPolicyId: dataFreshness.policyId,
+    sourceFreshness: dataFreshness.sources,
     coverage,
     summary: {
       activeCourses: courses.length,
@@ -228,13 +233,6 @@ function projectionStatus(projection) {
 function capabilityStatus(snapshot, capability) {
   const status = snapshot?.capabilities?.[capability]?.status;
   return ["available", "unavailable", "unknown"].includes(status) ? status : "unknown";
-}
-
-function combinedFreshness(coverage) {
-  const projectionStatuses = [coverage.courses, coverage.assignments, coverage.submissions, coverage.quizzes, coverage.capabilities];
-  if (projectionStatuses.includes("stale")) return "stale";
-  if (projectionStatuses.every((status) => status === "verified")) return "verified";
-  return "incomplete";
 }
 
 function compareBriefItems(left, right) {
