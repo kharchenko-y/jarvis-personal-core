@@ -19,6 +19,7 @@
     "current:moodle:courses": "npm run current:moodle:courses --workspace jarvis-core",
     "current:moodle:assignments": "npm run current:moodle:assignments --workspace jarvis-core",
     "current:moodle:submissions": "npm run current:moodle:submissions --workspace jarvis-core",
+    "current:moodle:work": "npm run current:moodle:work --workspace jarvis-core",
     "status": "npm run status --workspace jarvis-core"
   }
 }
