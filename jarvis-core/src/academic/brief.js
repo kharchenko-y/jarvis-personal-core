@@ -1,3 +1,4 @@
+import { summarizeCourseUpdates } from "./course-updates.js";
 import { buildAcademicWorkState } from "./work-state.js";
 import { quizTiming } from "./quizzes.js";
 import { detectAssignmentDeadlineConflict } from "./source-conflicts.js";
@@ -9,6 +10,8 @@ export function buildAcademicBrief({
   quizzes = [],
   activityCompletionStates = [],
   announcements = [],
+  courseUpdates = [],
+  courseUpdateCoverageGaps = [],
   capabilitySnapshot = null,
   runtimeCapabilities = {},
   projections = {},
@@ -85,6 +88,11 @@ export function buildAcademicBrief({
   const recentAnnouncements = allAnnouncements.slice(0, maxItems);
   const announcementsWithin24Hours = allAnnouncements.filter((item) => announcementTimestamp(item) >= nowUnix - 86_400).length;
   const announcementsWithin7Days = allAnnouncements.filter((item) => announcementTimestamp(item) >= nowUnix - 7 * 86_400).length;
+  const courseUpdateSignal = summarizeCourseUpdates({
+    updates: courseUpdates,
+    coverageGaps: courseUpdateCoverageGaps,
+    nowUnix,
+  });
 
   const coverage = {
     courses: projectionStatus(projections.courses),
@@ -104,6 +112,9 @@ export function buildAcademicBrief({
   }
   if (Object.hasOwn(projections, "announcements")) {
     coverage.announcements = projectionStatus(projections.announcements);
+  }
+  if (Object.hasOwn(projections, "courseUpdates")) {
+    coverage.courseUpdates = projectionStatus(projections.courseUpdates);
   }
 
   const completion = summarizeCompletion(activityCompletionStates);
@@ -159,6 +170,12 @@ export function buildAcademicBrief({
       recentAnnouncements: allAnnouncements.length,
       announcementsWithin24Hours,
       announcementsWithin7Days,
+      recentCourseUpdates: courseUpdateSignal.total,
+      providerTimedCourseUpdates: courseUpdateSignal.providerTimed,
+      untimedCourseUpdateSignals: courseUpdateSignal.untimedSignals,
+      providerTimedCourseUpdatesWithin24Hours: courseUpdateSignal.within24Hours,
+      providerTimedCourseUpdatesWithin7Days: courseUpdateSignal.within7Days,
+      courseUpdateCoverageGaps: courseUpdateSignal.coverageGaps,
       sourceConflictCandidates: conflicts.length,
     },
     attention: {
@@ -170,6 +187,7 @@ export function buildAcademicBrief({
       sourceConflicts: conflicts.length,
     },
     activityCompletion: completion,
+    courseUpdates: courseUpdateSignal,
     recentAnnouncements,
     nextItems,
     undatedActions,
