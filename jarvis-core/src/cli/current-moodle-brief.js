@@ -1,4 +1,5 @@
 import { buildAcademicBrief } from "../academic/brief.js";
+import { renderAcademicBriefText } from "../academic/brief-text.js";
 import { loadConfig } from "../config.js";
 import { openStore } from "../store.js";
 
@@ -6,7 +7,7 @@ let store;
 try {
   const config = loadConfig();
   const account = new URL(config.moodleBaseUrl).host;
-  const horizonDays = parseHorizon(process.argv[2]);
+  const { horizonDays, format } = parseArgs(process.argv.slice(2));
   store = openStore(config.dbPath);
 
   const identities = {
@@ -42,21 +43,25 @@ try {
     horizonDays,
   });
 
-  process.stdout.write(`${JSON.stringify({
-    instanceId: config.instanceId,
-    operationMode: config.operationMode,
-    networkUsed: false,
-    generatedAt: iso(brief.generatedAtUnix),
-    horizonDays: brief.horizonDays,
-    freshness: brief.freshness,
-    coverage: brief.coverage,
-    summary: brief.summary,
-    attention: brief.attention,
-    nextItems: brief.nextItems.map(formatItem),
-    undatedActions: brief.undatedActions.map(formatItem),
-    sourceConflicts: brief.sourceConflicts,
-    limitations: brief.limitations,
-  }, null, 2)}\n`);
+  if (format === "text") {
+    process.stdout.write(renderAcademicBriefText(brief));
+  } else {
+    process.stdout.write(`${JSON.stringify({
+      instanceId: config.instanceId,
+      operationMode: config.operationMode,
+      networkUsed: false,
+      generatedAt: iso(brief.generatedAtUnix),
+      horizonDays: brief.horizonDays,
+      freshness: brief.freshness,
+      coverage: brief.coverage,
+      summary: brief.summary,
+      attention: brief.attention,
+      nextItems: brief.nextItems.map(formatItem),
+      undatedActions: brief.undatedActions.map(formatItem),
+      sourceConflicts: brief.sourceConflicts,
+      limitations: brief.limitations,
+    }, null, 2)}\n`);
+  }
 } catch (error) {
   process.stderr.write(`${JSON.stringify({
     level: "error",
@@ -73,13 +78,25 @@ function identity(account, scope) {
   return { sourceType: "vu_moodle", sourceAccount: account, scope };
 }
 
-function parseHorizon(value) {
-  if (value === undefined) return 14;
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 90) {
-    throw new RangeError("Academic brief horizon must be an integer between 1 and 90 days");
+function parseArgs(args) {
+  let horizonDays = 14;
+  let format = "json";
+  for (const arg of args) {
+    if (arg === "--text") {
+      format = "text";
+      continue;
+    }
+    if (arg === "--json") {
+      format = "json";
+      continue;
+    }
+    const parsed = Number(arg);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 90) {
+      throw new RangeError("Academic brief horizon must be an integer between 1 and 90 days; format flags are --text or --json");
+    }
+    horizonDays = parsed;
   }
-  return parsed;
+  return { horizonDays, format };
 }
 
 function formatItem(item) {
