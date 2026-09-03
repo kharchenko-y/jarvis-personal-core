@@ -43,7 +43,8 @@ export function buildAcademicBrief({
     name: item.name,
     actionState: item.actionState,
     timing: item.timing,
-    timestampUnix: item.effectiveDeadlineUnix || item.allowsSubmissionsFromUnix || null,
+    timestampUnix: item.effectiveDeadlineUnix || null,
+    opensUnix: item.allowsSubmissionsFromUnix || null,
     effectiveDeadlineUnix: item.effectiveDeadlineUnix,
     deadlineKind: item.deadlineKind,
     completionState: item.completionState,
@@ -67,8 +68,13 @@ export function buildAcademicBrief({
     }))
     .filter((quiz) => quiz.timing !== "closed_since_refresh");
 
-  const nextItems = [...assignmentItems, ...quizItems]
-    .filter((item) => item.timestampUnix === null || item.timestampUnix <= horizonEnd)
+  const datedAssignmentItems = assignmentItems.filter((item) => Number.isInteger(item.effectiveDeadlineUnix));
+  const undatedActions = assignmentItems
+    .filter((item) => item.effectiveDeadlineUnix === null)
+    .sort(compareUndatedActions)
+    .slice(0, maxItems);
+  const nextItems = [...datedAssignmentItems, ...quizItems]
+    .filter((item) => item.timestampUnix !== null && item.timestampUnix <= horizonEnd)
     .sort(compareBriefItems)
     .slice(0, maxItems);
 
@@ -120,6 +126,7 @@ export function buildAcademicBrief({
       unknownWork: work.summary.unknown,
       overdueActionRequired: work.summary.overdueActionRequired,
       dueWithin24HoursActionRequired: work.summary.dueWithin24HoursActionRequired,
+      undatedActionRequired: undatedActions.filter((item) => item.actionState === "action_required").length,
       activeQuizzes: quizItems.length,
       quizzesClosingWithin24Hours: quizItems.filter((quiz) => quiz.timing === "closing_within_24h").length,
       sourceConflictCandidates: conflicts.length,
@@ -127,10 +134,12 @@ export function buildAcademicBrief({
     attention: {
       overdueAssignments: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "overdue_open").length,
       assignmentsDueWithin24Hours: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "due_within_24h").length,
+      undatedActions: undatedActions.length,
       quizzesClosingWithin24Hours: quizItems.filter((item) => item.timing === "closing_within_24h").length,
       sourceConflicts: conflicts.length,
     },
     nextItems,
+    undatedActions,
     sourceConflicts: conflicts,
     limitations,
   };
@@ -162,10 +171,19 @@ function compareBriefItems(left, right) {
     upcoming: 3,
     not_open_yet: 4,
     open_no_close: 5,
-    no_due_date: 6,
   };
   return (urgency[left.timing] ?? 9) - (urgency[right.timing] ?? 9)
     || timestampValue(left) - timestampValue(right)
+    || String(left.courseName || "").localeCompare(String(right.courseName || ""))
+    || String(left.name || "").localeCompare(String(right.name || ""));
+}
+
+function compareUndatedActions(left, right) {
+  const stateOrder = { action_required: 0, manual_check: 1, unknown: 2 };
+  const leftFutureOpen = Number.isInteger(left.opensUnix) && left.opensUnix > 0 ? left.opensUnix : Number.MAX_SAFE_INTEGER;
+  const rightFutureOpen = Number.isInteger(right.opensUnix) && right.opensUnix > 0 ? right.opensUnix : Number.MAX_SAFE_INTEGER;
+  return (stateOrder[left.actionState] ?? 9) - (stateOrder[right.actionState] ?? 9)
+    || leftFutureOpen - rightFutureOpen
     || String(left.courseName || "").localeCompare(String(right.courseName || ""))
     || String(left.name || "").localeCompare(String(right.name || ""));
 }
