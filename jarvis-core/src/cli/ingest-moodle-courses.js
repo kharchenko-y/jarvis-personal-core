@@ -24,12 +24,12 @@ try {
   } else {
     if (!config.allowNetwork) throw new ConfigurationError("Network reads require JARVIS_ALLOW_NETWORK=true");
     const client = new MoodleClient({
-      baseUrl: process.env.VU_MOODLE_BASE_URL,
+      baseUrl: config.moodleBaseUrl,
       token: process.env.VU_MOODLE_TOKEN,
     });
     const adapter = createMoodleCoursesAdapter({
       client,
-      account: new URL(process.env.VU_MOODLE_BASE_URL).host,
+      account: new URL(config.moodleBaseUrl).host,
     });
     const result = await runIngestion({
       store,
@@ -61,4 +61,3 @@ function stoppedAdapter() {
     read: async () => { throw new Error("halt mode must never call a connector"); },
   });
 }
-
