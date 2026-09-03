@@ -5,7 +5,7 @@ project: Jarvis
 architecture_version: v1-accepted
 updated_at: 2026-09-04
 phase: Phase 2 state foundation
-status: course_updates_fix_pending_verification
+status: course_updates_verified_semantic_timing_pending_offline_verification
 
 confirmed_facts:
   - Repository is MarilynMonroe11/jarvis-personal-core, private, default branch main.
@@ -30,34 +30,36 @@ completed:
   - Capability snapshot recorded 11/12 audited read-only functions advertised; core_calendar_get_calendar_upcoming is not advertised.
   - active_quizzes is a verified empty scope with 0 current quizzes.
   - Academic Brief is verified offline in halt mode; human --text output preserves Unicode and separates dated work from two undated Language Cafe actions.
-  - Gradebook live read returned provider nopermissions although gradereport_user_get_grade_items was advertised; runtime learning now blocks repeat grade execution locally before MoodleClient creation.
-  - Course projection preserves tri-state provider completion flags without guessing missing values.
+  - Gradebook live read returned provider nopermissions although gradereport_user_get_grade_items was advertised; runtime learning blocks repeat grade execution locally before MoodleClient creation.
   - Live activity_completion_states is runtime_verified with 32 tracked activities: 32 incomplete, 0 complete/pass/fail/unknown; 21 manual and 11 automatic.
   - Completion is informational in Academic Brief and does not inflate action-required work; live Brief remains 35 action required.
-  - Windows announcement checkpoint passed 138 tests: VU Moodle Connector 48/48 and Jarvis Core 90/90.
   - recent_announcements is runtime_verified and currently verified empty; repeated live refresh also remained empty.
-  - Academic Brief now exposes announcements as a separate informational signal without creating tasks.
-  - First rolling course-update implementation passed 147 tests before live integration: Connector 48/48 and Core 99/99.
-  - First live recent_course_updates probe failed with connector_failure; the scope remained uninitialized and no events/checkpoints/current entities were created for it.
-  - That failed probe was fail-closed: existing seven scopes stayed healthy and the database remained integrity ok with runs 14, events 152, checkpoints 7, currentEntities 110, projectionScopes 7, staleProjectionScopes 0 and activeLocks 0.
-  - Core returned to halt and Git working tree was clean after the failed course-update probe.
-  - Moodle 5.2 source confirms core_course_get_updates_since can return missingcallback warnings for visible modules whose plugins do not implement check_updates_since; this is an explicit coverage gap rather than necessarily a failed API call.
+  - Academic Brief exposes announcements as a separate informational signal without creating tasks.
+  - First recent_course_updates live probe failed fail-closed because missingcallback warnings were initially treated as fatal; existing World State remained untouched.
+  - Moodle source confirmed missingcallback is a normal explicit coverage gap when a visible module plugin lacks check_updates_since support.
+  - Missingcallback handling was corrected to academic_course_update_gap provider facts while other warning codes remain fail-closed with safe diagnostic codes.
+  - Windows re-probe passed 149 tests: VU Moodle Connector 48/48 and Jarvis Core 101/101.
+  - recent_course_updates is now runtime_verified and contains 111 rolling academic_course_update facts across 3 courses plus 6 academic_course_update_gap facts across 2 courses.
+  - The successful course-update run inserted 117 current facts and left Core in halt with Git clean.
+  - Current live World State after course updates: schemaVersion 2, integrity ok, runs 15, events 269, checkpoints 8, currentEntities 227, projectionScopes 8, staleProjectionScopes 0, activeLocks 0.
+  - Live course-update sample exposed a second semantic issue: many valid Moodle updates such as contentfiles and submissions omit timeupdated, so firstSeen must not be presented as provider change time.
+  - Moodle source confirms several update callbacks return updated=true plus itemids without an exact timeupdated; these facts are interval-bounded by querySinceUnix..checkedAtUnix rather than exactly timed.
 
 in_progress:
-  item: Reconcile Moodle course-update warning semantics with Jarvis rolling World State and re-probe once.
-  last_verified_result: Seven healthy local scopes remain intact; recent_course_updates is uninitialized after one fail-closed live probe.
+  item: Make course-update timing semantics honest and expose the verified source conservatively in Academic Brief.
+  last_verified_result: Eight healthy local scopes exist; course_updates is runtime_verified with 111 update facts and 6 explicit coverage gaps.
   unverified_code_since_last_checkpoint:
-    - Treat Moodle missingcallback warnings as explicit academic_course_update_gap provider facts instead of failing the whole refresh.
-    - Keep every other unexpected warning fail-closed with error_code course_update_provider_warning.
-    - Give malformed course-update payloads invalid_provider_shape and invalid future checkpoints invalid_course_update_checkpoint instead of generic connector_failure.
-    - Expose coverageGaps and coursesWithCoverageGaps separately from actual recent update counts in current:moodle:course-updates.
-    - Preserve rolling 7-day update retention, per-course checkpoints, bounded concurrency 2, stable item-id normalization and overlap deduplication.
+    - Add academic/course-updates derived semantics that distinguish provider_timestamp from query_interval timing precision.
+    - Derive observation windows for already-stored untimed updates from immutable evidence querySinceUnix and checkedAtUnix without another Moodle read.
+    - Make current:moodle:course-updates count within24Hours/within7Days only from exact provider timestamps and report untimedSignals separately.
+    - Aggregate updateKinds without treating technical update facts as tasks or attention items.
+    - Add courseUpdates coverage and an informational course-update signal to Academic Brief without changing actionRequired or nextItems.
 
 pending:
-  - Windows-verify the missingcallback coverage-gap fix; expected suite is 149 tests if no further code is added before checkpoint.
-  - Re-run one controlled recent_course_updates read. If diagnosis is correct the scope should verify and report actual updates plus explicit coverage gaps.
-  - If the re-probe still fails, use the new safe error_code to fix the exact provider-shape issue rather than guessing.
-  - Only after a real verified update sample exists, decide which update names are useful enough for Academic Brief and which are technical noise.
+  - Windows-verify the semantic timing layer entirely offline; expected suite is 153 tests if no further code is added before checkpoint.
+  - Inspect the corrected split of providerTimed versus untimedSignals and the top updateKinds from the existing 111 stored facts.
+  - Confirm Academic Brief keeps actionRequired at 35 while showing courseUpdates=verified as an informational signal only.
+  - After this source semantics checkpoint, stop adding source breadth temporarily and implement deterministic replay/rebuild plus explicit freshness policy for Phase 2 state correctness.
   - Do not add Moodle calendar ingestion while core_calendar_get_calendar_upcoming remains unavailable to this token.
   - Run the academic Core in shadow mode before replacing any established report or automation.
 
@@ -75,5 +77,6 @@ do_not_repeat:
   - Do not treat incomplete Moodle completion markers as independent deadlines/tasks.
   - Do not treat incremental course-update omissions as deletions.
   - Do not hide missingcallback coverage gaps or claim full update observability where Moodle itself reports unsupported modules.
+  - Do not treat firstSeen as changedAt for Moodle updates that omit provider timestamps.
   - Do not attempt core_calendar_get_calendar_upcoming unless a future capability snapshot advertises it.
 ```
