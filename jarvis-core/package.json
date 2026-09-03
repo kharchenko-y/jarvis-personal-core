@@ -8,10 +8,12 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "check": "node --check src/config.js && node --check src/canonical.js && node --check src/logger.js && node --check src/store.js && node --check src/ingest.js && node --check src/adapters/moodle-courses.js && node --check src/cli/ingest-moodle-courses.js && node --check src/cli/current-moodle-courses.js && node --check src/cli/status.js",
+    "check": "node --check src/config.js && node --check src/canonical.js && node --check src/logger.js && node --check src/store.js && node --check src/ingest.js && node --check src/adapters/moodle-courses.js && node --check src/adapters/moodle-assignments.js && node --check src/cli/ingest-moodle-courses.js && node --check src/cli/ingest-moodle-assignments.js && node --check src/cli/current-moodle-courses.js && node --check src/cli/current-moodle-assignments.js && node --check src/cli/status.js",
     "test": "node --test",
     "ingest:moodle:courses": "node src/cli/ingest-moodle-courses.js",
+    "ingest:moodle:assignments": "node src/cli/ingest-moodle-assignments.js",
     "current:moodle:courses": "node src/cli/current-moodle-courses.js",
+    "current:moodle:assignments": "node src/cli/current-moodle-assignments.js",
     "status": "node src/cli/status.js"
   }
 }
