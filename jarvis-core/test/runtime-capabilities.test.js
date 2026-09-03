@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildEffectiveCapabilityView,
   effectiveCapabilityStatus,
   getRuntimeCapabilityEvidence,
 } from "../src/runtime-capabilities.js";
@@ -91,4 +92,46 @@ test("capabilities without a mapped source scope remain untracked", () => {
   assert.equal(runtime.status, "untracked");
   assert.equal(runtime.scope, null);
   assert.equal(effectiveCapabilityStatus("available", runtime), "advertised");
+});
+
+test("shared effective capability view preserves advertised and runtime facts side by side", () => {
+  const runs = {
+    active_quizzes: {
+      id: "quiz-run",
+      status: "verified",
+      startedAt: "2026-09-03T20:45:29Z",
+      finishedAt: "2026-09-03T20:45:30Z",
+      errorCode: null,
+    },
+    active_grade_items: {
+      id: "grade-run",
+      status: "failed",
+      startedAt: "2026-09-03T21:14:51Z",
+      finishedAt: "2026-09-03T21:14:52Z",
+      errorCode: "nopermissions",
+    },
+  };
+  const store = {
+    getLatestRunForScope({ scope }) {
+      return runs[scope] || null;
+    },
+  };
+  const view = buildEffectiveCapabilityView({
+    store,
+    sourceAccount: "emokymai.vu.lt",
+    snapshot: {
+      capabilities: {
+        quizzes: { status: "available", missing_functions: [] },
+        grades: { status: "available", missing_functions: [] },
+        upcoming: { status: "unavailable", missing_functions: ["core_calendar_get_calendar_upcoming"] },
+      },
+    },
+  });
+
+  assert.equal(view.quizzes.effectiveStatus, "runtime_verified");
+  assert.equal(view.grades.advertisedStatus, "available");
+  assert.equal(view.grades.effectiveStatus, "runtime_denied");
+  assert.equal(view.grades.lastRuntimeRun.errorCode, "nopermissions");
+  assert.equal(view.upcoming.effectiveStatus, "unavailable");
+  assert.deepEqual(view.upcoming.missingFunctions, ["core_calendar_get_calendar_upcoming"]);
 });
