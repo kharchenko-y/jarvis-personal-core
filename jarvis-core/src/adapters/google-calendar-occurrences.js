@@ -65,6 +65,7 @@ export function createGoogleCalendarOccurrencesAdapter({
           const occurrence = normalizeGoogleCalendarOccurrence(event, {
             calendarId: calendar.id,
             calendarName: calendar.name,
+            calendarTimeZone: calendar.timeZone,
           });
           const previous = byKey.get(occurrence.providerKey);
           if (previous && canonicalJson(previous) !== canonicalJson(occurrence)) {
@@ -120,6 +121,7 @@ function normalizeCalendars(calendars) {
     return Object.freeze({
       id: calendar.id,
       name: typeof calendar.name === "string" && calendar.name.length > 0 ? calendar.name : null,
+      timeZone: typeof calendar.timeZone === "string" && calendar.timeZone.length > 0 ? calendar.timeZone : null,
     });
   });
 }
