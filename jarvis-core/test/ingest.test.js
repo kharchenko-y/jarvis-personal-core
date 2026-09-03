@@ -63,7 +63,7 @@ test("identical complete reads are idempotent and refresh one projection", async
     },
     {
       integrity: "ok",
-      schemaVersion: 2,
+      schemaVersion: 3,
       runs: 2,
       events: 1,
       checkpoints: 1,
