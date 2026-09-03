@@ -27,6 +27,9 @@ try {
   const projections = Object.fromEntries(
     Object.entries(identities).map(([name, sourceIdentity]) => [name, store.getProjectionScope(sourceIdentity)]),
   );
+  const checkpoints = Object.fromEntries(
+    Object.entries(identities).map(([name, sourceIdentity]) => [name, store.getCheckpoint(sourceIdentity)]),
+  );
   const courses = store.getCurrentEntities({ ...identities.courses, entityType: "academic_course" })
     .map((entity) => entity.payload);
   const assignments = store.getCurrentEntities({ ...identities.assignments, entityType: "academic_assignment" })
@@ -69,6 +72,7 @@ try {
     capabilitySnapshot,
     runtimeCapabilities,
     projections,
+    checkpoints,
     nowUnix,
     horizonDays,
   });
