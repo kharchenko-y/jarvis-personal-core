@@ -4,16 +4,20 @@ import { buildAcademicBrief } from "../src/academic/brief.js";
 
 const nowUnix = Math.floor(Date.parse("2026-09-10T00:00:00Z") / 1000);
 const dueConflict = Math.floor(Date.parse("2026-09-21T20:59:00Z") / 1000);
+const verifiedAt = new Date(nowUnix * 1000).toISOString();
 
 function verifiedProjections(overrides = {}) {
-  return {
-    courses: { status: "verified" },
-    assignments: { status: "verified" },
-    submissions: { status: "verified" },
-    quizzes: { status: "verified" },
-    capabilities: { status: "verified" },
-    ...overrides,
+  const projections = {
+    courses: { status: "verified", updatedAt: verifiedAt },
+    assignments: { status: "verified", updatedAt: verifiedAt },
+    submissions: { status: "verified", updatedAt: verifiedAt },
+    quizzes: { status: "verified", updatedAt: verifiedAt },
+    capabilities: { status: "verified", updatedAt: verifiedAt },
   };
+  for (const [name, override] of Object.entries(overrides)) {
+    projections[name] = { ...(projections[name] || {}), ...override };
+  }
+  return projections;
 }
 
 function capabilities(upcoming = "unavailable") {
@@ -70,7 +74,9 @@ test("academic brief merges outstanding work, quizzes, conflicts, and coverage c
     projections: verifiedProjections(),
   });
 
-  assert.equal(brief.freshness, "verified");
+  assert.equal(brief.freshness, "fresh");
+  assert.equal(brief.freshnessPolicyId, "academic-v1");
+  assert.equal(brief.sourceFreshness.assignments.state, "fresh");
   assert.equal(brief.coverage.calendar, "unavailable");
   assert.equal(brief.summary.activeCourses, 2);
   assert.equal(brief.summary.totalAssignments, 3);
@@ -102,6 +108,7 @@ test("stale source projection makes the brief stale without inventing missing fa
 
   assert.equal(brief.freshness, "stale");
   assert.equal(brief.coverage.assignments, "stale");
+  assert.equal(brief.sourceFreshness.assignments.state, "stale");
   assert.equal(brief.limitations.some((item) => item.source === "assignments" && item.code === "projection_stale"), true);
   assert.equal(brief.limitations.some((item) => item.source === "moodle_calendar"), false);
 });
@@ -122,7 +129,7 @@ test("uninitialized projection keeps the brief incomplete and horizon filtering 
     ],
     quizzes: [],
     capabilitySnapshot: capabilities("available"),
-    projections: verifiedProjections({ quizzes: { status: "uninitialized" } }),
+    projections: verifiedProjections({ quizzes: { status: "uninitialized", updatedAt: null } }),
   });
 
   assert.equal(brief.freshness, "incomplete");
@@ -148,7 +155,7 @@ test("display limits do not undercount undated academic work", () => {
   assert.equal(brief.undatedActions.length, 1);
 });
 
-test("runtime-denied gradebook is a limitation without degrading verified workload freshness", () => {
+test("runtime-denied gradebook is a limitation without degrading fresh workload state", () => {
   const brief = buildAcademicBrief({
     nowUnix,
     capabilitySnapshot: capabilities("available"),
@@ -158,8 +165,22 @@ test("runtime-denied gradebook is a limitation without degrading verified worklo
     projections: verifiedProjections({ grades: { status: "uninitialized" } }),
   });
 
-  assert.equal(brief.freshness, "verified");
+  assert.equal(brief.freshness, "fresh");
   assert.equal(brief.coverage.grades, "runtime_denied");
   assert.equal(brief.limitations.some((item) => item.source === "grades" && item.code === "runtime_capability_denied"), true);
   assert.equal(brief.limitations.some((item) => item.source === "grades" && item.code === "projection_uninitialized"), false);
+});
+
+test("expired required workload remains visible but degrades brief freshness", () => {
+  const expiredAt = new Date((nowUnix - 6 * 3_600 - 1) * 1000).toISOString();
+  const brief = buildAcademicBrief({
+    nowUnix,
+    capabilitySnapshot: capabilities("available"),
+    projections: verifiedProjections({ assignments: { updatedAt: expiredAt } }),
+  });
+
+  assert.equal(brief.coverage.assignments, "verified");
+  assert.equal(brief.sourceFreshness.assignments.state, "expired");
+  assert.equal(brief.freshness, "expired");
+  assert.equal(brief.limitations.some((item) => item.source === "assignments" && item.code === "freshness_expired"), true);
 });
