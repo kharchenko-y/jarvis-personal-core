@@ -32,7 +32,7 @@ test("verified snapshot preserves a non-empty Jarvis database", async () => {
   const result = await createVerifiedSnapshot({ sourcePath, targetPath });
   assert.equal(result.source.integrity, "ok");
   assert.equal(result.snapshot.integrity, "ok");
-  assert.equal(result.snapshot.schemaVersion, 2);
+  assert.equal(result.snapshot.schemaVersion, 3);
   assert.equal(result.snapshot.runs, 1);
   assert.deepEqual(result.snapshot, result.source);
   assert.equal(fs.existsSync(targetPath), true);
