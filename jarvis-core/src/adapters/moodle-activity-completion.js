@@ -21,10 +21,12 @@ export function createMoodleActivityCompletionAdapter({
   const normalizedCourses = courses.map((course) => ({
     id: Number(course?.id),
     name: stringValue(course?.name || course?.fullName || course?.displayName || course?.shortName),
+    completionEnabled: booleanOrNull(course?.completionEnabled),
   }));
   if (normalizedCourses.some((course) => !Number.isInteger(course.id) || course.id <= 0)) {
     throw new TypeError("Course projection contains an invalid provider id");
   }
+  const eligibleCourses = normalizedCourses.filter((course) => course.completionEnabled !== false);
 
   return Object.freeze({
     sourceType: "vu_moodle",
@@ -32,7 +34,7 @@ export function createMoodleActivityCompletionAdapter({
     readOnly: true,
     async read() {
       const observedUnix = Math.floor(now() / 1000);
-      const responses = await mapLimit(normalizedCourses, concurrency, async (course) => ({
+      const responses = await mapLimit(eligibleCourses, concurrency, async (course) => ({
         course,
         payload: await client.getActivityCompletion(course.id),
       }));
@@ -41,7 +43,10 @@ export function createMoodleActivityCompletionAdapter({
         complete: true,
         cursor: {
           observed_unix: observedUnix,
-          course_ids: normalizedCourses.map((course) => course.id),
+          course_ids: eligibleCourses.map((course) => course.id),
+          skipped_completion_disabled_course_ids: normalizedCourses
+            .filter((course) => course.completionEnabled === false)
+            .map((course) => course.id),
           source_scope: "active_courses",
         },
         items,
