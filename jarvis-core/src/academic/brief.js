@@ -16,6 +16,7 @@ export function buildAcademicBrief({
   capabilitySnapshot = null,
   runtimeCapabilities = {},
   projections = {},
+  checkpoints = {},
   nowUnix,
   horizonDays = 14,
   maxItems = 12,
@@ -118,7 +119,7 @@ export function buildAcademicBrief({
     coverage.courseUpdates = projectionStatus(projections.courseUpdates);
   }
 
-  const dataFreshness = evaluateAcademicFreshness({ projections, nowUnix });
+  const dataFreshness = evaluateAcademicFreshness({ projections, checkpoints, nowUnix });
   const completion = summarizeCompletion(activityCompletionStates);
   const limitations = [];
   if (coverage.calendar === "unavailable") {
