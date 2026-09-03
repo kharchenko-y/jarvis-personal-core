@@ -8,6 +8,7 @@ export function buildAcademicBrief({
   submissionStates = [],
   quizzes = [],
   activityCompletionStates = [],
+  announcements = [],
   capabilitySnapshot = null,
   runtimeCapabilities = {},
   projections = {},
@@ -80,6 +81,11 @@ export function buildAcademicBrief({
     .sort(compareBriefItems)
     .slice(0, maxItems);
 
+  const allAnnouncements = [...announcements].sort(compareAnnouncements);
+  const recentAnnouncements = allAnnouncements.slice(0, maxItems);
+  const announcementsWithin24Hours = allAnnouncements.filter((item) => announcementTimestamp(item) >= nowUnix - 86_400).length;
+  const announcementsWithin7Days = allAnnouncements.filter((item) => announcementTimestamp(item) >= nowUnix - 7 * 86_400).length;
+
   const coverage = {
     courses: projectionStatus(projections.courses),
     assignments: projectionStatus(projections.assignments),
@@ -95,6 +101,9 @@ export function buildAcademicBrief({
   }
   if (Object.hasOwn(projections, "activityCompletion")) {
     coverage.activityCompletion = projectionStatus(projections.activityCompletion);
+  }
+  if (Object.hasOwn(projections, "announcements")) {
+    coverage.announcements = projectionStatus(projections.announcements);
   }
 
   const completion = summarizeCompletion(activityCompletionStates);
@@ -147,6 +156,9 @@ export function buildAcademicBrief({
       undatedActionRequired: allUndatedActions.filter((item) => item.actionState === "action_required").length,
       activeQuizzes: quizItems.length,
       quizzesClosingWithin24Hours: quizItems.filter((quiz) => quiz.timing === "closing_within_24h").length,
+      recentAnnouncements: allAnnouncements.length,
+      announcementsWithin24Hours,
+      announcementsWithin7Days,
       sourceConflictCandidates: conflicts.length,
     },
     attention: {
@@ -154,9 +166,11 @@ export function buildAcademicBrief({
       assignmentsDueWithin24Hours: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "due_within_24h").length,
       undatedActions: allUndatedActions.length,
       quizzesClosingWithin24Hours: quizItems.filter((item) => item.timing === "closing_within_24h").length,
+      announcementsWithin24Hours,
       sourceConflicts: conflicts.length,
     },
     activityCompletion: completion,
+    recentAnnouncements,
     nextItems,
     undatedActions,
     sourceConflicts: conflicts,
@@ -228,6 +242,18 @@ function compareUndatedActions(left, right) {
     || (timingOrder[left.timing] ?? 9) - (timingOrder[right.timing] ?? 9)
     || String(left.courseName || "").localeCompare(String(right.courseName || ""))
     || String(left.name || "").localeCompare(String(right.name || ""));
+}
+
+function compareAnnouncements(left, right) {
+  return announcementTimestamp(right) - announcementTimestamp(left)
+    || String(left.courseName || "").localeCompare(String(right.courseName || ""))
+    || String(left.title || "").localeCompare(String(right.title || ""));
+}
+
+function announcementTimestamp(item) {
+  return Number.isInteger(item?.modifiedUnix) ? item.modifiedUnix
+    : Number.isInteger(item?.createdUnix) ? item.createdUnix
+      : 0;
 }
 
 function timestampValue(item) {
