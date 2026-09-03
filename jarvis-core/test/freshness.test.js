@@ -67,16 +67,22 @@ test("verified projection becomes expired only after its TTL", () => {
   assert.equal(result.reason, "freshness_ttl_exceeded");
 });
 
-test("provider-stale state dominates freshness age", () => {
+test("provider-stale state dominates while age comes from the last verified checkpoint", () => {
   const entry = ACADEMIC_FRESHNESS_POLICY.sources.assignments;
+  const lastVerifiedAt = new Date((nowUnix - 8 * 3_600) * 1000).toISOString();
+  const projectionUpdatedAt = new Date((nowUnix - 60) * 1000).toISOString();
   const result = evaluateProjectionFreshness({
-    projection: { status: "stale", updatedAt: null },
+    projection: { status: "stale", updatedAt: projectionUpdatedAt },
+    checkpoint: { updatedAt: lastVerifiedAt },
     nowUnix,
     sourceName: "assignments",
     policyEntry: entry,
   });
   assert.equal(result.state, "stale");
   assert.equal(result.reason, "provider_refresh_failed_or_incomplete");
+  assert.equal(result.ageSeconds, 8 * 3_600);
+  assert.equal(result.projectionUpdatedAt, projectionUpdatedAt);
+  assert.equal(result.lastVerifiedAt, lastVerifiedAt);
 });
 
 test("expired required workload source makes workload freshness expired", () => {
@@ -104,5 +110,5 @@ test("future verified timestamp becomes unknown rather than fresh", () => {
   const result = evaluateAcademicFreshness({ projections, nowUnix });
   assert.equal(result.state, "incomplete");
   assert.equal(result.sources.assignments.state, "unknown");
-  assert.equal(result.sources.assignments.reason, "projection_updated_at_in_future");
+  assert.equal(result.sources.assignments.reason, "last_verified_at_in_future");
 });
