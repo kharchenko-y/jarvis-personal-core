@@ -1,0 +1,150 @@
+# Jarvis Architecture — Decision Log
+
+Date basis: `Europe/Vilnius`.
+
+## ADR-000 — Temporary canonical working root
+
+- **Status:** Accepted for architecture pass
+- **Date:** 2026-09-03
+- **Context:** No Git repository is mounted in the current scratch workspace. Architecture work must survive context compression.
+- **Options:** wait for the Windows repository; work only in chat; create a local documentation root and persist deliverables.
+- **Decision:** Use `jarvis_architecture/docs/jarvis/` as the local architecture working root, then persist the finished document set as user-facing artifacts.
+- **Reason:** Enables immediate, inspectable progress without claiming access to the Windows production installation.
+- **Consequences:** This is not yet the production code repository and must later be imported or linked deliberately.
+- **Reversibility:** Fully reversible.
+
+## ADR-001 — One Jarvis Core, modular domains
+
+- **Status:** Accepted by user
+- **Date:** 2026-09-03
+- **Context:** Study, routine, nutrition, calisthenics, languages, reading, Obsidian and external-world awareness must cooperate.
+- **Options:** independent bots/automations; one monolithic prompt; modular domains using shared state and policy.
+- **Decision:** Build modular domain adapters and services around one shared Jarvis Core, event model, memory, planner and policy layer.
+- **Reason:** Prevents duplicated state and contradictory recommendations while avoiding a single unmaintainable prompt.
+- **Consequences:** Every domain integration must map into canonical entities rather than create a private parallel task model.
+- **Reversibility:** Architectural; expensive but possible to reverse.
+
+## ADR-002 — Read-only by default and explicit side-effect approval
+
+- **Status:** Accepted by user
+- **Date:** 2026-09-03
+- **Context:** Connected Gmail and Calendar surfaces contain write actions, while Moodle was intentionally exposed read-only.
+- **Options:** broad autonomous writes; per-tool prompts only; central capability/action policy.
+- **Decision:** All sensors are read-only by default. Meaningful external writes require a central policy decision and explicit user confirmation.
+- **Reason:** Tool descriptions alone are not a reliable security boundary across applications.
+- **Consequences:** Drafting and planning may be automatic; send, submit, delete, purchase, deploy, account/security changes and canonical content rewrites are gated.
+- **Reversibility:** Policy can be tightened freely; loosening requires a new explicit decision.
+
+## ADR-003 — Verifiable execution states
+
+- **Status:** Accepted by user
+- **Date:** 2026-09-03
+- **Context:** Earlier background reports implied local code changes that the execution environment could not perform.
+- **Options:** narrative success/failure; binary status; evidence-backed lifecycle states.
+- **Decision:** Use `proposed`, `attempted`, `verified`, `failed`, and `blocked`, with `verified` requiring observable evidence.
+- **Reason:** Prevents plans and attempted actions from being mistaken for completed work.
+- **Consequences:** Workflows and reports must retain evidence references and capability snapshots.
+- **Reversibility:** Additive and fully reversible.
+
+## ADR-004 — World Awareness is a sensor layer, not a separate product
+
+- **Status:** Accepted by user
+- **Date:** 2026-09-03
+- **Context:** Weather, Kaunas/Lithuania/world news and events must influence the same daily plan.
+- **Options:** separate news automation; embed long news feed in morning prompt; map external signals into Jarvis events and relevance policies.
+- **Decision:** World Awareness uses the same ingestion, provenance, confidence, deduplication, scheduling and notification system as every other Jarvis source.
+- **Reason:** Its value comes from connecting external conditions to the user's calendar, energy and plans.
+- **Consequences:** No independent memory or notification stream is permitted.
+- **Reversibility:** Architectural; moderately expensive to reverse.
+
+## ADR-005 — No Lithuanian headline/language bonus in v1
+
+- **Status:** Accepted by user
+- **Date:** 2026-09-03
+- **Context:** A Lithuanian headline translation was proposed as an optional morning feature.
+- **Decision:** Exclude it from v1 and focus on the core system.
+- **Reason:** Protects scope and keeps the morning brief operational rather than instructional.
+- **Consequences:** May be reconsidered only as a later optional feature.
+- **Reversibility:** Fully reversible.
+
+## ADR-006 — Production and Improvement Lab separation
+
+- **Status:** Accepted in principle by user
+- **Date:** 2026-09-03
+- **Context:** Jarvis should perform nightly maintenance and propose or build improvements without destabilizing itself.
+- **Options:** modify production directly; analysis-only maintenance; isolated lab with promotion gate.
+- **Decision:** Night work occurs in Jarvis Lab/staging. Production promotion requires tests, evidence, rollback and approval except for an explicitly allowlisted class of low-risk configuration changes.
+- **Reason:** A self-improving system needs a stronger boundary than an ordinary feature branch.
+- **Consequences:** Requires fixtures, a release manifest and a promotion workflow before code-writing night jobs are enabled.
+- **Reversibility:** Can be tightened; direct autonomous production mutation remains prohibited.
+
+## ADR-007 — Durable checkpointing is part of the system
+
+- **Status:** Accepted by user
+- **Date:** 2026-09-03
+- **Context:** Chat context and token budgets may end or be compressed several times.
+- **Options:** rely on chat memory; occasional summaries; durable state and decision logs.
+- **Decision:** Maintain `CONTINUITY_STATE.md` during architecture work and design production workflows around durable event/state checkpoints.
+- **Reason:** Resumption must be deterministic and must not restart from reconstructed guesses.
+- **Consequences:** Every material phase updates the checkpoint before moving forward.
+- **Reversibility:** Fully reversible, but removing it is not recommended.
+
+## ADR-008 — Preserve the Moodle connector and build around it
+
+- **Status:** Accepted by user and implemented in Phase 1
+- **Date:** 2026-09-03
+- **Context:** The archived connector is compact, read-only, passes 45 tests and has no known production dependency vulnerabilities in the point-in-time audit.
+- **Options:** rewrite connector; expand it into all of Jarvis; keep it as one sensor adapter behind Jarvis Core.
+- **Decision:** Keep the connector narrowly responsible for Moodle and place persistent state, cross-source reasoning, policies and scheduling in a separate Jarvis Core.
+- **Reason:** Preserves a working security boundary and reduces regression risk.
+- **Consequences:** Requires a canonical adapter contract shared by Moodle, Gmail, Calendar, Obsidian and World Awareness.
+- **Reversibility:** Moderate.
+
+## Implementation decisions and remaining environment details
+
+## ADR-009 — Local-first hybrid migration target
+
+- **Status:** Accepted as the migration direction; final always-on host deferred
+- **Date:** 2026-09-03
+- **Context:** True 24/7 conflicts with localhost and the current ban on external deployment/secret migration.
+- **Options:** always-on laptop; home mini-server; external host; local-first hybrid.
+- **Decision:** Build a supervised local Core first and use a local-first hybrid as the migration target; do not externalize secrets without a separate approval.
+- **Reason:** Preserves privacy and allows the data/policy core to exist now without pretending the laptop-off problem is solved.
+- **Consequences:** Availability remains conditional until an always-on host is selected and tested.
+- **Reversibility:** Moderate.
+
+## ADR-010 — SQLite for Jarvis Core v1
+
+- **Status:** Accepted and implemented for the first vertical slice
+- **Date:** 2026-09-03
+- **Context:** Single user, low write volume, offline/local-first requirement and need for transactional event/state storage.
+- **Options:** JSON files; SQLite; client/server database.
+- **Decision:** Use SQLite in WAL mode with migrations, an append-only journal and rebuildable projections.
+- **Reason:** More reliable than ad-hoc JSON and much simpler/private than operating a server database.
+- **Consequences:** A future multi-writer remote topology may require migration, which must be hidden behind repository interfaces.
+- **Reversibility:** Moderate if storage interfaces are respected.
+
+## ADR-011 — Obsidian access mechanism
+
+- **Status:** Access model accepted; filesystem location pending
+- **Decision:** Canonical vault content is read-only to Jarvis; a dedicated `Jarvis Inbox` may be writable after backup and path-boundary tests.
+
+## ADR-012 — Evening shutdown time
+
+- **Status:** Temporarily paused by user
+- **Decision:** Keep the 21:00 shutdown configuration but leave the automation disabled until the user asks to resume it.
+
+## ADR-013 — Automatic Lab promotion
+
+- **Status:** Deferred; default deny
+- **Decision for v1 start:** No automatic production promotion. Define any future allowlist only after Lab, tests and rollback are proven.
+
+## ADR-014 — Evolvability by design
+
+- **Status:** Accepted by user and implemented as a foundation constraint
+- **Date:** 2026-09-03
+- **Context:** Jarvis must remain easy to improve, extend and change together in future phases.
+- **Decision:** Keep a small stable Core; add domains through versioned adapter/event contracts, schema migrations, feature flags, shadow mode, regression tests, ADRs, releases and rollback points.
+- **Reason:** Future modules must reuse shared state and policy without forcing a rewrite or coupling themselves to one model/provider.
+- **Consequences:** New functionality has an explicit integration contract and cannot bypass policy or self-promote arbitrary Internet code.
+- **Reversibility:** Architectural; intentionally expensive to weaken.

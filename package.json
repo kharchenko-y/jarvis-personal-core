@@ -1,0 +1,19 @@
+{
+  "name": "jarvis-personal-core",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "vu-moodle-connector",
+    "jarvis-core"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "check": "npm run check --workspace vu-moodle-connector && npm run check --workspace jarvis-core",
+    "test": "npm test --workspace vu-moodle-connector && npm test --workspace jarvis-core",
+    "verify": "npm run check && npm test",
+    "ingest:moodle:courses": "npm run ingest:moodle:courses --workspace jarvis-core"
+  }
+}
+
