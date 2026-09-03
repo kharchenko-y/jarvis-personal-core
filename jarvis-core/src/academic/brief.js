@@ -69,10 +69,10 @@ export function buildAcademicBrief({
     .filter((quiz) => quiz.timing !== "closed_since_refresh");
 
   const datedAssignmentItems = assignmentItems.filter((item) => Number.isInteger(item.effectiveDeadlineUnix));
-  const undatedActions = assignmentItems
+  const allUndatedActions = assignmentItems
     .filter((item) => item.effectiveDeadlineUnix === null)
-    .sort(compareUndatedActions)
-    .slice(0, maxItems);
+    .sort(compareUndatedActions);
+  const undatedActions = allUndatedActions.slice(0, maxItems);
   const nextItems = [...datedAssignmentItems, ...quizItems]
     .filter((item) => item.timestampUnix !== null && item.timestampUnix <= horizonEnd)
     .sort(compareBriefItems)
@@ -126,7 +126,7 @@ export function buildAcademicBrief({
       unknownWork: work.summary.unknown,
       overdueActionRequired: work.summary.overdueActionRequired,
       dueWithin24HoursActionRequired: work.summary.dueWithin24HoursActionRequired,
-      undatedActionRequired: undatedActions.filter((item) => item.actionState === "action_required").length,
+      undatedActionRequired: allUndatedActions.filter((item) => item.actionState === "action_required").length,
       activeQuizzes: quizItems.length,
       quizzesClosingWithin24Hours: quizItems.filter((quiz) => quiz.timing === "closing_within_24h").length,
       sourceConflictCandidates: conflicts.length,
@@ -134,7 +134,7 @@ export function buildAcademicBrief({
     attention: {
       overdueAssignments: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "overdue_open").length,
       assignmentsDueWithin24Hours: assignmentItems.filter((item) => item.actionState === "action_required" && item.timing === "due_within_24h").length,
-      undatedActions: undatedActions.length,
+      undatedActions: allUndatedActions.length,
       quizzesClosingWithin24Hours: quizItems.filter((item) => item.timing === "closing_within_24h").length,
       sourceConflicts: conflicts.length,
     },
