@@ -1,0 +1,88 @@
+# Jarvis — Academic Freshness Policy
+
+Policy ID: `academic-v1`  
+Status: initial operational policy for Phase 2 academic World State.
+
+## Purpose
+
+A projection can be structurally `verified` because its last provider refresh completed successfully while still being too old for a current planning decision. Jarvis therefore keeps two separate facts:
+
+- **projection status** — `verified`, `stale`, or `uninitialized`; this records provider-refresh history;
+- **query-time freshness** — `fresh`, `expired`, `stale`, `uninitialized`, or `unknown`; this evaluates age at read time.
+
+Expiration never deletes facts, changes immutable journals, rewrites provider verification history, or changes replay digests. It is derived when data is read.
+
+## `academic-v1` TTLs
+
+| Logical source | World State scope | Class | Maximum age |
+| --- | --- | --- | ---: |
+| Courses | `active_courses` | slow metadata | 24 h |
+| Assignments | `active_assignments` | workload | 6 h |
+| Submission state | `assignment_submission_states` | workload | 6 h |
+| Quizzes | `active_quizzes` | workload | 6 h |
+| Source capabilities | `source_capabilities` | slow metadata | 24 h |
+| Activity completion | `activity_completion_states` | workload signal | 6 h |
+| Announcements | `recent_announcements` | fast signal | 2 h |
+| Course updates | `recent_course_updates` | fast signal | 2 h |
+
+These values are explicit initial operational choices, not universal truths. They should be recalibrated from real usage and source behavior rather than changed silently.
+
+## Freshness states
+
+### `fresh`
+
+The projection is structurally verified and its `updated_at` is within the source TTL.
+
+### `expired`
+
+The projection is structurally verified, but its successful verification is older than the source TTL. Facts remain available as last-known state, but Jarvis must label them as potentially outdated.
+
+### `stale`
+
+A refresh failed or was incomplete after a previously successful projection. This state comes from provider/runtime evidence and takes precedence over age-based expiration.
+
+### `uninitialized`
+
+No verified projection exists for the source.
+
+### `unknown`
+
+Freshness cannot be evaluated safely, for example because a verified projection has an invalid timestamp or a timestamp materially in the future.
+
+## Academic Brief aggregation
+
+The primary Academic Brief workload freshness is determined only from these required sources:
+
+- courses;
+- assignments;
+- submission states;
+- quizzes;
+- source capabilities.
+
+Precedence:
+
+1. any required `stale` source → Brief `stale`;
+2. any required `unknown` or `uninitialized` source → Brief `incomplete`;
+3. any required `expired` source → Brief `expired`;
+4. otherwise → Brief `fresh`.
+
+Activity completion, announcements, and course updates are informational signals. Their expiration is surfaced as a limitation, but it does not by itself turn the core workload Brief into `expired`.
+
+## Coverage is not freshness
+
+A source may correctly appear as:
+
+```text
+coverage.assignments = verified
+sourceFreshness.assignments = expired
+```
+
+This means the last assignment refresh succeeded, but it is now older than the 6-hour planning TTL. The two fields intentionally answer different questions.
+
+## Refresh policy vs scheduling
+
+This policy defines when data should be labelled old; it does not automatically schedule network activity. Refresh scheduling remains a separate mechanism and must respect Jarvis operation mode, network policy, capability gates, source rate limits, and user-account write boundaries.
+
+## Future calibration
+
+A later policy version may adjust TTLs using observed source volatility, user workflow, or time-to-deadline. Any material change should receive a new policy ID or an explicit documented migration so historical behavior remains explainable.
