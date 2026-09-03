@@ -24,6 +24,10 @@ export function createMoodleCoursesAdapter({ client, account, now = Date.now }) 
             endUnix: course.enddate || null,
             lastAccessUnix: course.lastaccess || null,
             progress: course.progress ?? null,
+            completionEnabled: booleanOrNull(course.enablecompletion),
+            completionHasCriteria: booleanOrNull(course.completionhascriteria),
+            completionUserTracked: booleanOrNull(course.completionusertracked),
+            completed: booleanOrNull(course.completed),
           },
           evidence: {
             connector: "vu-moodle-connector",
@@ -35,4 +39,11 @@ export function createMoodleCoursesAdapter({ client, account, now = Date.now }) 
       };
     },
   });
+}
+
+function booleanOrNull(value) {
+  if (typeof value === "boolean") return value;
+  if (value === 0 || value === "0") return false;
+  if (value === 1 || value === "1") return true;
+  return null;
 }
