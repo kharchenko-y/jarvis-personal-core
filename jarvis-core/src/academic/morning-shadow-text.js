@@ -84,7 +84,11 @@ function formatDateOnly(unix, locale, timeZone) {
 function formatDateTime(unix, locale, timeZone) {
   return new Intl.DateTimeFormat(locale, {
     timeZone,
-    dateStyle: "medium",
-    timeStyle: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "short",
   }).format(new Date(unix * 1000));
 }
