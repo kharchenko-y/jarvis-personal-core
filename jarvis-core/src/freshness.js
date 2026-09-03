@@ -15,7 +15,12 @@ export const ACADEMIC_FRESHNESS_POLICY = Object.freeze({
   }),
 });
 
-export function evaluateAcademicFreshness({ projections = {}, nowUnix, policy = ACADEMIC_FRESHNESS_POLICY } = {}) {
+export function evaluateAcademicFreshness({
+  projections = {},
+  checkpoints = {},
+  nowUnix,
+  policy = ACADEMIC_FRESHNESS_POLICY,
+} = {}) {
   if (!Number.isInteger(nowUnix) || nowUnix < 0) {
     throw new TypeError("nowUnix must be a non-negative integer");
   }
@@ -25,6 +30,7 @@ export function evaluateAcademicFreshness({ projections = {}, nowUnix, policy = 
   for (const [name, entry] of Object.entries(policy.sources)) {
     sources[name] = evaluateProjectionFreshness({
       projection: projections[name],
+      checkpoint: checkpoints[name],
       nowUnix,
       sourceName: name,
       policyEntry: entry,
@@ -39,72 +45,73 @@ export function evaluateAcademicFreshness({ projections = {}, nowUnix, policy = 
   });
 }
 
-export function evaluateProjectionFreshness({ projection, nowUnix, sourceName, policyEntry: entry }) {
+export function evaluateProjectionFreshness({ projection, checkpoint = null, nowUnix, sourceName, policyEntry: entry }) {
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
   validateEntry(sourceName, entry);
 
   const projectionStatus = projection?.status;
+  const normalizedProjectionStatus = ["verified", "stale", "uninitialized"].includes(projectionStatus)
+    ? projectionStatus
+    : "uninitialized";
+  const projectionUpdatedAt = projection?.updatedAt || null;
+  const lastVerifiedAt = checkpoint?.updatedAt
+    || (normalizedProjectionStatus === "verified" ? projectionUpdatedAt : null);
+  const lastVerifiedAtUnix = parseIsoUnix(lastVerifiedAt);
+  const ageSeconds = lastVerifiedAtUnix === null ? null : Math.max(0, nowUnix - lastVerifiedAtUnix);
+  const expiresAtUnix = lastVerifiedAtUnix === null ? null : lastVerifiedAtUnix + entry.maxAgeSeconds;
+
   const base = {
     source: sourceName,
     scope: entry.scope,
     class: entry.class,
     maxAgeSeconds: entry.maxAgeSeconds,
     requiredForWorkload: entry.requiredForWorkload,
-    projectionStatus: ["verified", "stale", "uninitialized"].includes(projectionStatus)
-      ? projectionStatus
-      : "uninitialized",
-    updatedAt: projection?.updatedAt || null,
-    updatedAtUnix: null,
-    ageSeconds: null,
-    expiresAtUnix: null,
+    projectionStatus: normalizedProjectionStatus,
+    projectionUpdatedAt,
+    lastVerifiedAt,
+    lastVerifiedAtUnix,
+    ageSeconds,
+    expiresAtUnix,
     state: "uninitialized",
     reason: "projection_uninitialized",
   };
 
-  if (base.projectionStatus === "uninitialized") return Object.freeze(base);
+  if (normalizedProjectionStatus === "uninitialized") return Object.freeze(base);
 
-  const updatedAtUnix = parseIsoUnix(base.updatedAt);
-  if (base.projectionStatus === "stale") {
+  if (normalizedProjectionStatus === "stale") {
     return Object.freeze({
       ...base,
-      updatedAtUnix,
-      ageSeconds: updatedAtUnix === null ? null : Math.max(0, nowUnix - updatedAtUnix),
-      expiresAtUnix: null,
       state: "stale",
       reason: "provider_refresh_failed_or_incomplete",
     });
   }
 
-  if (updatedAtUnix === null) {
+  if (lastVerifiedAtUnix === null) {
     return Object.freeze({
       ...base,
       state: "unknown",
-      reason: "invalid_projection_updated_at",
+      reason: "invalid_last_verified_at",
     });
   }
 
-  const ageSeconds = Math.max(0, nowUnix - updatedAtUnix);
-  const expiresAtUnix = updatedAtUnix + entry.maxAgeSeconds;
-  const timing = { ...base, updatedAtUnix, ageSeconds, expiresAtUnix };
-
-  if (updatedAtUnix > nowUnix + 300) {
+  if (lastVerifiedAtUnix > nowUnix + 300) {
     return Object.freeze({
-      ...timing,
+      ...base,
       state: "unknown",
-      reason: "projection_updated_at_in_future",
+      reason: "last_verified_at_in_future",
     });
   }
 
   if (nowUnix > expiresAtUnix) {
     return Object.freeze({
-      ...timing,
+      ...base,
       state: "expired",
       reason: "freshness_ttl_exceeded",
     });
   }
 
   return Object.freeze({
-    ...timing,
+    ...base,
     state: "fresh",
     reason: "within_freshness_ttl",
   });
@@ -123,7 +130,7 @@ export function freshnessLimitations(freshness) {
       limitations.push({
         source: name,
         code: "freshness_unknown",
-        message: `${name} freshness cannot be evaluated from its projection timestamp.`,
+        message: `${name} freshness cannot be evaluated from its last successful verification timestamp.`,
       });
     }
   }
