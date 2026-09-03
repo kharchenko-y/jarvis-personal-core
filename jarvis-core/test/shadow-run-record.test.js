@@ -78,6 +78,7 @@ test("valid evidence-backed shadow transcript is marked shadow_valid", () => {
   assert.equal(record.summary.skipped, 1);
   assert.equal(record.summary.blocked, 1);
   assert.equal(record.summary.externalWriteCount, 0);
+  assert.equal(record.summary.deliveryWriteAuthorized, false);
 });
 
 test("any external write is a shadow policy violation", () => {
@@ -93,6 +94,22 @@ test("any external write is a shadow policy violation", () => {
   });
 
   assert.equal(record.status, "policy_violation");
+});
+
+test("write authorization itself is a shadow policy violation even before a write occurs", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-2b",
+    startedAtUnix: 100,
+    finishedAtUnix: 101,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    evaluation: evaluation(),
+    deliveryDecision: delivery({ externalWriteAuthorized: true }),
+    externalWriteCount: 0,
+  });
+
+  assert.equal(record.status, "policy_violation");
+  assert.equal(record.summary.deliveryWriteAuthorized, true);
 });
 
 test("required source failure blocks a valid shadow result", () => {
@@ -137,6 +154,29 @@ test("transcript inconsistency is visible instead of silently normalized", () =>
 
   assert.equal(record.status, "invalid_transcript");
   assert.equal(record.consistencyFindings.some((item) => item.code === "skip_plan_executed"), true);
+});
+
+test("skipped or blocked outcome cannot carry an execution run ID", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-4b",
+    startedAtUnix: 100,
+    finishedAtUnix: 105,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    sourceOutcomes: [{
+      source: "grades",
+      requiredForWorkload: false,
+      plannedDecision: "blocked",
+      status: "blocked",
+      runId: "unexpected-call",
+      errorCode: "nopermissions",
+    }],
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+  });
+
+  assert.equal(record.status, "invalid_transcript");
+  assert.equal(record.consistencyFindings.some((item) => item.code === "nonexecuted_outcome_has_run_id"), true);
 });
 
 test("replay mismatch outranks evaluator success", () => {
