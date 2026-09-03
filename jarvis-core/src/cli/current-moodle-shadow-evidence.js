@@ -4,6 +4,18 @@ import { ConfigurationError, loadConfig } from "../config.js";
 import { verifyReplay } from "../replay.js";
 import { openStore } from "../store.js";
 
+const STABILITY_COUNTERS = Object.freeze([
+  "schemaVersion",
+  "runs",
+  "events",
+  "checkpoints",
+  "currentEntities",
+  "projectionScopes",
+  "scopeCommits",
+  "staleProjectionScopes",
+  "activeLocks",
+]);
+
 let store;
 try {
   const config = loadConfig();
@@ -16,8 +28,8 @@ try {
   const horizonDays = parseHorizon(process.argv.slice(2));
 
   store = openStore(config.dbPath);
-  const database = store.getStatus();
-  if (database.activeLocks !== 0) {
+  const databaseBefore = store.getStatus();
+  if (databaseBefore.activeLocks !== 0) {
     throw new ConfigurationError("Shadow evidence snapshot requires zero active ingestion locks");
   }
   const model = buildLocalAcademicReadModel({
@@ -30,12 +42,19 @@ try {
   store = null;
 
   const replay = verifyReplay(config.dbPath);
+
+  store = openStore(config.dbPath);
+  const databaseAfter = store.getStatus();
+  assertStableDatabase(databaseBefore, databaseAfter);
+  store.close();
+  store = null;
+
   const evidence = buildAcademicShadowEvidence({
     generatedAtUnix: nowUnix,
     plan: model.shadowPlan,
     brief: model.brief,
     replay,
-    database,
+    database: databaseAfter,
   });
 
   process.stdout.write(`${JSON.stringify({
@@ -63,6 +82,17 @@ try {
   process.exitCode = 1;
 } finally {
   store?.close();
+}
+
+function assertStableDatabase(before, after) {
+  for (const key of STABILITY_COUNTERS) {
+    if (before?.[key] !== after?.[key]) {
+      throw new ConfigurationError(`World State changed during shadow evidence snapshot: ${key}`);
+    }
+  }
+  if (after?.activeLocks !== 0) {
+    throw new ConfigurationError("Shadow evidence snapshot observed an active ingestion lock after replay verification");
+  }
 }
 
 function parseHorizon(args) {
