@@ -1,0 +1,116 @@
+import { buildAcademicBrief } from "../academic/brief.js";
+import { loadConfig } from "../config.js";
+import { openStore } from "../store.js";
+
+let store;
+try {
+  const config = loadConfig();
+  const account = new URL(config.moodleBaseUrl).host;
+  const horizonDays = parseHorizon(process.argv[2]);
+  store = openStore(config.dbPath);
+
+  const identities = {
+    courses: identity(account, "active_courses"),
+    assignments: identity(account, "active_assignments"),
+    submissions: identity(account, "assignment_submission_states"),
+    quizzes: identity(account, "active_quizzes"),
+    capabilities: identity(account, "source_capabilities"),
+  };
+
+  const projections = Object.fromEntries(
+    Object.entries(identities).map(([name, sourceIdentity]) => [name, store.getProjectionScope(sourceIdentity)]),
+  );
+  const courses = store.getCurrentEntities({ ...identities.courses, entityType: "academic_course" })
+    .map((entity) => entity.payload);
+  const assignments = store.getCurrentEntities({ ...identities.assignments, entityType: "academic_assignment" })
+    .map((entity) => entity.payload);
+  const submissionStates = store.getCurrentEntities({ ...identities.submissions, entityType: "academic_submission_state" })
+    .map((entity) => entity.payload);
+  const quizzes = store.getCurrentEntities({ ...identities.quizzes, entityType: "academic_quiz" })
+    .map((entity) => entity.payload);
+  const capabilitySnapshot = store.getCurrentEntities({ ...identities.capabilities, entityType: "source_capability_snapshot" })[0]?.payload || null;
+  const nowUnix = Math.floor(Date.now() / 1000);
+
+  const brief = buildAcademicBrief({
+    courses,
+    assignments,
+    submissionStates,
+    quizzes,
+    capabilitySnapshot,
+    projections,
+    nowUnix,
+    horizonDays,
+  });
+
+  process.stdout.write(`${JSON.stringify({
+    instanceId: config.instanceId,
+    operationMode: config.operationMode,
+    networkUsed: false,
+    generatedAt: iso(brief.generatedAtUnix),
+    horizonDays: brief.horizonDays,
+    freshness: brief.freshness,
+    coverage: brief.coverage,
+    summary: brief.summary,
+    attention: brief.attention,
+    nextItems: brief.nextItems.map(formatItem),
+    sourceConflicts: brief.sourceConflicts,
+    limitations: brief.limitations,
+  }, null, 2)}\n`);
+} catch (error) {
+  process.stderr.write(`${JSON.stringify({
+    level: "error",
+    event: "jarvis_current_brief_failed",
+    error_code: error.code || "internal_error",
+    message: error.message,
+  })}\n`);
+  process.exitCode = 1;
+} finally {
+  store?.close();
+}
+
+function identity(account, scope) {
+  return { sourceType: "vu_moodle", sourceAccount: account, scope };
+}
+
+function parseHorizon(value) {
+  if (value === undefined) return 14;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 90) {
+    throw new RangeError("Academic brief horizon must be an integer between 1 and 90 days");
+  }
+  return parsed;
+}
+
+function formatItem(item) {
+  const common = {
+    kind: item.kind,
+    id: item.id,
+    courseId: item.courseId,
+    courseName: item.courseName,
+    name: item.name,
+    timing: item.timing,
+    timestamp: iso(item.timestampUnix),
+  };
+  if (item.kind === "quiz") {
+    return {
+      ...common,
+      opens: iso(item.opensUnix),
+      closes: iso(item.closesUnix),
+      timeLimitSeconds: item.timeLimitSeconds,
+      attemptsAllowed: item.attemptsAllowed,
+    };
+  }
+  return {
+    ...common,
+    actionState: item.actionState,
+    completionState: item.completionState,
+    providerStatus: item.providerStatus,
+    deadlineKind: item.deadlineKind,
+    effectiveDeadline: iso(item.effectiveDeadlineUnix),
+    sourceConflict: item.sourceConflict,
+  };
+}
+
+function iso(unix) {
+  return Number.isInteger(unix) && unix > 0 ? new Date(unix * 1000).toISOString() : null;
+}
