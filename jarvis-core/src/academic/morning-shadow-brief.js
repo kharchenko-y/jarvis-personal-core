@@ -1,11 +1,15 @@
 export function buildAcademicMorningShadowBrief({
   academicBrief,
+  calendarSchedule = null,
   maxActions = 3,
   maxAnnouncements = 3,
+  maxCalendarItems = 6,
 } = {}) {
   if (!academicBrief || typeof academicBrief !== "object") throw new TypeError("academicBrief is required");
   if (!Number.isInteger(maxActions) || maxActions < 1 || maxActions > 10) throw new RangeError("maxActions must be between 1 and 10");
   if (!Number.isInteger(maxAnnouncements) || maxAnnouncements < 0 || maxAnnouncements > 10) throw new RangeError("maxAnnouncements must be between 0 and 10");
+  if (!Number.isInteger(maxCalendarItems) || maxCalendarItems < 0 || maxCalendarItems > 20) throw new RangeError("maxCalendarItems must be between 0 and 20");
+  if (calendarSchedule !== null && typeof calendarSchedule !== "object") throw new TypeError("calendarSchedule must be an object or null");
 
   const dated = (academicBrief.nextItems || []).map((item) => ({ ...item, sourceQueue: "dated" }));
   const undated = (academicBrief.undatedActions || []).map((item) => ({ ...item, sourceQueue: "undated" }));
@@ -20,6 +24,7 @@ export function buildAcademicMorningShadowBrief({
   const limitations = [...(academicBrief.limitations || [])];
   const announcements = (academicBrief.recentAnnouncements || []).slice(0, maxAnnouncements);
   const conflicts = [...(academicBrief.sourceConflicts || [])];
+  const schedule = compactSchedule(calendarSchedule, maxCalendarItems);
 
   return Object.freeze({
     version: "morning-shadow-v1",
@@ -38,7 +43,11 @@ export function buildAcademicMorningShadowBrief({
       undatedActions: academicBrief.attention?.undatedActions ?? 0,
       sourceConflicts: academicBrief.attention?.sourceConflicts ?? conflicts.length,
       announcementsWithin24Hours: academicBrief.attention?.announcementsWithin24Hours ?? 0,
+      calendarTimedVisible: calendarSchedule?.summary?.timedVisible ?? null,
+      calendarAllDayVisible: calendarSchedule?.summary?.allDayVisible ?? null,
+      calendarTimedConflicts: calendarSchedule?.summary?.timedConflicts ?? null,
     }),
+    schedule,
     nextActions: Object.freeze(nextActions),
     urgentItems: Object.freeze(urgent),
     announcements: Object.freeze(announcements),
@@ -59,6 +68,18 @@ function deriveHealth(brief) {
   }
   if ((brief.limitations || []).length > 0) return "limited";
   return "healthy";
+}
+
+function compactSchedule(calendarSchedule, maxCalendarItems) {
+  if (!calendarSchedule) return null;
+  return Object.freeze({
+    timed: Object.freeze([...(calendarSchedule.timed || [])].slice(0, maxCalendarItems)),
+    allDay: Object.freeze([...(calendarSchedule.allDay || [])].slice(0, maxCalendarItems)),
+    conflicts: Object.freeze([...(calendarSchedule.conflicts || [])].slice(0, maxCalendarItems)),
+    totalTimed: calendarSchedule.summary?.timedVisible ?? (calendarSchedule.timed || []).length,
+    totalAllDay: calendarSchedule.summary?.allDayVisible ?? (calendarSchedule.allDay || []).length,
+    totalConflicts: calendarSchedule.summary?.timedConflicts ?? (calendarSchedule.conflicts || []).length,
+  });
 }
 
 function compactCompletion(value) {
