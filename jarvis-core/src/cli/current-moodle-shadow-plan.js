@@ -43,6 +43,8 @@ try {
     instanceId: config.instanceId,
     operationMode: config.operationMode,
     networkUsed: false,
+    executionPolicy: plan.executionPolicy,
+    executionAuthorized: plan.executionAuthorized,
     generatedAt: iso(plan.generatedAtUnix),
     freshnessPolicyId: plan.freshnessPolicyId,
     workloadFreshness: plan.workloadFreshness,
