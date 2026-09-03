@@ -43,21 +43,35 @@ test("normalizes timed occurrence without retaining description or attendee list
   assert.equal(occurrence.htmlLink.includes("token="), false);
 });
 
-test("all-day end date remains exclusive rather than becoming an invented UTC time", () => {
-  const occurrence = normalizeGoogleCalendarOccurrence({
-    id: "event-2",
+test("all-day end date remains exclusive and timing uses calendar-local date", () => {
+  const upcoming = normalizeGoogleCalendarOccurrence({
+    id: "event-upcoming",
     status: "confirmed",
     summary: "Conference",
     start: { date: "2026-09-10" },
     end: { date: "2026-09-12" },
-  }, { calendarId: "calendar-1" });
+  }, { calendarId: "calendar-1", calendarTimeZone: "Europe/Vilnius" });
+  const current = normalizeGoogleCalendarOccurrence({
+    id: "event-current",
+    status: "confirmed",
+    start: { date: "2026-09-04" },
+    end: { date: "2026-09-05" },
+  }, { calendarId: "calendar-1", calendarTimeZone: "Europe/Vilnius" });
+  const ended = normalizeGoogleCalendarOccurrence({
+    id: "event-ended",
+    status: "confirmed",
+    start: { date: "2026-09-03" },
+    end: { date: "2026-09-04" },
+  }, { calendarId: "calendar-1", calendarTimeZone: "Europe/Vilnius" });
 
-  assert.equal(occurrence.allDay, true);
-  assert.equal(occurrence.startDate, "2026-09-10");
-  assert.equal(occurrence.endDateExclusive, "2026-09-12");
-  assert.equal(occurrence.startsUnix, null);
-  assert.equal(occurrence.endsUnix, null);
-  assert.equal(calendarOccurrenceTiming(occurrence, nowUnix), "all_day");
+  assert.equal(upcoming.allDay, true);
+  assert.equal(upcoming.startDate, "2026-09-10");
+  assert.equal(upcoming.endDateExclusive, "2026-09-12");
+  assert.equal(upcoming.startsUnix, null);
+  assert.equal(upcoming.endsUnix, null);
+  assert.equal(calendarOccurrenceTiming(upcoming, nowUnix), "all_day_upcoming");
+  assert.equal(calendarOccurrenceTiming(current, nowUnix), "all_day_current");
+  assert.equal(calendarOccurrenceTiming(ended, nowUnix), "all_day_ended");
 });
 
 test("impossible all-day dates fail closed instead of passing a shape-only regex", () => {
@@ -68,6 +82,17 @@ test("impossible all-day dates fail closed instead of passing a shape-only regex
   }, { calendarId: "calendar-1" }), (error) => {
     assert.equal(error instanceof CalendarOccurrenceError, true);
     assert.equal(error.code, "invalid_calendar_all_day_date");
+    return true;
+  });
+});
+
+test("invalid calendar timezone fails closed before all-day interpretation", () => {
+  assert.throws(() => normalizeGoogleCalendarOccurrence({
+    id: "event-invalid-tz",
+    start: { date: "2026-09-04" },
+    end: { date: "2026-09-05" },
+  }, { calendarId: "calendar-1", calendarTimeZone: "Mars/Olympus" }), (error) => {
+    assert.equal(error.code, "invalid_calendar_timezone");
     return true;
   });
 });
@@ -107,7 +132,7 @@ test("timed calendar facts without an explicit offset fail closed", () => {
   });
 });
 
-test("cancelled and transparent occurrences never block time", () => {
+test("cancelled, transparent and self-declined occurrences never block time", () => {
   const cancelled = normalizeGoogleCalendarOccurrence({
     id: "cancelled",
     status: "cancelled",
@@ -121,10 +146,19 @@ test("cancelled and transparent occurrences never block time", () => {
     start: { dateTime: "2026-09-04T10:00:00+03:00" },
     end: { dateTime: "2026-09-04T11:00:00+03:00" },
   }, { calendarId: "calendar-1" });
+  const declined = normalizeGoogleCalendarOccurrence({
+    id: "declined",
+    status: "confirmed",
+    start: { dateTime: "2026-09-04T10:00:00+03:00" },
+    end: { dateTime: "2026-09-04T11:00:00+03:00" },
+    attendees: [{ self: true, responseStatus: "declined", email: "private@example.com" }],
+  }, { calendarId: "calendar-1" });
 
   assert.equal(calendarOccurrenceTiming(cancelled, nowUnix), "cancelled");
   assert.equal(isBlockingCalendarOccurrence(cancelled), false);
   assert.equal(isBlockingCalendarOccurrence(transparent), false);
+  assert.equal(isBlockingCalendarOccurrence(declined), false);
+  assert.equal(Object.hasOwn(declined, "attendees"), false);
 });
 
 test("timing distinguishes ended, ongoing, starts-within-24h and upcoming", () => {
