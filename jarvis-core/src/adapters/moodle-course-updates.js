@@ -2,8 +2,10 @@ import { sha256 } from "../canonical.js";
 
 const MAX_COURSES = 30;
 const MAX_ROLLING_UPDATES = 1_000;
+const MAX_COVERAGE_GAPS = 1_000;
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_RETENTION_DAYS = 7;
+const EXPECTED_COVERAGE_WARNING = "missingcallback";
 
 export function createMoodleCourseUpdatesAdapter({
   client,
@@ -52,34 +54,41 @@ export function createMoodleCourseUpdatesAdapter({
         return { course, sinceUnix, payload };
       });
 
-      const retained = new Map();
+      const current = new Map();
       for (const entity of retainedEntities) {
         const payload = entity?.payload;
         if (!payload || !courseIds.has(Number(payload.courseId))) continue;
         const anchor = retentionAnchor(payload);
         if (anchor < windowStartUnix) continue;
         const updateKey = stringValue(payload.updateKey);
-        if (!updateKey) throw new TypeError("Retained course update lacks a stable updateKey");
-        retained.set(updateKey, {
+        if (!updateKey) throw codedError("Retained course update lacks a stable updateKey", "invalid_retained_course_update");
+        const item = {
           entityType: "academic_course_update",
           entityKey: updateKey,
           payload,
           evidence: entity.evidence || {},
-        });
+        };
+        current.set(entityIdentity(item), item);
       }
 
       for (const { course, sinceUnix, payload } of responses) {
         for (const item of normalizeCourseUpdateResponse({ course, sinceUnix, checkedAtUnix, payload })) {
-          if (retentionAnchor(item.payload) < windowStartUnix) continue;
-          if (!retained.has(item.entityKey)) retained.set(item.entityKey, item);
+          if (item.entityType === "academic_course_update" && retentionAnchor(item.payload) < windowStartUnix) continue;
+          const key = entityIdentity(item);
+          if (!current.has(key)) current.set(key, item);
         }
       }
 
-      if (retained.size > MAX_ROLLING_UPDATES) {
-        throw new RangeError(`Rolling course-update scope exceeds ${MAX_ROLLING_UPDATES} entities`);
+      const updateCount = [...current.values()].filter((item) => item.entityType === "academic_course_update").length;
+      const gapCount = [...current.values()].filter((item) => item.entityType === "academic_course_update_gap").length;
+      if (updateCount > MAX_ROLLING_UPDATES) {
+        throw codedError(`Rolling course-update scope exceeds ${MAX_ROLLING_UPDATES} update entities`, "course_update_scope_limit");
+      }
+      if (gapCount > MAX_COVERAGE_GAPS) {
+        throw codedError(`Course-update coverage gaps exceed ${MAX_COVERAGE_GAPS} entities`, "course_update_gap_limit");
       }
 
-      const items = [...retained.values()].sort((left, right) => compareUpdatePayloads(left.payload, right.payload));
+      const items = [...current.values()].sort(compareCourseUpdateItems);
       return {
         complete: true,
         cursor: {
@@ -96,34 +105,75 @@ export function createMoodleCourseUpdatesAdapter({
 
 export function normalizeCourseUpdateResponse({ course, sinceUnix, checkedAtUnix, payload }) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new TypeError("Moodle course-update response must be an object");
+    throw codedError("Moodle course-update response must be an object", "invalid_provider_shape");
   }
   if (payload.instances !== undefined && !Array.isArray(payload.instances)) {
-    throw new TypeError("Moodle course-update response has malformed instances");
+    throw codedError("Moodle course-update response has malformed instances", "invalid_provider_shape");
   }
   if (payload.warnings !== undefined && !Array.isArray(payload.warnings)) {
-    throw new TypeError("Moodle course-update response has malformed warnings");
-  }
-  if (Array.isArray(payload.warnings) && payload.warnings.length > 0) {
-    throw new TypeError("Moodle course-update response contains warnings and cannot be treated as complete");
+    throw codedError("Moodle course-update response has malformed warnings", "invalid_provider_shape");
   }
 
   const items = [];
+  for (const warning of payload.warnings || []) {
+    if (!warning || typeof warning !== "object") {
+      throw codedError("Moodle course-update warning is malformed", "invalid_provider_shape");
+    }
+    const warningCode = stringValue(warning.warningcode);
+    if (warningCode !== EXPECTED_COVERAGE_WARNING) {
+      throw codedError(
+        `Moodle course-update response contains unsupported warning ${warningCode || "unknown"}`,
+        "course_update_provider_warning",
+      );
+    }
+    const courseModuleId = positiveInteger(warning.itemid);
+    if (courseModuleId === null) {
+      throw codedError("Moodle missingcallback warning lacks a valid course module id", "invalid_provider_shape");
+    }
+    const gapKey = sha256({
+      courseId: course.id,
+      courseModuleId,
+      warningCode,
+    });
+    items.push({
+      entityType: "academic_course_update_gap",
+      entityKey: gapKey,
+      payload: {
+        gapKey,
+        courseId: course.id,
+        courseName: course.name,
+        itemType: stringOrNull(warning.item),
+        courseModuleId,
+        warningCode,
+        message: truncate(stringValue(warning.message), 240),
+      },
+      evidence: {
+        connector: "vu-moodle-connector",
+        connectorVersion: "0.1.12",
+        moodleFunction: "core_course_get_updates_since",
+        courseId: course.id,
+        courseModuleId,
+        querySinceUnix: sinceUnix,
+        checkedAtUnix,
+      },
+    });
+  }
+
   for (const instance of payload.instances || []) {
     if (!instance || typeof instance !== "object") {
-      throw new TypeError("Moodle course-update instance is malformed");
+      throw codedError("Moodle course-update instance is malformed", "invalid_provider_shape");
     }
     if (instance.updates !== undefined && !Array.isArray(instance.updates)) {
-      throw new TypeError("Moodle course-update instance has malformed updates");
+      throw codedError("Moodle course-update instance has malformed updates", "invalid_provider_shape");
     }
     const contextLevel = stringOrNull(instance.contextlevel);
     const contextId = integerOrNull(instance.id);
     for (const update of instance.updates || []) {
       if (!update || typeof update !== "object") {
-        throw new TypeError("Moodle course-update entry is malformed");
+        throw codedError("Moodle course-update entry is malformed", "invalid_provider_shape");
       }
       const name = stringValue(update.name);
-      if (!name) throw new TypeError("Moodle course-update entry lacks a change name");
+      if (!name) throw codedError("Moodle course-update entry lacks a change name", "invalid_provider_shape");
       const changedAtUnix = nonNegativeIntegerOrNull(update.timeupdated);
       const itemIds = Array.isArray(update.itemids)
         ? [...new Set(update.itemids.map(integerOrNull).filter((value) => value !== null))].sort((a, b) => a - b)
@@ -172,7 +222,9 @@ function normalizeCheckpoint(checkpoint, checkedAtUnix) {
     const courseId = positiveInteger(courseIdText);
     const sinceUnix = nonNegativeIntegerOrNull(sinceValue);
     if (courseId === null || sinceUnix === null) continue;
-    if (sinceUnix > checkedAtUnix) throw new TypeError("Course-update checkpoint cannot be in the future");
+    if (sinceUnix > checkedAtUnix) {
+      throw codedError("Course-update checkpoint cannot be in the future", "invalid_course_update_checkpoint");
+    }
     map.set(courseId, sinceUnix);
   }
   return map;
@@ -184,10 +236,16 @@ function retentionAnchor(payload) {
   return -1;
 }
 
-function compareUpdatePayloads(left, right) {
-  return retentionAnchor(right) - retentionAnchor(left)
-    || Number(left.courseId || 0) - Number(right.courseId || 0)
-    || String(left.updateKey || "").localeCompare(String(right.updateKey || ""));
+function compareCourseUpdateItems(left, right) {
+  const typeOrder = { academic_course_update: 0, academic_course_update_gap: 1 };
+  return (typeOrder[left.entityType] ?? 9) - (typeOrder[right.entityType] ?? 9)
+    || retentionAnchor(right.payload) - retentionAnchor(left.payload)
+    || Number(left.payload?.courseId || 0) - Number(right.payload?.courseId || 0)
+    || String(left.entityKey || "").localeCompare(String(right.entityKey || ""));
+}
+
+function entityIdentity(item) {
+  return `${item.entityType}:${item.entityKey}`;
 }
 
 async function mapLimit(items, limit, worker) {
@@ -203,6 +261,17 @@ async function mapLimit(items, limit, worker) {
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runWorker));
   return results;
+}
+
+function codedError(message, code) {
+  const error = new Error(message);
+  error.name = "CourseUpdateSourceError";
+  error.code = code;
+  return error;
+}
+
+function truncate(value, maxLength) {
+  return value.length <= maxLength ? value : `${value.slice(0, maxLength - 1)}…`;
 }
 
 function stringValue(value) {
