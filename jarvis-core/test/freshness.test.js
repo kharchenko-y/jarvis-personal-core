@@ -29,12 +29,16 @@ function freshRequired(overrides = {}) {
   };
 }
 
-test("academic-v1 exposes explicit source TTLs", () => {
+test("academic-v1 exposes explicit source TTLs and workload membership", () => {
   assert.equal(ACADEMIC_FRESHNESS_POLICY.id, "academic-v1");
   assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.courses.maxAgeSeconds, 24 * 3_600);
   assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.assignments.maxAgeSeconds, 6 * 3_600);
   assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.announcements.maxAgeSeconds, 2 * 3_600);
   assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.courseUpdates.maxAgeSeconds, 2 * 3_600);
+  assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.assignments.requiredForWorkload, true);
+  assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.quizzes.requiredForWorkload, true);
+  assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.activityCompletion.requiredForWorkload, false);
+  assert.equal(ACADEMIC_FRESHNESS_POLICY.sources.announcements.requiredForWorkload, false);
 });
 
 test("verified projection is fresh through its exact TTL boundary", () => {
@@ -48,6 +52,7 @@ test("verified projection is fresh through its exact TTL boundary", () => {
   assert.equal(result.state, "fresh");
   assert.equal(result.ageSeconds, entry.maxAgeSeconds);
   assert.equal(result.expiresAtUnix, nowUnix);
+  assert.equal(result.requiredForWorkload, true);
 });
 
 test("verified projection becomes expired only after its TTL", () => {
@@ -86,6 +91,7 @@ test("expired optional signal does not downgrade required workload freshness", (
   const result = evaluateAcademicFreshness({ projections, nowUnix });
   assert.equal(result.state, "fresh");
   assert.equal(result.sources.announcements.state, "expired");
+  assert.equal(result.sources.announcements.requiredForWorkload, false);
 });
 
 test("future verified timestamp becomes unknown rather than fresh", () => {
