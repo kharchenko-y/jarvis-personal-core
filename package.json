@@ -14,6 +14,7 @@
     "test": "npm test --workspace vu-moodle-connector && npm test --workspace jarvis-core",
     "verify": "npm run check && npm test",
     "ingest:moodle:courses": "npm run ingest:moodle:courses --workspace jarvis-core",
+    "current:moodle:courses": "npm run current:moodle:courses --workspace jarvis-core",
     "status": "npm run status --workspace jarvis-core"
   }
 }
