@@ -24,6 +24,7 @@ export function buildAcademicShadowRunRecord({
   const normalizedOutcomes = sourceOutcomes.map(normalizeOutcome);
   const consistencyFindings = normalizedOutcomes.flatMap(checkOutcomeConsistency);
   const requiredFailures = normalizedOutcomes.filter((item) => item.requiredForWorkload && item.status === "failed");
+  const deliveryWriteAuthorized = deliveryDecision.externalWriteAuthorized === true;
   const summary = Object.freeze({
     totalOutcomes: normalizedOutcomes.length,
     verified: normalizedOutcomes.filter((item) => item.status === "verified").length,
@@ -33,10 +34,12 @@ export function buildAcademicShadowRunRecord({
     requiredFailures: requiredFailures.length,
     consistencyFindings: consistencyFindings.length,
     externalWriteCount,
+    deliveryWriteAuthorized,
   });
 
   const status = deriveStatus({
     externalWriteCount,
+    deliveryWriteAuthorized,
     afterEvidence,
     evaluation,
     requiredFailures,
@@ -66,7 +69,7 @@ export function buildAcademicShadowRunRecord({
       policy: deliveryDecision.policy || null,
       decision: deliveryDecision.decision || null,
       reason: deliveryDecision.reason || null,
-      externalWriteAuthorized: deliveryDecision.externalWriteAuthorized === true,
+      externalWriteAuthorized: deliveryWriteAuthorized,
     }),
     summary,
     consistencyFindings: Object.freeze(consistencyFindings),
@@ -108,11 +111,14 @@ function checkOutcomeConsistency(item) {
   if (item.status === "failed" && !item.errorCode) {
     findings.push(finding(item, "failed_without_error_code", "A failed source outcome requires an error code."));
   }
+  if (["skipped", "blocked"].includes(item.status) && item.runId) {
+    findings.push(finding(item, "nonexecuted_outcome_has_run_id", "Skipped or blocked outcomes must not carry an execution run ID."));
+  }
   return findings;
 }
 
-function deriveStatus({ externalWriteCount, afterEvidence, evaluation, requiredFailures, consistencyFindings }) {
-  if (externalWriteCount > 0) return "policy_violation";
+function deriveStatus({ externalWriteCount, deliveryWriteAuthorized, afterEvidence, evaluation, requiredFailures, consistencyFindings }) {
+  if (externalWriteCount > 0 || deliveryWriteAuthorized) return "policy_violation";
   if (afterEvidence.replayMatched !== true) return "invalid_world_state";
   if (consistencyFindings.length > 0) return "invalid_transcript";
   if (requiredFailures.length > 0) return "required_source_failed";
