@@ -55,11 +55,11 @@ export function createMoodleSubmissionStatesAdapter({
 
 export function normalizeSubmissionState(assignment, payload) {
   const status = object(payload?.status);
-  const individual = object(status.submission);
-  const team = object(status.teamsubmission);
+  const individual = object(status?.submission);
+  const team = object(status?.teamsubmission);
   const submission = individual || team;
   const providerStatus = stringOrNull(submission?.status);
-  const graded = Boolean(status.graded);
+  const graded = booleanOrNull(status?.graded);
 
   return {
     entityType: "academic_submission_state",
@@ -75,13 +75,13 @@ export function normalizeSubmissionState(assignment, payload) {
       attemptNumber: integerOrNull(submission?.attemptnumber),
       createdUnix: positiveIntegerOrNull(submission?.timecreated),
       modifiedUnix: positiveIntegerOrNull(submission?.timemodified),
-      submissionsEnabled: booleanOrNull(status.submissionsenabled),
-      locked: booleanOrNull(status.locked),
+      submissionsEnabled: booleanOrNull(status?.submissionsenabled),
+      locked: booleanOrNull(status?.locked),
       graded,
-      gradingStatus: stringOrNull(status.gradingstatus),
-      canEdit: booleanOrNull(status.canedit),
-      canSubmit: booleanOrNull(status.cansubmit),
-      extensionDueUnix: positiveIntegerOrNull(status.extensionduedate),
+      gradingStatus: stringOrNull(status?.gradingstatus),
+      canEdit: booleanOrNull(status?.canedit),
+      canSubmit: booleanOrNull(status?.cansubmit),
+      extensionDueUnix: positiveIntegerOrNull(status?.extensionduedate),
       gradeDisplay: stringOrNull(payload?.feedback?.gradefordisplay),
       gradedUnix: positiveIntegerOrNull(payload?.feedback?.gradeddate),
       warningCodes: (Array.isArray(payload?.warnings) ? payload.warnings : [])
@@ -98,7 +98,7 @@ export function normalizeSubmissionState(assignment, payload) {
 }
 
 function completionState({ providerStatus, graded }) {
-  if (graded) return "graded";
+  if (graded === true) return "graded";
   if (providerStatus === "submitted") return "submitted";
   if (providerStatus === "draft") return "draft";
   if (providerStatus === "reopened") return "reopened";
