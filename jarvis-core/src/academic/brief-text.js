@@ -1,8 +1,11 @@
+import { durationLabel } from "../freshness.js";
+
 export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   if (!brief || typeof brief !== "object") throw new TypeError("brief is required");
   const lines = [];
   lines.push(`Jarvis Academic Brief - next ${brief.horizonDays} days`);
-  lines.push(`Freshness: ${brief.freshness}`);
+  lines.push(`Freshness: ${brief.freshness}${brief.freshnessPolicyId ? ` (policy ${brief.freshnessPolicyId})` : ""}`);
+  if (brief.sourceFreshness) lines.push(`Source freshness: ${sourceFreshnessText(brief.sourceFreshness)}`);
   lines.push(`Coverage: ${coverageText(brief.coverage)}`);
   lines.push("");
   lines.push(`Courses: ${brief.summary.activeCourses} | Assignments: ${brief.summary.totalAssignments} | Action required: ${brief.summary.actionRequired} | Complete: ${brief.summary.studentComplete} | Active quizzes: ${brief.summary.activeQuizzes}`);
@@ -74,6 +77,26 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
 
 function coverageText(coverage = {}) {
   return Object.entries(coverage).map(([name, status]) => `${name}=${status}`).join(", ");
+}
+
+function sourceFreshnessText(sources = {}) {
+  return Object.entries(sources).map(([name, source]) => {
+    const age = Number.isInteger(source.ageSeconds) ? `${ageLabel(source.ageSeconds)}/${durationLabel(source.maxAgeSeconds)}` : durationLabel(source.maxAgeSeconds);
+    return `${name}=${source.state} (${age})`;
+  }).join(", ");
+}
+
+function ageLabel(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86_400) {
+    const hours = Math.floor(seconds / 3_600);
+    const minutes = Math.floor((seconds % 3_600) / 60);
+    return minutes > 0 ? `${hours}h${minutes}m` : `${hours}h`;
+  }
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  return hours > 0 ? `${days}d${hours}h` : `${days}d`;
 }
 
 function datedItemLine(item, locale) {
