@@ -6,6 +6,7 @@ export const CAPABILITY_RUNTIME_SCOPES = Object.freeze({
   grades: "active_grade_items",
   activity_completion: "activity_completion_states",
   announcements: "recent_announcements",
+  course_updates: "recent_course_updates",
 });
 
 const DETERMINISTIC_DENIAL_CODES = new Set(["nopermissions"]);
