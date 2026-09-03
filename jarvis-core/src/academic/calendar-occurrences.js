@@ -1,6 +1,7 @@
 import { sha256 } from "../canonical.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const OFFSET_DATETIME_RE = /(?:Z|[+-]\d{2}:\d{2})$/i;
 const EVENT_STATUSES = new Set(["confirmed", "tentative", "cancelled"]);
 
 export function normalizeGoogleCalendarOccurrence(event, {
@@ -140,6 +141,9 @@ function normalizeOriginalStart(value) {
 }
 
 function parseRequiredDateTime(value, field) {
+  if (!OFFSET_DATETIME_RE.test(value)) {
+    throw new CalendarOccurrenceError(`Calendar ${field} requires an explicit RFC3339 offset`, "calendar_datetime_missing_offset");
+  }
   const millis = Date.parse(value);
   if (!Number.isFinite(millis)) throw new CalendarOccurrenceError(`Calendar ${field} is malformed`, "invalid_calendar_datetime");
   return Math.floor(millis / 1000);
