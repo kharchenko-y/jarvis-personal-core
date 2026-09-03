@@ -8,6 +8,7 @@ export function buildAcademicBrief({
   submissionStates = [],
   quizzes = [],
   capabilitySnapshot = null,
+  runtimeCapabilities = {},
   projections = {},
   nowUnix,
   horizonDays = 14,
@@ -86,6 +87,11 @@ export function buildAcademicBrief({
     capabilities: projectionStatus(projections.capabilities),
     calendar: capabilityStatus(capabilitySnapshot, "upcoming"),
   };
+  if (Object.hasOwn(projections, "grades") || runtimeCapabilities.grades) {
+    coverage.grades = runtimeCapabilities.grades?.status === "denied"
+      ? "runtime_denied"
+      : projectionStatus(projections.grades);
+  }
 
   const limitations = [];
   if (coverage.calendar === "unavailable") {
@@ -101,8 +107,15 @@ export function buildAcademicBrief({
       message: "Moodle calendar capability is unknown; calendar-only events are not represented with verified coverage.",
     });
   }
+  if (coverage.grades === "runtime_denied") {
+    limitations.push({
+      source: "grades",
+      code: "runtime_capability_denied",
+      message: "Moodle advertises the gradebook function, but the latest real grade read was denied by the provider; grades are not represented in this brief.",
+    });
+  }
   for (const [source, status] of Object.entries(coverage)) {
-    if (source === "calendar") continue;
+    if (source === "calendar" || status === "runtime_denied") continue;
     if (status === "stale" || status === "uninitialized") {
       limitations.push({
         source,
