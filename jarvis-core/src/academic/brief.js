@@ -7,6 +7,7 @@ export function buildAcademicBrief({
   assignments = [],
   submissionStates = [],
   quizzes = [],
+  activityCompletionStates = [],
   capabilitySnapshot = null,
   runtimeCapabilities = {},
   projections = {},
@@ -92,7 +93,11 @@ export function buildAcademicBrief({
       ? "runtime_denied"
       : projectionStatus(projections.grades);
   }
+  if (Object.hasOwn(projections, "activityCompletion")) {
+    coverage.activityCompletion = projectionStatus(projections.activityCompletion);
+  }
 
+  const completion = summarizeCompletion(activityCompletionStates);
   const limitations = [];
   if (coverage.calendar === "unavailable") {
     limitations.push({
@@ -151,11 +156,36 @@ export function buildAcademicBrief({
       quizzesClosingWithin24Hours: quizItems.filter((item) => item.timing === "closing_within_24h").length,
       sourceConflicts: conflicts.length,
     },
+    activityCompletion: completion,
     nextItems,
     undatedActions,
     sourceConflicts: conflicts,
     limitations,
   };
+}
+
+function summarizeCompletion(states) {
+  const summary = {
+    totalTracked: states.length,
+    incomplete: 0,
+    complete: 0,
+    passed: 0,
+    failed: 0,
+    unknown: 0,
+    automatic: 0,
+    manual: 0,
+  };
+  for (const state of states) {
+    if (state?.state === "incomplete") summary.incomplete += 1;
+    else if (state?.state === "complete") summary.complete += 1;
+    else if (state?.state === "complete_pass") summary.passed += 1;
+    else if (state?.state === "complete_fail") summary.failed += 1;
+    else summary.unknown += 1;
+
+    if (state?.tracking === "automatic") summary.automatic += 1;
+    if (state?.tracking === "manual") summary.manual += 1;
+  }
+  return summary;
 }
 
 function projectionStatus(projection) {
