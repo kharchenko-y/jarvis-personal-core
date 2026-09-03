@@ -83,7 +83,21 @@ export async function runIngestion({
     const error = cause instanceof IngestionError
       ? cause
       : new IngestionError("Connector read failed", cause?.code || "connector_failure", cause);
-    store.finishRun({ id: runId, status: "failed", finishedAt: now().toISOString(), errorCode: error.code });
+    const failedAt = now().toISOString();
+    try {
+      store.markProjectionStale({
+        sourceType: adapter.sourceType,
+        sourceAccount: adapter.sourceAccount,
+        scope,
+        updatedAt: failedAt,
+      });
+    } catch (projectionError) {
+      logger.error("projection_stale_mark_failed", {
+        run_id: runId,
+        message: projectionError?.message || "Projection stale mark failed",
+      });
+    }
+    store.finishRun({ id: runId, status: "failed", finishedAt: failedAt, errorCode: error.code });
     logger.error("ingestion_failed", { run_id: runId, error_code: error.code, message: error.message });
     throw error;
   } finally {
@@ -118,4 +132,3 @@ function validateAdapter(adapter) {
     throw new IngestionError("Invalid connector adapter", "invalid_adapter");
   }
 }
-
