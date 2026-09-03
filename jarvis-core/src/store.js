@@ -357,6 +357,7 @@ export function openStore(dbPath) {
                started_at, finished_at, error_code, stats_json
         FROM automation_run
         WHERE source_type = ? AND source_account = ? AND scope = ?
+          AND status IN ('verified', 'failed')
         ORDER BY started_at DESC, rowid DESC
         LIMIT 1
       `).get(sourceType, sourceAccount, scope);
