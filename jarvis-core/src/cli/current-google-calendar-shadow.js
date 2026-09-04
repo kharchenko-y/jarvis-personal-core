@@ -9,10 +9,7 @@ try {
     throw new ConfigurationError("Google Calendar shadow view requires JARVIS_OPERATION_MODE=halt and JARVIS_ALLOW_NETWORK=false");
   }
 
-  const account = process.env.GOOGLE_CALENDAR_ACCOUNT_ID;
-  if (!account) {
-    throw new ConfigurationError("GOOGLE_CALENDAR_ACCOUNT_ID is required to select a local Google Calendar projection");
-  }
+  const account = calendarConnectionId(process.env.GOOGLE_CALENDAR_CONNECTION_ID);
   const horizonDays = parseHorizon(process.argv.slice(2));
   const nowUnix = Math.floor(Date.now() / 1000);
   store = openStore(config.dbPath);
@@ -23,7 +20,7 @@ try {
     operationMode: config.operationMode,
     networkUsed: false,
     externalWriteAuthorized: false,
-    account,
+    connectionId: account,
     generatedAt: iso(nowUnix),
     horizonDays,
     freshness: {
@@ -49,6 +46,14 @@ try {
   process.exitCode = 1;
 } finally {
   store?.close();
+}
+
+function calendarConnectionId(value) {
+  const resolved = value || "default";
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(resolved)) {
+    throw new ConfigurationError("GOOGLE_CALENDAR_CONNECTION_ID has an invalid format");
+  }
+  return resolved;
 }
 
 function parseHorizon(args) {
