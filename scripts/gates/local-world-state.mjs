@@ -5,6 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { buildReplayChildEnvironment } from "./local-world-state-env.mjs";
 
 const EXPECTED_SCHEMA_VERSION = 3;
 const MIN_NODE_MAJOR = 22;
@@ -154,14 +155,10 @@ function publicSnapshot(snapshot) {
 }
 
 function runReplayVerify(dbPath) {
-  const env = {
-    ...process.env,
-    JARVIS_DB_PATH: dbPath,
-    JARVIS_OPERATION_MODE: "halt",
-    JARVIS_ALLOW_NETWORK: "false",
-  };
-  for (const name of providerSecretNames) delete env[name];
-  for (const name of writeAuthorizationNames) delete env[name];
+  const env = buildReplayChildEnvironment(process.env, {
+    dbPath,
+    providerSecretNames,
+  });
 
   const child = spawnSync(process.execPath, [replayCli, "verify"], {
     cwd: repoRoot,
