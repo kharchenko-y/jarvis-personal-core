@@ -44,6 +44,7 @@ export function normalizeGoogleCalendarOccurrence(event, {
     visibility: stringOrNull(event.visibility),
     htmlLink: safeHttpUrl(event.htmlLink),
     allDay: timing.allDay,
+    pointInTime: timing.allDay === false && timing.startsUnix === timing.endsUnix,
     startsUnix: timing.startsUnix,
     endsUnix: timing.endsUnix,
     startDate: timing.startDate,
@@ -55,7 +56,7 @@ export function normalizeGoogleCalendarOccurrence(event, {
     selfResponseStatus: stringOrNull(selfAttendee?.responseStatus),
     organizerSelf: event.organizer?.self === true ? true : event.organizer ? false : null,
     sourceUpdatedUnix: updatedUnix,
-    descriptionHash: typeof event.description === "string" && event.description.length > 0
+    descriptionHash: typeof event.description === "string" && normalizeText(event.description).length > 0
       ? sha256(normalizeText(event.description))
       : null,
   });
@@ -85,6 +86,8 @@ export function calendarOccurrenceTiming(occurrence, nowUnix, {
 export function isBlockingCalendarOccurrence(occurrence) {
   if (!occurrence || occurrence.status === "cancelled") return false;
   if (occurrence.selfResponseStatus === "declined") return false;
+  if (occurrence.allDay !== true && Number.isInteger(occurrence.startsUnix) && Number.isInteger(occurrence.endsUnix)
+    && occurrence.endsUnix <= occurrence.startsUnix) return false;
   return occurrence.transparency !== "transparent";
 }
 
@@ -127,8 +130,8 @@ function normalizeTiming(start, end) {
   }
   const startsUnix = parseRequiredDateTime(start.dateTime, "start.dateTime");
   const endsUnix = parseRequiredDateTime(end.dateTime, "end.dateTime");
-  if (endsUnix <= startsUnix) {
-    throw new CalendarOccurrenceError("Timed calendar event end must be after start", "invalid_calendar_time_range");
+  if (endsUnix < startsUnix) {
+    throw new CalendarOccurrenceError("Timed calendar event end must not be before start", "invalid_calendar_time_range");
   }
   return {
     allDay: false,
