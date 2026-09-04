@@ -1,15 +1,15 @@
 # Jarvis — Phase 3 Status
 
 Updated: **2026-09-04**  
-Status: **Maximum-Context shadow operation active; Moodle Wave 2 is fully live-verified within its bounded structural privacy contract.**
+Status: **Maximum-Context shadow operation active; Moodle Wave 2 is fully live-verified, and the local Gmail `gmail.readonly` OAuth/body-read provider boundary is now live-verified.**
 
 ## Current verified baseline
 
-The current verified functional code baseline is commit `b3ef9e5023d43a231d906754a1207529132562b8`.
+The current verified functional code baseline is commit `88b1dfc4600d1115dee8b76d4ba30998203f2438`.
 
-Hosted verification run `33908862740` is green on Ubuntu and Windows: **88 connector + 443 core = 531 tests**. The gate runs in `halt`, with network disabled, no external-write authorization, no provider credentials, and tracked-tree mutation detection.
+Hosted verification run `33915470323` is green on Ubuntu and Windows: **88 connector + 463 core = 551 tests**. The gate runs in `halt`, with network disabled, no external-write authorization, no provider credentials, and tracked-tree mutation detection.
 
-The real Windows World State was then verified locally after the final Choice provider read. On commit `b3ef9e5023d43a231d906754a1207529132562b8`, `smoke-fallback.sqlite` passed schema v3 and integrity checks with 34 runs, 343 events, 18 checkpoints, 298 current entities, 18 projection scopes, 26 scope commits, zero stale scopes, zero active locks, replay matched digest `bec76285f51975768c61e6e41bb062cb3e7b2dcbbf6c252ff483f96f3ba644a3`, network unused and semantic mutation false. The verifier exited 0 in `halt` with network disabled and no provider secret present.
+The real Windows World State remains the last authoritative local state verified after the final Choice provider read. On commit `b3ef9e5023d43a231d906754a1207529132562b8`, `smoke-fallback.sqlite` passed schema v3 and integrity checks with 34 runs, 343 events, 18 checkpoints, 298 current entities, 18 projection scopes, 26 scope commits, zero stale scopes, zero active locks, replay matched digest `bec76285f51975768c61e6e41bb062cb3e7b2dcbbf6c252ff483f96f3ba644a3`, network unused and semantic mutation false. The newer Gmail connectivity proof did not modify World State, so that authoritative-state baseline intentionally remains unchanged.
 
 Level 3 keeps its integrated, hosted-verified one-shot verifier boundary. Its current named operation is `verify_world_state`; requests cannot supply arbitrary executables, paths, environment variables or argument vectors, provider credentials/write authority are rejected and child execution does not use shell interpolation. This remains deliberately **not** a persistent daemon, network transport, provider-credential bridge or general remote shell.
 
@@ -19,7 +19,7 @@ Level 3 keeps its integrated, hosted-verified one-shot verifier boundary. Its cu
 
 Wave 1 remains runtime-verified.
 
-Wave 2 has now completed its full separate-gate lifecycle for all five intentionally bounded structural surfaces:
+Wave 2 has completed its full separate-gate lifecycle for all five intentionally bounded structural surfaces:
 
 | Surface | Live result | Run id |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ Wave 2 has now completed its full separate-gate lifecycle for all five intention
 | Database activity/field schema | `verified_empty` | `964f577a-3714-43ed-b724-94a1f1891e88` |
 | Choice/options structure | `verified_empty` | `e7f769f8-4ec9-44ec-b2e9-9a982efe1ffd` |
 
-The current Wave-2 plan therefore reports five contract-ready surfaces, five provider-probe-authorized surfaces and zero surfaces blocked on authorization.
+The current Wave-2 plan reports five contract-ready surfaces, five provider-probe-authorized surfaces and zero surfaces blocked on authorization.
 
 Each live result is scope-specific provider-backed emptiness. It does **not** mean Moodle has no other activities, attempts, submissions, responses or user-generated state. The privacy boundary remains strict: H5P attempts/results, SCORM launch/extradata/user tracking, Feedback responses/analysis/respondents, Database entries/user-generated contents and Choice aggregate results/authenticated-user response state remain excluded.
 
@@ -39,11 +39,31 @@ Gradebook remains advertised but runtime-denied (`nopermissions`). Forum reply a
 
 ### Gmail / forwarded VU Outlook
 
-Gmail read-only acquisition and health contracts are integrated in `main` and covered by offline verification. They provide bounded query/checkpoint logic, deduplication, MIME/body limits, transient raw-envelope handling, untrusted-content semantics and explicit health classification. No live Gmail OAuth or ingestion has occurred yet.
+The Gmail read-only acquisition and health contracts remain integrated and offline-verified. The first real provider gate is now also live-verified on the trusted local Windows host.
+
+Verified local OAuth/provider facts:
+
+- exact granted scope: `https://www.googleapis.com/auth/gmail.readonly`;
+- local Desktop OAuth + PKCE bootstrap: passed;
+- refresh credential stored only in the local gitignored credential file;
+- access token persisted: no;
+- `users.messages.list`: proven live;
+- one bounded `users.messages.get?format=full`: proven live;
+- connectivity result: `verified_body_read`;
+- provider message content returned to the operator: no;
+- provider message content persisted or logged by the connectivity probe: no;
+- external-write authority: false;
+- Gmail absence claim: forbidden;
+- Teams absence claim: forbidden;
+- parent shell returned to `halt` with network disabled.
+
+This is deliberately only a provider-access proof. It does not prove complete forwarding, production query completeness, semantic extraction, checkpoint advancement or authoritative World State ingestion.
+
+A separate bounded live acquisition dry-run is now prepared in `main`. Its conservative routing hints are `from:vu.lt` and `subject:(Microsoft Teams)`. It uses the existing bounded planner and transient MIME path, emits counts/status only, downloads no attachments, persists no provider content, persists no checkpoint and leaves both absence claims false. Trusted local proof of this dry-run is the next Gmail gate.
 
 ### Teams / Microsoft 365
 
-Teams remains multipath because direct VU Graph access may be unavailable. Teams signal, coverage and missed-activity mail contracts are fixture-verified. No fallback path may claim complete absence. Live ingestion is not established.
+Teams remains multipath because direct VU Graph access may be unavailable. Teams signal, coverage and missed-activity mail contracts are fixture-verified. The Gmail path may transiently recognize Teams missed-activity mail during the prepared dry-run, but no fallback path may claim complete absence and authoritative live ingestion is not yet established.
 
 ### Google Calendar
 
@@ -68,11 +88,11 @@ Autonomy continues to increase through narrow named operations and bounded evide
 
 ## Next sequence
 
-1. Treat Moodle Wave 2 as closed and preserve its scope/privacy boundary; do not expand to additional Moodle APIs merely because these five reads succeeded.
-2. Prepare the separate Gmail live `gmail.readonly` provider gate while keeping OAuth credentials local and out of GitHub Actions.
-3. Prepare the Google Calendar local read-only OAuth/provider gate and require a post-ingestion replay/World State proof.
-4. Import confirmed manual commitments through the existing explicit local apply boundary.
-5. Continue Teams multipath coverage and cross-source correlation without false absence claims.
+1. Run the prepared Gmail bounded live acquisition dry-run against the trusted local OAuth credential; require healthy, complete bounded enumeration without provider-content/checkpoint persistence.
+2. Only after a clean dry-run, design a separate authoritative Gmail normalization/checkpoint/World-State gate and require replay verification after its first authoritative refresh.
+3. Preserve false-absence protections: a healthy Gmail path does not prove complete Teams or forwarded VU Outlook coverage.
+4. Prepare the Google Calendar local read-only OAuth/provider gate and require a post-ingestion replay/World State proof.
+5. Import confirmed manual commitments through the existing explicit local apply boundary.
 6. Add future Level-3 operations only one named, schema-bounded authority at a time.
 
 Phase 3 still does not authorize replacement of the established report or automations. Replacement requires repeated stable shadow runs, explicit source limitations and an explicit user decision.
