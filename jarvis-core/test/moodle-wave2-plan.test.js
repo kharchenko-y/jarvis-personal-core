@@ -15,16 +15,24 @@ function snapshot() {
   };
 }
 
-test("wave 2 is contract-ready but provider-blocked before a separate allowlist change", () => {
+test("wave 2 authorizes only H5P discovery at the first provider gate", () => {
   const plan = buildMoodleWave2IntegrationPlan(snapshot());
   assert.equal(plan.networkUsed, false);
   assert.equal(plan.externalWriteAuthorized, false);
   assert.equal(plan.discoveryAvailable, true);
   assert.equal(plan.summary.surfaces, 5);
   assert.equal(plan.summary.contractReady, 5);
-  assert.equal(plan.summary.providerProbeAuthorized, 0);
-  assert.equal(plan.summary.blockedOnAuthorization, 5);
-  assert.equal(plan.surfaces.every((surface) => surface.connectorAuthorization === "not_allowlisted"), true);
+  assert.equal(plan.summary.providerProbeAuthorized, 1);
+  assert.equal(plan.summary.blockedOnAuthorization, 4);
+
+  const h5p = plan.surfaces.find((surface) => surface.surfaceId === "h5p_activities");
+  assert.equal(h5p.connectorAuthorization, "allowlisted");
+  assert.equal(h5p.providerProbeAuthorized, true);
+
+  for (const surface of plan.surfaces.filter((item) => item.surfaceId !== "h5p_activities")) {
+    assert.equal(surface.connectorAuthorization, "not_allowlisted", surface.surfaceId);
+    assert.equal(surface.providerProbeAuthorized, false, surface.surfaceId);
+  }
 });
 
 test("wave 2 privacy contracts explicitly exclude user-response and attempt surfaces", () => {
