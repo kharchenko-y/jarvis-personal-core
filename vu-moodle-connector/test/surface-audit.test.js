@@ -12,17 +12,18 @@ test("forum reply API is rejected because provider read can mutate unread state"
   assert.match(audit.note, /mark returned posts as read/i);
 });
 
-test("first course-content wave has completed side-effect audit before allowlisting", () => {
+test("first course-content wave is audited safe before entering the connector allowlist", () => {
   for (const id of ["resource_files", "pages", "urls", "labels", "books"]) {
     const audit = getMoodleSurfaceAudit(id);
     assert.equal(audit.status, "audited_safe_read", id);
     assert.equal(audit.providerDeclaredType, "read", id);
     assert.equal(audit.functions.length, 1, id);
     assert.equal(audit.reviewedAgainst.includes("Moodle 5.2 stable"), true, id);
+    assert.equal(READ_ONLY_FUNCTIONS.has(audit.functions[0]), true, id);
   }
 });
 
-test("calendar alternatives remain pending implementation review", () => {
+test("calendar alternatives remain pending implementation review and blocked", () => {
   for (const id of ["calendar_action_events", "calendar_upcoming_view"]) {
     const audit = getMoodleSurfaceAudit(id);
     assert.equal(audit.status, "provider_declared_read_pending_review", id);
