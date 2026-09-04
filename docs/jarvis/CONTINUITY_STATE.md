@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow preparation
-status: shadow_refresh_planner_pending_windows_verification
+status: shadow_planner_and_morning_view_verified_runner_in_progress
 
 verified_environment:
   repository: MarilynMonroe11/jarvis-personal-core
@@ -15,9 +15,10 @@ verified_environment:
   connector: VU Moodle 0.1.12 audited read-only
 
 verified_state:
-  tests_total: 168
+  checkpoint_commit: 2b2fe6dfd46d6c1ced74fba51e81fbb364166f88
+  tests_total: 241
   connector_tests: 48
-  core_tests: 120
+  core_tests: 193
   schema_version: 3
   integrity: ok
   runs: 15
@@ -29,6 +30,9 @@ verified_state:
   stale_scopes: 0
   active_locks: 0
   replay_digest: 43fa99a2f24ee0ebfa7b8aabe71e100d070cd4aea497776b642052f89c120855
+  morning_checkpoint_evaluated_at: 2026-09-04T07:25:33Z
+  morning_workload_freshness: expired
+  morning_action_required: 35
 
 completed:
   - Phase 1 fail-closed Core boundary, redacted logs, run journal, locks and baseline tags.
@@ -48,29 +52,38 @@ completed:
   - Schema v3 deterministic replay/rebuild is proven on Windows: 8 scopes / 227 entities rebuild to the identical digest and byte-identical Academic Brief.
   - academic-v1 freshness is proven offline with no World State mutation.
   - Freshness age comes from the last successful checkpoint, not a later failed-refresh timestamp.
-  - First real freshness evaluation found all 8 established sources fresh and workloadFreshness=fresh.
-  - Freshness-only reads preserved actionRequired=35, all DB counters and replay digest.
+  - Freshness-only reads preserve DB counters and replay digest.
+  - Phase 3 dry-run shadow refresh planner is Windows-verified.
+  - Morning checkpoint correctly detected 6 expired sources, 2 fresh sources, 3 required refreshes and 3 optional refreshes without authorizing execution.
+  - Shadow evidence snapshot is Windows-verified with replayMatched=true and stable World State digest.
+  - First real Morning Shadow text view is Windows-verified; actionRequired remains 35 and limitations are explicit.
+  - Shadow evaluator, semantic/evidence fingerprints, delivery gate and shadow run-record contracts are fixture-verified.
+  - Google Calendar registry/occurrence/schedule contracts are fixture-verified, including recurrence identity, privacy minimization, overlap detection and Europe/Vilnius DST semantics; no live Google Calendar read has been performed.
+  - Academic email commitment normalizer is fixture-verified with source-evidence validation and body non-retention; no live Gmail read has been performed.
   - PHASE_2_STATUS.md records the state foundation as accepted for Phase 3 shadow entry with roadmap deferrals explicit.
 
 current_work:
-  goal: Prepare additive Phase 3 shadow operation without replacing production automations.
-  new_unverified_code:
-    - Shared buildEffectiveCapabilityView helper for advertised plus runtime capability facts.
-    - Pure academic shadow refresh planner with deterministic source order and dependencies.
-    - Offline current:moodle:shadow-plan CLI with networkUsed=false.
-    - Planner decisions: skip fresh, refresh expired/stale/uninitialized/unknown, block unavailable/runtime_denied/unknown capability.
-    - Grades and Moodle upcoming calendar remain explicit blocked capabilities rather than empty sources.
-    - SHADOW_OPERATION.md defines no-write/no-replacement boundaries and future runner stop conditions.
+  goal: Prove one explicit read-only Moodle shadow refresh run without replacing or modifying any production automation.
+  new_unverified_code_since_241_checkpoint:
+    - Assignment refresh is local-first: verified active_courses is the only course dependency and assignments no longer reread Moodle courses.
+    - Assignment refresh now capability-gates the assignments capability and malformed provider shape fails closed.
+    - Submission refresh now capability-gates assignment_status.
+    - Dependency-aware shadow runner with bounded replan revisions and dependency-order validation.
+    - Moodle shadow source executor reuses existing ingest-moodle-* CLIs and captures their real run IDs/error codes.
+    - Race-guarded shadow snapshot helper shared by evidence and runner paths.
+    - Explicit run-moodle-shadow CLI requires read_only + network=true + --apply-read-only.
+    - Runner never authorizes delivery or any external write; delivery result is advisory candidate/suppress only.
   verification_policy:
-    - Do not ask the user for another Windows checkpoint while they are resting.
-    - Accumulate a meaningful shadow-operation package first.
+    - Run npm verify before the first live shadow execution.
+    - First runner proof may read Moodle only; no Gmail/Calendar live reads and no external writes.
+    - Always return parent PowerShell environment to halt/network=false in finally.
 
 next:
-  - Self-review planner fixtures and package wiring.
-  - Later verify current:moodle:shadow-plan on Windows when convenient.
-  - Only after planner verification, build a read-only shadow runner that executes existing ingestion sources in dependency order and stops on prerequisite failure.
-  - Add a shadow-run summary/evaluation record before any scheduling or replacement.
-  - Add Gmail and Google Calendar reads later with minimal retention, recurrence/timezone semantics and Europe/Vilnius DST tests.
+  - Windows-verify the runner package and local-first assignment refactor.
+  - Execute exactly one explicit read-only shadow run against the existing smoke-fallback database.
+  - Confirm assignments replan boundary, source run IDs, final fresh workload, replay match, no locks and no external writes.
+  - Record the exact shadow run transcript and resulting DB counters.
+  - Only after the Moodle runner proof, consider live Google Calendar and Gmail connector integration.
 
 blocked:
   - vu_moodle/upcoming: core_calendar_get_calendar_upcoming is not advertised.
@@ -86,4 +99,5 @@ do_not_repeat:
   - Do not conflate freshness expiration with provider-failure stale state.
   - Do not mutate World State merely because a TTL elapsed.
   - Do not destructively replay the primary DB before an isolated snapshot proof.
+  - Do not call live Google Calendar or Gmail until their connector wiring has a separate verified read-only gate.
 ```
