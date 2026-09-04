@@ -103,6 +103,16 @@ test("Feedback maximum-context evidence uses the course_feedback_forms scope", (
   assert.equal(runtime.scope, "course_feedback_forms");
 });
 
+test("Database maximum-context evidence uses the course_databases scope", () => {
+  const runtime = getRuntimeCapabilityEvidence({
+    store: storeWithRun(null),
+    sourceAccount: "emokymai.vu.lt",
+    capability: "databases",
+  });
+  assert.equal(runtime.status, "unproven");
+  assert.equal(runtime.scope, "course_databases");
+});
+
 test("capabilities without a mapped source scope remain untracked", () => {
   const runtime = getRuntimeCapabilityEvidence({
     store: storeWithRun(null),
