@@ -5,6 +5,7 @@ import {
   buildLocalVerifierResponse,
   validateLocalVerifierRequest,
 } from "./local-verifier-contract.mjs";
+import { buildLocalVerifierGateEnvironment } from "./local-verifier-env.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "../..");
@@ -61,18 +62,25 @@ export function runWorldStateGate({
   env = process.env,
   platform = process.platform,
   nodeExecutable = process.execPath,
+  spawn = spawnSync,
 } = {}) {
   if (platform !== "win32") {
     throw new LocalVerifierOperationError("World State verification is Windows-only.", "windows_required");
   }
 
-  const child = spawnSync(nodeExecutable, [worldStateGate], {
+  let childEnv;
+  try {
+    childEnv = buildLocalVerifierGateEnvironment(env);
+  } catch (error) {
+    throw new LocalVerifierOperationError(
+      "Local verifier environment did not satisfy the safety contract.",
+      normalizeErrorCode(error?.code ?? "operation_environment_rejected"),
+    );
+  }
+
+  const child = spawn(nodeExecutable, [worldStateGate], {
     cwd: repoRoot,
-    env: {
-      ...env,
-      JARVIS_OPERATION_MODE: "halt",
-      JARVIS_ALLOW_NETWORK: "false",
-    },
+    env: childEnv,
     encoding: "utf8",
     shell: false,
     windowsHide: true,
