@@ -36,8 +36,8 @@ function timedOccurrence(overrides = {}) {
     status: "confirmed",
     transparency: "opaque",
     selfResponseStatus: "accepted",
-    startsUnix: 1_788_566_400,
-    endsUnix: 1_788_570_000,
+    startsUnix: 1_788_516_000,
+    endsUnix: 1_788_519_600,
     ...overrides,
   };
 }
@@ -46,7 +46,7 @@ test("verified calendar projections produce a fresh local schedule", () => {
   const model = buildLocalCalendarReadModel({
     store: makeStore({ occurrences: [timedOccurrence()] }),
     account: "student@example.com",
-    nowUnix: 1_788_537_600,
+    nowUnix: 1_788_510_600,
     horizonDays: 14,
   });
 
@@ -62,7 +62,7 @@ test("uninitialized occurrence projection never becomes verified empty schedule"
   const model = buildLocalCalendarReadModel({
     store: makeStore({ occurrenceStatus: "uninitialized", occurrences: [] }),
     account: "student@example.com",
-    nowUnix: 1_788_537_600,
+    nowUnix: 1_788_510_600,
   });
 
   assert.equal(model.freshness.state, "incomplete");
@@ -77,7 +77,7 @@ test("expired occurrence facts remain visible but carry an explicit limitation",
       occurrences: [timedOccurrence()],
     }),
     account: "student@example.com",
-    nowUnix: 1_788_544_800,
+    nowUnix: 1_788_516_000,
   });
 
   assert.equal(model.freshness.sources.occurrences.state, "expired");
@@ -90,7 +90,7 @@ test("stale occurrence projection preserves last-known schedule without claiming
   const model = buildLocalCalendarReadModel({
     store: makeStore({ occurrenceStatus: "stale", occurrences: [timedOccurrence()] }),
     account: "student@example.com",
-    nowUnix: 1_788_537_600,
+    nowUnix: 1_788_510_600,
   });
 
   assert.equal(model.freshness.state, "stale");
