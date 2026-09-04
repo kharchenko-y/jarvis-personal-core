@@ -1,8 +1,3 @@
-import {
-  GmailWorldStateVerifierError,
-  verifyGmailReadonlyWorldState,
-} from "../academic/gmail-readonly-world-state-verifier.js";
-
 const PROVIDER_CREDENTIAL_NAMES = [
   "GMAIL_READONLY_ACCESS_TOKEN",
   "GMAIL_ACCESS_TOKEN",
@@ -19,9 +14,18 @@ const WRITE_AUTHORITY_NAMES = [
   "JARVIS_ALLOW_EXTERNAL_WRITES",
 ];
 
+class GmailWorldStateVerifierCliError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.name = "GmailWorldStateVerifierCliError";
+    this.code = code;
+  }
+}
+
 try {
   assertExecutionBoundary(process.env);
   const args = parseArgs(process.argv.slice(2));
+  const { verifyGmailReadonlyWorldState } = await import("../academic/gmail-readonly-world-state-verifier.js");
   const result = verifyGmailReadonlyWorldState(args);
   process.stdout.write(`${JSON.stringify({
     ...result,
@@ -46,16 +50,16 @@ try {
 
 function assertExecutionBoundary(env) {
   if (env.JARVIS_OPERATION_MODE !== "halt") {
-    throw new GmailWorldStateVerifierError("Verifier requires halt mode", "unsafe_operation_mode");
+    throw new GmailWorldStateVerifierCliError("Verifier requires halt mode", "unsafe_operation_mode");
   }
   if (env.JARVIS_ALLOW_NETWORK !== "false") {
-    throw new GmailWorldStateVerifierError("Verifier requires disabled networking", "network_not_disabled");
+    throw new GmailWorldStateVerifierCliError("Verifier requires disabled networking", "network_not_disabled");
   }
   if (PROVIDER_CREDENTIAL_NAMES.some((name) => hasValue(env[name]))) {
-    throw new GmailWorldStateVerifierError("Provider credentials are forbidden", "provider_credentials_present");
+    throw new GmailWorldStateVerifierCliError("Provider credentials are forbidden", "provider_credentials_present");
   }
   if (WRITE_AUTHORITY_NAMES.some((name) => hasTruthyValue(env[name]))) {
-    throw new GmailWorldStateVerifierError("Write authority is forbidden", "external_write_authorized");
+    throw new GmailWorldStateVerifierCliError("Write authority is forbidden", "external_write_authorized");
   }
 }
 
@@ -66,10 +70,10 @@ function parseArgs(args) {
     const arg = args[index];
     if (arg === "--db" && dbPath === null) dbPath = args[++index] || null;
     else if (arg === "--account" && account === null) account = args[++index] || null;
-    else throw new GmailWorldStateVerifierError("Unknown or duplicate verifier argument", "invalid_verifier_argument");
+    else throw new GmailWorldStateVerifierCliError("Unknown or duplicate verifier argument", "invalid_verifier_argument");
   }
   if (!dbPath || !account) {
-    throw new GmailWorldStateVerifierError("Both --db and --account are required", "invalid_verifier_argument");
+    throw new GmailWorldStateVerifierCliError("Both --db and --account are required", "invalid_verifier_argument");
   }
   return { dbPath, account };
 }
