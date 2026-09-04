@@ -48,15 +48,26 @@ function academicBrief(overrides = {}) {
   };
 }
 
+function schedule(id = "lecture") {
+  return {
+    timed: [{ eventId: id, summary: id, startsUnix: 2_000_010_000, endsUnix: 2_000_013_600 }],
+    allDay: [],
+    conflicts: [],
+    summary: { timedVisible: 1, allDayVisible: 0, timedConflicts: 0 },
+  };
+}
+
 test("morning shadow selects at most three next actions without changing total work", () => {
   const model = buildAcademicMorningShadowBrief({ academicBrief: academicBrief() });
 
-  assert.equal(model.version, "morning-shadow-v1");
+  assert.equal(model.version, "morning-shadow-v2");
   assert.equal(model.summary.actionRequired, 35);
   assert.deepEqual(model.nextActions.map((item) => item.id), [1, 2, 3]);
   assert.equal(model.nextActions[0].sourceQueue, "dated");
   assert.equal(model.nextActions[1].sourceQueue, "undated");
   assert.equal(model.health, "limited");
+  assert.equal(model.academicHealth, "limited");
+  assert.equal(model.calendarHealth, "not_connected");
 });
 
 test("urgent queue is derived only from urgent timed states", () => {
@@ -104,4 +115,25 @@ test("announcement display limit never changes underlying announcement summary",
 
   assert.equal(model.announcements.length, 1);
   assert.equal(model.summary.actionRequired, 35);
+});
+
+test("calendar schedule and reference signals never change academic action count", () => {
+  const model = buildAcademicMorningShadowBrief({
+    academicBrief: academicBrief(),
+    calendarSchedule: schedule("lecture"),
+    calendarReferenceSchedule: schedule("deadline-reference"),
+    calendarFreshness: { policyId: "calendar-v1", state: "fresh", evaluatedAtUnix: 2_000_000_000 },
+    calendarLimitations: [{ source: "calendar_roles", code: "calendar_role_inferred", message: "One reference calendar is inferred." }],
+    calendarRolePolicyId: "calendar-role-v1",
+    calendarRoles: [{ calendarId: "timetable", role: "schedule" }, { calendarId: "deadlines", role: "reference" }],
+  });
+
+  assert.equal(model.summary.actionRequired, 35);
+  assert.equal(model.summary.calendarTimedVisible, 1);
+  assert.equal(model.summary.calendarReferenceTimedVisible, 1);
+  assert.equal(model.schedule.timed[0].eventId, "lecture");
+  assert.equal(model.referenceSchedule.timed[0].eventId, "deadline-reference");
+  assert.equal(model.calendarFreshness.state, "fresh");
+  assert.equal(model.calendarHealth, "limited");
+  assert.equal(model.limitations.some((item) => item.source === "calendar_roles"), true);
 });
