@@ -6,19 +6,11 @@ import {
 } from "./calendar-freshness.js";
 import { buildCalendarRoleView } from "./calendar-roles.js";
 
-export function buildLocalCalendarReadModel({
-  store,
-  account,
-  nowUnix,
-  horizonDays = 14,
-  roleOverrides = {},
-} = {}) {
+export function buildLocalCalendarReadModel({ store, account, nowUnix, horizonDays = 14, roleOverrides = {} } = {}) {
   if (!store) throw new TypeError("store is required");
   if (!account || typeof account !== "string") throw new TypeError("calendar account identifier is required");
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
-  if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) {
-    throw new RangeError("horizonDays must be between 1 and 90");
-  }
+  if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) throw new RangeError("horizonDays must be between 1 and 90");
 
   const identities = Object.freeze({
     registry: identity(account, CALENDAR_FRESHNESS_POLICY.sources.registry.scope),
@@ -36,13 +28,18 @@ export function buildLocalCalendarReadModel({
   const calendars = payloads(store, identities.registry, "calendar_source");
   const rawOccurrences = payloads(store, identities.occurrences, "calendar_occurrence");
   const roleView = buildCalendarRoleView({ calendars, occurrences: rawOccurrences, overrides: roleOverrides });
-  const schedule = projections.occurrences.status === "uninitialized"
-    ? null
-    : buildCalendarSchedule({
-        occurrences: roleView.occurrences,
-        nowUnix,
-        horizonSeconds: horizonDays * 86_400,
-      });
+  const initialized = projections.occurrences.status !== "uninitialized";
+  const horizonSeconds = horizonDays * 86_400;
+  const schedule = initialized ? buildCalendarSchedule({
+    occurrences: roleView.occurrences.filter((item) => item.calendarRole === "schedule"),
+    nowUnix,
+    horizonSeconds,
+  }) : null;
+  const referenceSchedule = initialized ? buildCalendarSchedule({
+    occurrences: roleView.occurrences.filter((item) => item.calendarRole !== "schedule"),
+    nowUnix,
+    horizonSeconds,
+  }) : null;
 
   return Object.freeze({
     account,
@@ -55,10 +52,8 @@ export function buildLocalCalendarReadModel({
     calendars: Object.freeze(calendars),
     occurrences: roleView.occurrences,
     schedule,
-    limitations: Object.freeze([
-      ...calendarFreshnessLimitations(freshness),
-      ...roleView.limitations,
-    ]),
+    referenceSchedule,
+    limitations: Object.freeze([...calendarFreshnessLimitations(freshness), ...roleView.limitations]),
   });
 }
 
