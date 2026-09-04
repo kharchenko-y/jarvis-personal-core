@@ -15,27 +15,26 @@ function snapshot() {
   };
 }
 
-test("wave 2 authorizes H5P, SCORM and narrow Feedback at the third provider gate", () => {
+test("wave 2 authorizes H5P, SCORM, Feedback and Database while Choice remains gated", () => {
   const plan = buildMoodleWave2IntegrationPlan(snapshot());
   assert.equal(plan.networkUsed, false);
   assert.equal(plan.externalWriteAuthorized, false);
   assert.equal(plan.discoveryAvailable, true);
   assert.equal(plan.summary.surfaces, 5);
   assert.equal(plan.summary.contractReady, 5);
-  assert.equal(plan.summary.providerProbeAuthorized, 3);
-  assert.equal(plan.summary.blockedOnAuthorization, 2);
+  assert.equal(plan.summary.providerProbeAuthorized, 4);
+  assert.equal(plan.summary.blockedOnAuthorization, 1);
 
-  const authorized = ["h5p_activities", "scorm_packages", "feedback_forms"];
+  const authorized = ["h5p_activities", "scorm_packages", "feedback_forms", "databases"];
   for (const surfaceId of authorized) {
     const surface = plan.surfaces.find((item) => item.surfaceId === surfaceId);
     assert.equal(surface.connectorAuthorization, "allowlisted", surfaceId);
     assert.equal(surface.providerProbeAuthorized, true, surfaceId);
   }
 
-  for (const surface of plan.surfaces.filter((item) => !authorized.includes(item.surfaceId))) {
-    assert.equal(surface.connectorAuthorization, "not_allowlisted", surface.surfaceId);
-    assert.equal(surface.providerProbeAuthorized, false, surface.surfaceId);
-  }
+  const choice = plan.surfaces.find((item) => item.surfaceId === "choices");
+  assert.equal(choice.connectorAuthorization, "not_allowlisted");
+  assert.equal(choice.providerProbeAuthorized, false);
 });
 
 test("wave 2 privacy contracts explicitly exclude user-response and attempt surfaces", () => {
