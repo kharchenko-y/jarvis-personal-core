@@ -168,7 +168,7 @@ function sanitizeUrl(value) {
   if (typeof value !== "string") throw new TeamsSignalError("Teams URL must be text", "invalid_teams_url");
   try {
     const url = new URL(value);
-    if (!new Set(["https:", "http:"]).has(url.protocol)) throw new Error("unsupported protocol");
+    if (url.protocol !== "https:") throw new Error("unsupported protocol");
     url.username = "";
     url.password = "";
     for (const key of [...url.searchParams.keys()]) {
