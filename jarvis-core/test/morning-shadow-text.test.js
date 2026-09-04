@@ -6,14 +6,19 @@ function model(overrides = {}) {
   return {
     generatedAtUnix: Math.floor(Date.parse("2026-09-04T04:00:00Z") / 1000),
     health: "limited",
+    academicHealth: "limited",
     freshness: "fresh",
     freshnessPolicyId: "academic-v1",
+    calendarHealth: "not_connected",
+    calendarFreshness: null,
     summary: {
       actionRequired: 35,
       overdue: 0,
       dueWithin24Hours: 0,
       undatedActions: 2,
     },
+    schedule: null,
+    referenceSchedule: null,
     nextActions: [{
       kind: "assignment",
       courseName: "Arqus",
@@ -36,12 +41,60 @@ test("morning shadow renderer stays compact, preserves Unicode and states no-wri
   const text = renderAcademicMorningShadowText(model(), { locale: "en-GB", timeZone: "Europe/Vilnius" });
 
   assert.match(text, /Jarvis Morning Shadow/);
+  assert.match(text, /Academic: limited/);
+  assert.match(text, /Calendar: not_connected/);
   assert.match(text, /Action|required|Work: 35 action-required/i);
   assert.match(text, /På vei/);
   assert.match(text, /Course updates: 111 rolling facts/);
   assert.match(text, /Source conflicts:/);
   assert.match(text, /Coverage limitations:/);
   assert.match(text, /no external writes or automation replacement authorized/);
+});
+
+test("calendar reference point is rendered separately from blocking schedule", () => {
+  const point = Math.floor(Date.parse("2026-09-10T06:00:00Z") / 1000);
+  const text = renderAcademicMorningShadowText(model({
+    calendarHealth: "healthy",
+    calendarFreshness: { policyId: "calendar-v1", state: "fresh" },
+    schedule: {
+      timed: [{
+        eventId: "lecture",
+        summary: "Mobile Applications",
+        startsUnix: Math.floor(Date.parse("2026-09-10T05:00:00Z") / 1000),
+        endsUnix: Math.floor(Date.parse("2026-09-10T06:30:00Z") / 1000),
+        location: "Room I",
+      }],
+      allDay: [],
+      conflicts: [],
+      totalTimed: 1,
+      totalAllDay: 0,
+      totalConflicts: 0,
+    },
+    referenceSchedule: {
+      timed: [{
+        eventId: "participation",
+        summary: "Participation",
+        calendarName: "VU Moodle Deadlines",
+        startsUnix: point,
+        endsUnix: point,
+        pointInTime: true,
+      }],
+      allDay: [],
+      conflicts: [],
+      totalTimed: 1,
+      totalAllDay: 0,
+      totalConflicts: 0,
+    },
+    signals: {},
+    sourceConflicts: [],
+    limitations: [],
+  }), { locale: "en-GB", timeZone: "Europe/Vilnius" });
+
+  assert.match(text, /Schedule:/);
+  assert.match(text, /Mobile Applications/);
+  assert.match(text, /Calendar reference:/);
+  assert.match(text, /POINT \| Participation \| \[VU Moodle Deadlines\]/);
+  assert.doesNotMatch(text, /Calendar conflicts:/);
 });
 
 test("spring DST transition renders the post-jump Vilnius time", () => {
