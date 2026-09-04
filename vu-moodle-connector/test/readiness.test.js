@@ -6,8 +6,8 @@ import { summarizeCapabilities } from "../src/server.js";
 test("reports complete readiness when every read-only function is advertised", () => {
   const report = summarizeCapabilities({ functions: [...READ_ONLY_FUNCTIONS].map((name) => ({ name })) });
   assert.equal(report.status, "ready");
-  assert.equal(report.required_function_count, 12);
-  assert.equal(report.supported_functions.length, 12);
+  assert.equal(report.required_function_count, READ_ONLY_FUNCTIONS.size);
+  assert.equal(report.supported_functions.length, READ_ONLY_FUNCTIONS.size);
   assert.deepEqual(report.unavailable_functions, []);
   assert.equal(report.capabilities.study_brief.status, "available");
   assert.equal(report.capabilities.grades.status, "available");
