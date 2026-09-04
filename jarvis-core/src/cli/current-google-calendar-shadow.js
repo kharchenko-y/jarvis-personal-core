@@ -9,7 +9,6 @@ try {
   if (config.operationMode !== "halt" || config.allowNetwork !== false) {
     throw new ConfigurationError("Google Calendar shadow view requires JARVIS_OPERATION_MODE=halt and JARVIS_ALLOW_NETWORK=false");
   }
-
   const account = resolveGoogleCalendarConnectionId(process.env);
   const horizonDays = parseHorizon(process.argv.slice(2));
   const nowUnix = Math.floor(Date.now() / 1000);
@@ -37,6 +36,7 @@ try {
     calendarRoles: model.calendarRoles,
     calendars: model.calendars,
     schedule: model.schedule,
+    referenceSchedule: model.referenceSchedule,
     limitations: model.limitations,
   }, null, 2)}\n`);
 } catch (error) {
