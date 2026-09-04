@@ -11,6 +11,7 @@ const SCOPE_TO_SOURCE = Object.freeze({
   recent_course_updates: "courseUpdates",
   active_grade_items: "grades",
 });
+const STAT_FIELDS = Object.freeze(["inserted", "duplicates", "changed", "restored", "removed"]);
 
 export function inspectAcademicShadowSourceRuns({ store, runIds = [] } = {}) {
   if (!store || typeof store.getRun !== "function") throw new TypeError("store with getRun is required");
@@ -22,7 +23,7 @@ export function inspectAcademicShadowSourceRuns({ store, runIds = [] } = {}) {
     unique.add(runId);
     const row = store.getRun(runId);
     if (!row) throw new ShadowRunInspectionError(`Run not found: ${runId}`, "shadow_source_run_not_found");
-    const stats = parseStats(row.stats_json, runId);
+    const stats = parseStats(row.stats_json, runId, row.status === "verified");
     const source = SCOPE_TO_SOURCE[row.scope] || row.scope || "unknown";
     return Object.freeze({
       runId: row.id,
@@ -65,23 +66,26 @@ export class ShadowRunInspectionError extends Error {
   }
 }
 
-function parseStats(value, runId) {
+function parseStats(value, runId, required) {
+  let parsed;
   try {
-    const parsed = typeof value === "string" ? JSON.parse(value || "{}") : value || {};
-    return Object.freeze({
-      inserted: nonNegativeInt(parsed.inserted),
-      duplicates: nonNegativeInt(parsed.duplicates),
-      changed: nonNegativeInt(parsed.changed),
-      restored: nonNegativeInt(parsed.restored),
-      removed: nonNegativeInt(parsed.removed),
-    });
+    parsed = typeof value === "string" ? JSON.parse(value || "{}") : value || {};
   } catch (error) {
     throw new ShadowRunInspectionError(`Run ${runId} has unreadable stats`, "invalid_shadow_source_run_stats", error);
   }
-}
-
-function nonNegativeInt(value) {
-  return Number.isInteger(value) && value >= 0 ? value : 0;
+  const normalized = {};
+  for (const field of STAT_FIELDS) {
+    const item = parsed[field];
+    if (!Number.isInteger(item) || item < 0) {
+      if (!required) return null;
+      throw new ShadowRunInspectionError(
+        `Verified run ${runId} has invalid stat ${field}`,
+        "invalid_shadow_source_run_stats",
+      );
+    }
+    normalized[field] = item;
+  }
+  return Object.freeze(normalized);
 }
 
 function normalizeOutcomeStatus(status) {
