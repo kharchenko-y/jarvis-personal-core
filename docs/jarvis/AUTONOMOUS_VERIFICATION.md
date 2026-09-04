@@ -1,70 +1,64 @@
 # Autonomous Verification v1
 
-Jarvis verification is moving from pasted interactive shell blocks to reproducible repository-owned gates.
+Jarvis verification is moving from pasted shell blocks to reproducible repository-owned gates.
 
-## Level 1: hosted CI
+## Level 1 — hosted CI
 
-`.github/workflows/verify.yml` runs the same repository verification on both Ubuntu and Windows for pushes to `main`, `integration/**`, `research/**`, `infra/**`, pull requests, and manual dispatch.
+`.github/workflows/verify.yml` runs repository verification on Ubuntu and Windows for trusted development branches, pull requests, `main`, and manual dispatch.
 
-The hosted gate is intentionally unable to perform live provider reads:
+Safety boundary:
 
-- `JARVIS_OPERATION_MODE=halt`
-- `JARVIS_ALLOW_NETWORK=false`
-- provider credentials are forbidden by `scripts/gates/ci-verify.mjs`
-- external-write authorization flags are forbidden
-- checkout credentials are not persisted, so the job cannot push repository changes
-- workflow token permissions are `contents: read`
+- `JARVIS_OPERATION_MODE=halt`;
+- `JARVIS_ALLOW_NETWORK=false`;
+- provider credentials forbidden;
+- external-write authorization forbidden;
+- checkout credentials not persisted;
+- workflow token restricted to read-only repository contents.
 
-The gate runs `npm run verify`, rejects tracked-tree mutation, and emits a machine-readable `.artifacts/ci-gate-report.json` containing platform, commit, safety state, exit status, and parsed test totals.
+The gate runs `npm run verify`, rejects tracked-tree mutation and emits bounded machine-readable evidence.
 
-Hosted CI proves repository behavior and Windows compatibility on a clean Windows runner. It does **not** prove the state of Yaroslav's local SQLite World State, local credentials, local paths, or provider connectivity.
+Current verified baseline: **80 connector + 415 core = 495 tests**, green on hosted Ubuntu and Windows.
 
-## Why repository-owned gates
+## Level 2 — self-hosted Windows World State verifier
 
-Interactive pasted PowerShell can continue after a thrown statement when subsequent pasted commands are already queued. That can produce misleading later `PASS` output. Repository-owned Node gates run as one process and exit non-zero on the first failed invariant.
+`.github/workflows/local-windows-world-state.yml` remains manual-dispatch-only and restricted to `main` on the runner labels `self-hosted`, `windows`, `x64`, `jarvis-local`.
 
-## Level 2: self-hosted Windows World State verifier
+The local gate requires an absolute `JARVIS_LOCAL_DB_PATH` outside the disposable Actions checkout. It opens SQLite read-only, requires schema v3 and `PRAGMA integrity_check = ok`, refuses active ingestion locks, strips provider credentials from the replay child, requires replay to remain in `halt` with network disabled, and compares semantic World State before/after.
 
-Level 2 is implemented as an intentionally narrow preparation package:
+### Live proof
 
-- `.github/workflows/local-windows-world-state.yml`
-- `scripts/gates/local-world-state.mjs`
+Workflow run `33898354899` completed successfully on the real Windows runner `jarvis-windows-local`.
 
-The workflow is **manual-dispatch only** in v1 and may run only from `main` on a runner carrying the labels `self-hosted`, `windows`, `x64`, and `jarvis-local`. This prevents an unreviewed pull request or integration branch from automatically executing on Yaroslav's machine.
+Verified evidence:
 
-The self-hosted runner must inherit one local-only variable:
+- database: `smoke-fallback.sqlite`;
+- schema v3;
+- integrity `ok`;
+- 30 runs, 343 events, 15 checkpoints, 298 current entities, 15 projection scopes, 22 scope commits;
+- zero stale scopes and zero active locks;
+- replay matched digest `b4bd6c914c882afe8042afb5875879221dcdffb6933b8531dd408515aef91d7b`;
+- `networkUsed=false`;
+- no provider credentials exposed;
+- no external-write authorization;
+- `semanticMutation=false`.
 
-`JARVIS_LOCAL_DB_PATH=<absolute path to the real Jarvis SQLite World State>`
+This proves the current local World State without performing Moodle, Gmail, Calendar, Teams, Graph, OAuth or other provider reads.
 
-The path is never emitted in the machine-readable report; only a one-way path hash and the database filename are retained for local identity diagnostics.
+## Self-hosted threat boundary
 
-The Level-2 gate:
+A self-hosted Actions runner can execute workflow code under the host account. Level 2 therefore stays intentionally narrow and manual. Do not treat the runner as a general remote shell or automatically execute arbitrary branch code on it.
 
-- requires Windows and a self-hosted runner when executed under GitHub Actions
-- requires `main`
-- requires Node.js >= 22.16.0
-- requires `JARVIS_OPERATION_MODE=halt`
-- requires `JARVIS_ALLOW_NETWORK=false`
-- refuses to run when provider credentials are present
-- refuses external-write authorization flags
-- requires the real database to live outside the disposable Actions checkout
-- opens SQLite read-only first and requires the expected schema before invoking any Jarvis code, so a schema mismatch fails without an automatic migration
-- requires `PRAGMA integrity_check = ok`
-- refuses to verify while an ingestion lock is active
-- runs replay verification with provider credentials stripped from the child environment
-- compares semantic World State before and after and fails if verification changed it
-- uploads only bounded counters, replay digest, safety state, commit/platform evidence, and a privacy-minimal local DB identity
+The preferred next hardening step is Level 3: place local state and future provider credentials behind a small allowlisted local verifier agent. GitHub or another controller should request named operations and receive bounded JSON evidence instead of obtaining general command execution authority.
 
-It deliberately does **not** perform Moodle, Gmail, Calendar, Teams, Graph, OAuth, or other provider reads.
+## Level 3 target
 
-### Self-hosted threat boundary
+Initial named operations should be limited to read-only verification primitives such as:
 
-A GitHub Actions self-hosted runner executes workflow code on the host account. V1 therefore stays manual-dispatch-only and should run under a dedicated, non-administrator Windows account with the minimum filesystem permissions needed. Do not expose unrelated personal files or reusable provider credentials to that account.
+- `verify_repository`;
+- `verify_replay`;
+- `verify_world_state`;
+- later, separately authorized provider read gates.
 
-After the local gate proves stable, the preferred next hardening step is Level 3 rather than simply enabling arbitrary automatic shell execution: place the real database and credentials behind a small local allowlisted verifier service and let GitHub request named verification operations instead of receiving general shell authority.
+Each operation should have a fixed implementation, explicit input schema, output schema, timeout, environment allowlist, no shell interpolation, no external-write permission and auditable evidence.
 
-## Level 3: local verifier agent
-
-The long-term direction is a local verifier service exposing named operations such as `verify_repository`, `verify_replay`, `verify_world_state`, and narrowly authorized read-only provider gates. It should return bounded JSON evidence rather than arbitrary terminal transcripts.
-
-Autonomy increases by automating verification and evidence collection, not by granting unrestricted administrative shell access.
+Autonomy should increase by narrowing authority, not by broadening it.

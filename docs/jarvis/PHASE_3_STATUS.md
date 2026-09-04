@@ -1,180 +1,57 @@
 # Jarvis — Phase 3 Status
 
-Status: **Moodle shadow execution verified; first Maximum-Context slice Windows-verified**  
-Started: **2026-09-04**
+Updated: **2026-09-04**  
+Status: **Maximum-Context shadow operation active; hosted CI and real Windows World State verification established.**
 
-## Goal
+## Current verified baseline
 
-Build the academic vertical slice in **shadow mode** and expand it into a maximum-context World Model: Jarvis should produce a useful, source-linked academic brief alongside the established workflow without replacing it, without external writes and without fabricating certainty where source coverage is missing.
+Current verified code baseline is commit `a4fdda91470e9ff856d74382e6ddd154697158b9`.
 
-The integration strategy is source-wide rather than feature-narrow: inventory as much useful read-only surface area as each service permits, ingest privacy-minimal provider facts, preserve freshness/provenance/coverage, and derive cross-source relationships/conflicts separately.
+Hosted verification is green on Ubuntu and Windows: **80 connector + 415 core = 495 tests**. The gate runs in `halt`, with network disabled, no external-write authorization, no provider credentials, and tracked-tree mutation detection.
 
-## Latest verified Phase 3 baseline
+The Level-2 self-hosted Windows gate is also proven on the real local SQLite World State (workflow run `33898354899`): schema v3, integrity `ok`, 30 runs, 343 events, 15 checkpoints, 298 current entities, 15 projection scopes, 22 scope commits, zero stale scopes, zero active locks, replay matched digest `b4bd6c914c882afe8042afb5875879221dcdffb6933b8531dd408515aef91d7b`, network unused and semantic mutation false.
 
-The latest Windows checkpoint at commit `dc611f9bd216638f2d5e94a9088dcf6422d28f20` verifies:
+## Source state
 
-- **53/53 VU Moodle connector tests**;
-- **338/338 Core tests**;
-- **391/391 total tests**;
-- schema v3 replay matched before and after the offline Maximum-Context inventory;
-- replay digest remained `4d959cf8f6550630a3f15d0e595597953643ef8e73cfc34ee24d49e3c926fd61`;
-- database counters remained unchanged: 21 runs, 275 events, 8 checkpoints, 231 current entities, 8 projection scopes, 14 scope commits, zero stale scopes and zero locks;
-- Core finished in `halt` with network disabled and Git clean;
-- all 18 new Moodle candidate read surfaces remained `not_allowlisted / untried`;
-- the old capability snapshot is explicitly treated as predating Maximum-Context discovery rather than as evidence that new candidate surfaces are absent;
-- Teams signal normalization, Teams multipath coverage, course correlation v1 and critical academic conflict v1 are fixture-verified on Windows.
+### Moodle
 
-The earlier `e701f7f...` checkpoint remains the verified basis for Google Calendar offline contracts, cross-source Morning Shadow v3, manual commitments and email-notice contracts.
+Wave 1 is runtime-verified. Wave 2 currently authorizes only H5P discovery and SCORM package/SCO structure; both were live verified empty. Feedback, Database and Choice remain blocked pending separate gates. Gradebook remains advertised but runtime-denied (`nopermissions`). Forum reply and current Wiki reads remain rejected for semantic side-effect risk.
 
-The first live Moodle shadow run id remains `7a12319b-8471-4ee5-b64f-b7ea11a5ace6`. It moved replayable World State from 227 to 231 current entities and changed replay digest from `43fa99...` to `4d959c...` because provider facts actually changed. Later offline inspection proved exactly six material observations: two changed assignment entities and four newly observed course-update entities.
+### Gmail / forwarded VU Outlook
 
-## Verified implementation
+Gmail read-only acquisition and health contracts are integrated in `main` and covered by verification. They provide bounded query/checkpoint logic, deduplication, MIME/body limits, transient raw-envelope handling, untrusted-content semantics and explicit health classification. No live Gmail OAuth or ingestion has occurred yet.
 
-### Moodle / Core
+### Teams / Microsoft 365
 
-- shared effective Moodle capability view;
-- `academic-v1` per-source freshness;
-- dependency-aware Moodle shadow refresh planner and orchestrator;
-- race-guarded snapshot/replay gates;
-- deterministic Morning Shadow;
-- local-first assignments and submissions;
-- exact source-run stats and change summaries;
-- append-only shadow audit support and offline source-run inspector;
-- first explicit live read-only Moodle shadow execution with six verified refreshes, two skips, one replan, no failures/blocks and no external write authorization;
-- Maximum-Context candidate catalog with 18 read-only surfaces that are discoverable but **not executable** by default;
-- candidate lifecycle is explicitly `candidate -> advertised -> audited/allowlisted -> runtime_verified`;
-- stale capability snapshots cannot make negative claims about candidate surfaces added after the snapshot.
+Teams remains multipath because direct VU Graph access may be unavailable. Teams signal, coverage and missed-activity mail contracts are fixture-verified. No fallback path may claim complete absence. Live ingestion is not established.
 
-### Maximum-Context Moodle candidates
+### Google Calendar
 
-Current candidate catalog includes high-value surfaces such as:
-
-- forum replies (`mod_forum_get_discussion_posts`);
-- alternative Moodle calendar action/upcoming views;
-- Resource files;
-- Page;
-- URL;
-- Label;
-- Book;
-- Wiki;
-- Glossary;
-- Lesson;
-- Choice;
-- Feedback;
-- H5P;
-- SCORM;
-- Database activity;
-- Workshop;
-- course competencies.
-
-The catalog is discovery-only. None of these functions was added to the connector allowlist merely by being listed.
-
-The next Moodle provider step is intentionally narrow: refresh the existing `source_capabilities` scope through the already audited `core_webservice_get_site_info` call and inspect which candidates the VU token advertises. No candidate function may be called in that discovery step.
-
-### Google Calendar — offline verified, live local connection not yet established
-
-- privacy-preserving local connection alias;
-- `calendar_registry` and `calendar_occurrences` authoritative scopes;
-- `calendar-v1` freshness independent from Moodle workload freshness;
-- GET-only Calendar transport with bounded pagination/response size and transient-only retry;
-- exact `calendar.readonly` OAuth Desktop bootstrap using loopback + state + PKCE;
-- refresh token persisted only to ignored credential storage, access token kept in memory;
-- single-flight token refresh;
-- local-first occurrence ingestion using verified registry;
-- stable move/cancel/recurrence identity;
-- valid zero-duration point-in-time events that never block time;
-- `calendar-role-v1` schedule/reference role separation;
-- race-guarded Calendar shadow planner/executor/runner;
-- cross-source Morning Shadow v3 schedule/reference rendering.
-
-No Jarvis-local Google Calendar OAuth/bootstrap or World State ingestion has yet been performed.
+Offline read-only Calendar contracts remain verified. Jarvis-local OAuth and World State ingestion are not started.
 
 ### Manual commitments
 
-- authoritative local JSON source with explicit `--apply-local` gate;
-- missing file is failure/unknown, valid empty file is authoritative empty;
-- required/optional/unknown obligation classes;
-- timed, point-in-time and date-only commitments with timezone-safe semantics;
-- no artificial TTL; structural verified/stale/uninitialized state only;
-- replayable complete-scope lifecycle with removals/restores;
-- separate Morning Shadow sections without changing Moodle workload count.
+The local manual source is implemented with an explicit apply gate; the real source is still uninitialized. Confirmed resits remain ATDS/CST on 2026-09-11 12:00 and ISDB on 2026-09-15 12:40 (Europe/Vilnius).
 
-The real primary DB manual source is still uninitialized.
+## Correlation policy
 
-### Email contracts
+Only manually confirmed or exact-normalized course links are automatic. Fuzzy links require review. Critical academic conflicts are surfaced and never auto-resolved.
 
-- academic email commitment normalizer with source-grounded evidence and no body retention;
-- `email-notice-v1` for administrative deadlines, account-security notices, optional events and informational notices;
-- source content is explicitly untrusted and has no instruction authority;
-- source URLs must exist in the original message and are sanitized before persistence.
+## Autonomous verification
 
-No live Jarvis Gmail ingestion has yet been performed.
+Level 1 hosted CI: **verified**.  
+Level 2 self-hosted read-only World State verification: **verified live**.  
+Level 2 remains manual-dispatch-only.
 
-### Teams Maximum-Context contracts
+The next hardening target is a bounded Level-3 local verifier agent exposing named allowlisted operations and bounded evidence rather than broad host authority.
 
-Direct Teams/Outlook API access may be blocked by the VU tenant, so Teams is designed as **multipath maximum-context coverage**:
+## Next sequence
 
-- Teams Activity/channel UI shadow reader;
-- Windows Teams notification bridge;
-- Teams missed-activity mail through the existing VU Outlook -> Gmail forwarding chain;
-- SharePoint/OneDrive synchronized course files and local file change tracking;
-- direct Graph/RSC only where tenant policy permits;
-- explicit health/freshness for every bridge.
+1. Design and fixture-harden the Level-3 local verifier-agent contract.
+2. Open the next narrow Moodle Wave-2 gate, preferring Feedback unless fresh audit evidence changes priority.
+3. Prepare a separate Gmail live read-only provider gate.
+4. Prepare the Google Calendar local read-only gate.
+5. Import confirmed manual commitments through the existing explicit local apply boundary.
+6. Continue Teams multipath coverage without false absence claims.
 
-`teams-signal-v1` is verified as a common durable signal contract for UI/notification/mail/file/future Graph bridges. Provider content is untrusted and has no instruction authority. Durable Teams links require HTTPS.
-
-`teams-coverage-v1` is also verified. Two healthy fallback bridges can improve coverage but still cannot prove that no new channel messages exist. Only an authoritative complete path for the relevant scope may make such a negative claim.
-
-## First correlation layer
-
-Course correlation v1 now supports explainable links only:
-
-- `manual_confirmed`;
-- `exact_normalized_name`.
-
-No fuzzy course-name matching occurs automatically. Similar-but-not-exact names remain unlinked/review-required.
-
-Critical academic conflict v1 is verified for:
-
-- exam/resit moved earlier -> critical;
-- deadline moved earlier -> critical;
-- later extension/move -> high;
-- cancellation -> critical;
-- location change -> high;
-- exact same value -> no conflict;
-- non-exact target match -> unresolved rather than fuzzy attachment;
-- `autoResolveAuthorized=false` throughout.
-
-For example, manual `ATDS 11 Sep 12:00` plus Teams `exam moved to 9 Sep` must become a critical unresolved conflict rather than silently replacing the known date.
-
-## Explicit blocked / incomplete coverage
-
-### Moodle calendar
-
-The specific audited endpoint `core_calendar_get_calendar_upcoming` is not advertised by the current token. This is **not** treated as proof that all Moodle calendar read surfaces are unavailable. Alternative calendar candidates must first be discovered on a fresh site-info capability snapshot and then audited separately.
-
-### Moodle gradebook
-
-Status: advertised but effective `runtime_denied` after real `nopermissions` response. Automatic retries remain blocked until capability evidence changes.
-
-### VU Teams/Outlook direct Graph
-
-Tenant/admin policy may block direct OAuth/API access. The architecture must remain useful through independent user-visible read paths and must expose degraded coverage when those paths are incomplete.
-
-## Next development sequence
-
-1. **Refresh Moodle source capabilities through the already audited site-info function only** and inspect which of the 18 Maximum-Context candidates are advertised.
-2. Audit the highest-value advertised functions before any allowlist expansion; prioritize forum replies, alternative calendar reads and course-resource/content surfaces.
-3. Build the first concrete Teams read path only after its Windows boundary is fixture-hardened; retain multipath coverage semantics.
-4. Continue course-centric correlation contracts and connect them to real provider facts only when ingestion exists.
-5. Separate explicit Google Calendar local OAuth/read-only ingestion gate.
-6. Explicit local import of confirmed manual ATDS/ISDB commitments.
-7. Later Moodle shadow run after TTL expiry.
-
-## Replacement gate
-
-Phase 3 still does **not** authorize replacement of the established report or automations.
-
-Replacement requires stable shadow runs, no important unexplained academic misses in evaluation, explicit source limitations, controlled duplicate delivery, real morning/evening observation and an explicit user decision.
-
-Until then, rollback remains trivial: stop/ignore the shadow path and leave the established workflow unchanged.
+Phase 3 still does not authorize replacement of the established report or automations. Replacement requires repeated stable shadow runs, explicit source limitations and an explicit user decision.
