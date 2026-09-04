@@ -15,12 +15,11 @@ test("candidate catalog is deterministic and authorization follows the audited c
   }
 
   const byId = Object.fromEntries(MOODLE_CANDIDATE_READ_SURFACES.map((item) => [item.id, item]));
-  for (const id of ["resource_files", "pages", "urls", "labels", "books", "h5p_activities", "scorm_packages", "feedback_forms"]) {
+  for (const id of ["resource_files", "pages", "urls", "labels", "books", "h5p_activities", "scorm_packages", "feedback_forms", "databases"]) {
     assert.equal(byId[id].auditStatus, "audited_safe_read", id);
     assert.equal(byId[id].connectorAuthorization, "allowlisted", id);
   }
   assert.equal(byId.choices.connectorAuthorization, "not_allowlisted");
-  assert.equal(byId.databases.connectorAuthorization, "not_allowlisted");
   assert.equal(byId.forum_replies.auditStatus, "rejected_semantic_write_risk");
   assert.equal(byId.forum_replies.connectorAuthorization, "not_allowlisted");
   assert.equal(byId.calendar_action_events.connectorAuthorization, "not_allowlisted");
