@@ -1,6 +1,6 @@
 {
   "name": "vu-moodle-connector",
-  "version": "0.1.13",
+  "version": "0.1.12",
   "description": "Read-only MCP connector for Vilnius University Moodle",
   "type": "module",
   "private": true,
