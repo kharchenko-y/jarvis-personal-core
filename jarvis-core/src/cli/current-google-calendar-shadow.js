@@ -1,5 +1,6 @@
 import { buildLocalCalendarReadModel } from "../academic/calendar-read-model.js";
 import { ConfigurationError, loadConfig } from "../config.js";
+import { resolveGoogleCalendarConnectionId } from "../connectors/google-calendar-runtime.js";
 import { openStore } from "../store.js";
 
 let store;
@@ -9,7 +10,7 @@ try {
     throw new ConfigurationError("Google Calendar shadow view requires JARVIS_OPERATION_MODE=halt and JARVIS_ALLOW_NETWORK=false");
   }
 
-  const account = calendarConnectionId(process.env.GOOGLE_CALENDAR_CONNECTION_ID);
+  const account = resolveGoogleCalendarConnectionId(process.env);
   const horizonDays = parseHorizon(process.argv.slice(2));
   const nowUnix = Math.floor(Date.now() / 1000);
   store = openStore(config.dbPath);
@@ -32,6 +33,8 @@ try {
       registry: model.projections.registry.status,
       occurrences: model.projections.occurrences.status,
     },
+    calendarRolePolicyId: model.calendarRolePolicyId,
+    calendarRoles: model.calendarRoles,
     calendars: model.calendars,
     schedule: model.schedule,
     limitations: model.limitations,
@@ -46,14 +49,6 @@ try {
   process.exitCode = 1;
 } finally {
   store?.close();
-}
-
-function calendarConnectionId(value) {
-  const resolved = value || "default";
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(resolved)) {
-    throw new ConfigurationError("GOOGLE_CALENDAR_CONNECTION_ID has an invalid format");
-  }
-  return resolved;
 }
 
 function parseHorizon(args) {
