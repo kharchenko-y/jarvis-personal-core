@@ -19,6 +19,7 @@ export const CAPABILITY_REQUIREMENTS = Object.freeze({
     "core_calendar_get_calendar_upcoming",
   ]),
   announcements: Object.freeze(["mod_forum_get_forums_by_courses", "mod_forum_get_forum_discussions"]),
+  h5p_activities: Object.freeze(["mod_h5pactivity_get_h5pactivities_by_courses"]),
 });
 
 export function summarizeCapabilities(site) {
