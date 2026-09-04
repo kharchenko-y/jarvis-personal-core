@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: maximum_context_baseline_verified_moodle_teams_audit_starting
+status: maximum_context_slice_verified_moodle_discovery_ready
 
 verified_environment:
   repository: MarilynMonroe11/jarvis-personal-core
@@ -15,10 +15,10 @@ verified_environment:
   connector: VU Moodle 0.1.12 audited read-only
 
 verified_state:
-  checkpoint_commit: e701f7f7af9607fe5b0ffc1a3e6bd06acd9e1765
-  tests_total: 354
-  connector_tests: 48
-  core_tests: 306
+  checkpoint_commit: dc611f9bd216638f2d5e94a9088dcf6422d28f20
+  tests_total: 391
+  connector_tests: 53
+  core_tests: 338
   schema_version: 3
   integrity: ok
   runs: 21
@@ -58,7 +58,7 @@ completed:
   - recent_course_updates is runtime_verified; after the first live shadow run it contains 115 update facts across 3 courses and 6 missingcallback coverage gaps.
   - Course-update timing remains conservative; the first live shadow report showed 4 exact-timed facts within 24h and 86 interval-bounded untimed signals.
   - Gradebook is advertised but runtime_denied after provider nopermissions; retries are blocked locally.
-  - Moodle upcoming calendar capability is unavailable to the current token.
+  - The specific audited Moodle calendar function core_calendar_get_calendar_upcoming is unavailable to the current token; this does not prove all Moodle Calendar read surfaces are unavailable.
   - Assignment 3056 remains a surfaced provider conflict: title says 21 December while structured due says 21 September 2026.
   - Native SQLite verified backup/restore is proven.
   - Schema v3 deterministic replay/rebuild is proven on Windows and remains replay-consistent after live shadow ingestion.
@@ -75,25 +75,37 @@ completed:
   - The first live Moodle shadow run changed the World State digest from 43fa99... to 4d959c... because provider facts actually changed; replay rebuilt the new 8-scope / 231-entity state exactly.
   - Shadow change counters, local audit support and the offline source-run inspector are Windows-verified.
   - Offline inspection proved the first live shadow run had exactly 2 changed assignments + 4 new course-update facts, while submissions/completion were duplicate-only and quizzes/announcements remained verified empty; this exactly explains +6 observation events and +4 current entities.
-  - Google Calendar contracts, GET-only transport, exact calendar.readonly OAuth bootstrap, token refresh single-flight, registry/occurrence ingestion, calendar-v1 freshness, calendar-role-v1, race-guarded Calendar shadow planning and cross-source Morning Shadow v3 are Windows-verified on fixtures/offline at e701f7f.
+  - Google Calendar contracts, GET-only transport, exact calendar.readonly OAuth bootstrap, token refresh single-flight, registry/occurrence ingestion, calendar-v1 freshness, calendar-role-v1, race-guarded Calendar shadow planning and cross-source Morning Shadow v3 are Windows-verified on fixtures/offline.
   - Calendar remains not_connected in real Jarvis World State; offline plan correctly reports two uninitialized sources and performs no network access or DB mutation.
   - Local manual commitments source, read model and Morning Shadow sections are Windows-verified; real manual source remains uninitialized rather than fabricated empty.
   - email-notice-v1 is Windows-verified on fixtures; email content is untrusted data with no instruction authority.
   - Cross-source Morning Shadow v3 keeps Moodle workload, Calendar schedule/reference and manual commitments semantically independent.
-  - The e701f7f Windows checkpoint passed 48 Connector + 306 Core = 354/354 tests; replay digest remained byte-identical before/after all offline views, database counters were unchanged, Core remained halt/network=false and Git was clean.
   - CONTEXT_FUSION.md establishes the project direction: maximize useful read-only context, preserve provenance/freshness/uncertainty, correlate deeply, and keep writes narrow.
   - TEAMS_INTEGRATION.md and TEAMS_RELIABILITY.md define a multipath Teams strategy with fail-loud source health rather than assuming any one fallback is complete.
+  - Maximum-Context slice is Windows-verified at dc611f9: 53 Connector + 338 Core = 391/391 tests, replay digest byte-identical before/after, all DB counters unchanged, Core halt/network=false and Git clean.
+  - Moodle maximum-context candidate catalog currently defines 18 discoverable-but-not-authorized read surfaces. Every candidate remained connectorAuthorization=not_allowlisted and runtimeStatus=untried at the verified offline checkpoint.
+  - Old source_capabilities snapshot is correctly treated as predating maximum-context discovery: all 18 new candidate surfaces remain unknown rather than being misreported absent.
+  - Teams signal-v1, teams-coverage-v1, course correlation graph v1 and critical academic conflict v1 are fixture-verified on Windows.
+  - Teams multipath coverage does not permit a no-new-messages claim unless a relevant scope has an authoritative complete read path.
+  - Critical conflict v1 treats earlier exam/resit/deadline moves and cancellations as fail-loud signals and never auto-resolves provider disagreement.
 
 current_work:
-  goal: Expand from narrow source integrations into a maximum-context World Model, beginning with a systematic Moodle capability inventory, Teams maximum-context source design, and first cross-source correlation graph contracts.
+  goal: Refresh the existing Moodle source_capabilities scope through the already audited core_webservice_get_site_info function so Jarvis can discover which of the 18 maximum-context candidate surfaces the VU token advertises, without invoking any new candidate function.
   principles:
     - Read broadly, correlate deeply, write narrowly.
     - Every source receives an explicit capability inventory rather than a single narrow adapter.
+    - Discovery does not authorize execution.
+    - Candidate -> advertised -> audited/allowlisted -> runtime_verified are separate stages.
     - Provider facts remain separate from derived relationships and conflicts.
     - Unknown is never converted to empty; degraded coverage must be visible.
     - Critical changes such as earlier exams, moved deadlines, cancellations and room changes must fail loud when evidence conflicts or source coverage is incomplete.
+  moodle_maximum_context_state:
+    - Candidate catalog contains 18 surfaces spanning communication, schedule, course content, interactive content and competencies.
+    - Highest-priority candidates include forum_replies, calendar_action_events, calendar_upcoming_view, resource_files, pages, urls, labels and books.
+    - No candidate function is currently in READ_ONLY_FUNCTIONS merely because it appears in the catalog.
+    - A fresh site-info capability snapshot is required before interpreting provider advertisement status for these candidates.
   google_calendar_state:
-    - Full Calendar package is now Windows-verified offline.
+    - Full Calendar package is Windows-verified offline.
     - No Jarvis-local Google OAuth/bootstrap or Calendar World State ingestion has been performed yet.
     - Separate bounded provider-reality reads through the assistant established primary, holiday, VU timetable and Moodle-deadline calendar categories, including real zero-duration deadline points.
     - No Google Calendar write occurred.
@@ -103,27 +115,29 @@ current_work:
   teams_state:
     - Direct VU Teams/Outlook integration is constrained by tenant/admin policy.
     - Target is multipath coverage: Teams UI shadow reader, Windows notifications, Teams missed-activity mail through the existing VU Outlook -> Gmail forwarding path, synchronized SharePoint/OneDrive files, and direct Graph/RSC only where tenant policy permits.
+    - teams-signal-v1 and teams-coverage-v1 are verified contracts; no live Teams ingestion exists yet.
     - No fallback channel may be treated as complete; each path must expose heartbeat/freshness/coverage.
+  correlation_state:
+    - context-correlation v1 supports only manual_confirmed and exact_normalized_name links; fuzzy name similarity remains unlinked/review-required.
+    - critical-academic-conflicts v1 is fixture-verified and never authorizes automatic conflict resolution.
   verification_policy:
     - Keep all external writes disabled unless separately authorized.
+    - The upcoming Moodle discovery refresh may call only the already audited source-capability path; it must not invoke any newly discovered candidate function.
     - Existing Moodle shadow runner remains the verified provider execution path.
-    - New maximum-context code remains unverified until a later Windows checkpoint.
-    - Do not perform Jarvis-local Calendar OAuth/bootstrap until explicitly gated after current maximum-context audit work is structurally stable.
     - Do not replace existing production automations during shadow development.
 
 next:
-  - Build a Moodle Maximum-Capability Audit: inventory audited, advertised, runtime-verified, blocked and candidate read-only surfaces; identify highest-value additions such as course resources/files, forum discussions/replies, richer course structure and safe downloadable materials.
-  - Extend capability discovery/contracts before adding live provider calls; preserve advertised != runtime-permitted semantics.
-  - Build Teams maximum-context source contracts and source-health model covering UI, Windows notification, mail bridge, synced files and future Graph/RSC.
-  - Build first course-centric correlation graph contracts linking Moodle course/assignment/resource facts to Calendar, manual, email and future Teams facts without rewriting providers.
-  - Add critical cross-source conflict contracts for earlier exam/date, deadline change, cancellation and location change.
-  - After the new code is fixture-hardened, perform another offline Windows checkpoint.
-  - Separately bootstrap Google Calendar read-only and ingest registry/occurrences only after that checkpoint.
+  - Perform one explicit read-only source_capabilities refresh using only core_webservice_get_site_info and inspect candidateReadSurfaces.
+  - Classify advertised candidates by value/risk and audit the highest-value functions before any allowlist expansion.
+  - Prefer forum replies, alternative calendar reads and course-resource/content surfaces when advertised.
+  - Build the first real Teams read path only after its local Windows boundary is fixture-hardened; keep multipath coverage semantics.
+  - Continue course-centric correlation graph contracts and wire verified source facts only after ingestion paths exist.
+  - Separately bootstrap Google Calendar read-only and ingest registry/occurrences after the Moodle discovery checkpoint.
   - Import manually confirmed ATDS/ISDB resits as local commitments through the explicit --apply-local gate.
   - Observe a later Moodle shadow run after TTL expiry.
 
 blocked:
-  - vu_moodle/upcoming: core_calendar_get_calendar_upcoming is not advertised.
+  - vu_moodle/upcoming audited endpoint: core_calendar_get_calendar_upcoming is not advertised; alternative calendar candidates are not yet discovered on a fresh snapshot.
   - vu_moodle/active_grade_items: real provider call returned nopermissions.
   - VU Microsoft tenant may require admin approval for direct Teams/Outlook Graph access; maximum-context design must not depend on that single path.
 
@@ -141,4 +155,5 @@ do_not_repeat:
   - Do not treat the Moodle-deadline Google calendar as assignment authority or blanket busy time.
   - Do not treat Teams notifications, mail summaries or UI scraping individually as complete Teams coverage.
   - Do not silently choose one provider when critical cross-source facts disagree.
+  - Do not equate an advertised Moodle candidate function with audited or runtime-verified permission.
 ```
