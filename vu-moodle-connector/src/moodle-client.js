@@ -17,6 +17,11 @@ export const READ_ONLY_FUNCTIONS = new Set([
   "gradereport_user_get_grade_items",
   "mod_forum_get_forums_by_courses",
   "mod_forum_get_forum_discussions",
+  "mod_resource_get_resources_by_courses",
+  "mod_page_get_pages_by_courses",
+  "mod_url_get_urls_by_courses",
+  "mod_label_get_labels_by_courses",
+  "mod_book_get_books_by_courses",
 ]);
 
 export class MoodleError extends Error {
@@ -181,6 +186,11 @@ export class MoodleClient {
   async listDiscussions(forumId, perPage) {
     return this.call("mod_forum_get_forum_discussions", { forumid: forumId, sortorder: -1, page: 0, perpage: perPage });
   }
+  async listResources(courseIds = []) { return this.call("mod_resource_get_resources_by_courses", { courseids: courseIds }); }
+  async listPages(courseIds = []) { return this.call("mod_page_get_pages_by_courses", { courseids: courseIds }); }
+  async listUrls(courseIds = []) { return this.call("mod_url_get_urls_by_courses", { courseids: courseIds }); }
+  async listLabels(courseIds = []) { return this.call("mod_label_get_labels_by_courses", { courseids: courseIds }); }
+  async listBooks(courseIds = []) { return this.call("mod_book_get_books_by_courses", { courseids: courseIds }); }
 
   async downloadFile(fileUrl) {
     const url = this.#validateFileUrl(fileUrl);
