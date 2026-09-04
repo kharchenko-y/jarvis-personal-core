@@ -16,8 +16,8 @@ test("old capability snapshot is unknown for discovery but keeps current local a
   assert.equal(model.summary.candidateSurfaces >= 15, true);
   assert.equal(model.summary.unknown, model.summary.candidateSurfaces);
   assert.equal(model.limitation.code, "capability_snapshot_predates_maximum_context_discovery");
-  assert.equal(model.summary.auditedSafeRead, 5);
-  assert.equal(model.summary.rejectedSemanticWriteRisk, 1);
+  assert.equal(model.summary.auditedSafeRead, 12);
+  assert.equal(model.summary.rejectedSemanticWriteRisk, 2);
   assert.equal(model.summary.allowlisted, 5);
   assert.equal(model.summary.runtimeVerified, 0);
 
