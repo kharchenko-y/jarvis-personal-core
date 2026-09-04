@@ -29,6 +29,9 @@ export class GoogleCalendarClient {
     if (getAccessToken !== null && typeof getAccessToken !== "function") {
       throw new GoogleCalendarClientError("getAccessToken must be a function", "configuration_error");
     }
+    if (accessToken && getAccessToken) {
+      throw new GoogleCalendarClientError("Google Calendar transport requires exactly one credential source", "configuration_error");
+    }
     if (!accessToken && !getAccessToken) {
       throw new GoogleCalendarClientError("Google Calendar read transport requires an access token provider", "authentication_required");
     }
