@@ -29,7 +29,7 @@ test("first course-content wave is audited safe and already connector-authorized
   }
 });
 
-test("H5P, SCORM and narrow Feedback structure reads are connector-authorized", () => {
+test("H5P, SCORM, Feedback and Database structure reads are connector-authorized", () => {
   const h5p = getMoodleSurfaceAudit("h5p_activities");
   assert.equal(h5p.status, "audited_safe_read");
   assert.deepEqual(h5p.functions, ["mod_h5pactivity_get_h5pactivities_by_courses"]);
@@ -61,12 +61,22 @@ test("H5P, SCORM and narrow Feedback structure reads are connector-authorized", 
   assert.match(feedback.note, /Do not automatically broaden/i);
   assert.match(feedback.note, /responses|analysis|reports|non-respondents/i);
 
-  for (const id of ["choices", "databases"]) {
-    const audit = getMoodleSurfaceAudit(id);
-    assert.equal(audit.status, "audited_safe_read", id);
-    for (const functionName of audit.functions) {
-      assert.equal(READ_ONLY_FUNCTIONS.has(functionName), false, `${id}:${functionName}`);
-    }
+  const databases = getMoodleSurfaceAudit("databases");
+  assert.equal(databases.status, "audited_safe_read");
+  assert.equal(databases.providerDeclaredType, "read");
+  assert.deepEqual(databases.functions, [
+    "mod_data_get_databases_by_courses",
+    "mod_data_get_fields",
+  ]);
+  for (const functionName of databases.functions) {
+    assert.equal(READ_ONLY_FUNCTIONS.has(functionName), true, functionName);
+  }
+  assert.match(databases.note, /Entry\/search APIs can expose user-generated or personal data/i);
+
+  const choices = getMoodleSurfaceAudit("choices");
+  assert.equal(choices.status, "audited_safe_read");
+  for (const functionName of choices.functions) {
+    assert.equal(READ_ONLY_FUNCTIONS.has(functionName), false, `choices:${functionName}`);
   }
 });
 
@@ -74,7 +84,6 @@ test("other newly audited remaining surfaces stay blocked until a separate autho
   for (const id of [
     "glossaries",
     "choices",
-    "databases",
     "course_competencies",
   ]) {
     const audit = getMoodleSurfaceAudit(id);
