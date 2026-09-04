@@ -1,6 +1,6 @@
 # Jarvis — Phase 3 Status
 
-Status: **first read-only shadow runner proof pending**  
+Status: **first read-only shadow runner proof verified**  
 Started: **2026-09-04**
 
 ## Goal
@@ -9,21 +9,24 @@ Build the academic vertical slice in **shadow mode**: Jarvis should produce a us
 
 ## Verified Phase 3 baseline
 
-The 2026-09-04 morning Windows checkpoint verified:
+The 2026-09-04 morning Windows checkpoints now verify:
 
 - 48/48 VU Moodle connector tests;
-- 193/193 Core tests;
-- 241/241 total tests;
-- schema v3 replay digest still matched across all 8 established Moodle scopes / 227 current entities;
+- 208/208 Core tests;
+- 256/256 total tests;
+- schema v3 replay matched before and after a real multi-source shadow refresh;
 - dry-run shadow planner;
 - race-guarded shadow evidence snapshot;
 - deterministic Morning Shadow text;
-- workload freshness correctly expired after the overnight TTL window;
-- planner recommended exactly 6 refreshes, while keeping 2 sources fresh;
-- no World State write occurred during offline planning/evidence/rendering;
-- Core remained in halt/network=false after the checkpoint.
+- dependency-aware read-only shadow runner;
+- one explicit live Moodle shadow execution with six verified source refreshes, two fresh-source skips, one bounded replan and zero failed/blocked sources;
+- evaluator hard-pass with zero warnings/failures;
+- `externalWriteAuthorized=false` throughout;
+- final freshness returned to fresh for all eight established sources;
+- Core returned to halt/network=false in the parent PowerShell session;
+- final database integrity remained ok with zero stale scopes and zero locks.
 
-The verified morning plan showed required refreshes for assignments, submissions and quizzes, optional refreshes for completion, announcements and course updates, while capabilities and courses remained fresh. Grades remained runtime-denied and Moodle upcoming calendar remained unavailable.
+The first live shadow run id was `7a12319b-8471-4ee5-b64f-b7ea11a5ace6`. It moved the replayable World State from 227 to 231 current entities and changed the replay digest from `43fa99...` to `4d959c...` because new provider facts were actually observed. `actionRequired` remained 35.
 
 ## Current implementation
 
@@ -39,6 +42,11 @@ The verified morning plan showed required refreshes for assignments, submissions
 - evidence-backed shadow run-record model;
 - race-guarded shadow evidence snapshot;
 - deterministic Morning Shadow brief/text;
+- local-first assignment refresh using verified `active_courses` rather than rereading the Moodle course list;
+- assignment capability gate and submission-status capability gate;
+- dependency-aware shadow refresh orchestrator with bounded revisions and dependency-order validation;
+- Moodle source executor reusing existing audited `ingest-moodle-*` CLIs and real Core run IDs;
+- explicit live-run gate requiring `read_only`, network=true and `--apply-read-only`;
 - Google Calendar registry, occurrence and schedule/conflict contracts on fixtures, including Europe/Vilnius DST semantics;
 - academic email commitment normalizer on fixtures with source evidence validation and no body retention.
 
@@ -46,14 +54,10 @@ No live Google Calendar or Gmail read has been performed.
 
 ### New code awaiting the next Windows proof
 
-- assignment refresh is now local-first and no longer rereads Moodle courses;
-- assignment refresh capability-gates `assignments` and fails closed on malformed provider shape;
-- submission refresh capability-gates `assignment_status`;
-- dependency-aware shadow refresh orchestrator with bounded replan revisions;
-- dependency order is validated before any provider execution;
-- Moodle shadow source executor reuses the existing audited `ingest-moodle-*` CLIs and their real Core run IDs;
-- read-only runner requires all three gates: `read_only`, network=true and explicit `--apply-read-only`;
-- runner captures before/after evidence, replans at boundaries, evaluates the final Brief, emits a run transcript and never authorizes delivery or any external write.
+- verified source outcomes now carry exact ingestion counters (`inserted`, `duplicates`, `changed`, `restored`, `removed`);
+- deterministic shadow change summary derives mutually-exclusive `new`, `changed`, `restored`, `removed` counts without double-counting inserted observations;
+- completed shadow runs persist an atomic privacy-minimal local audit artifact under the DB-adjacent `shadow-runs/` directory;
+- offline source-run inspector can reconstruct exact change summaries from existing `automation_run.stats_json`, including the first live shadow run whose console transcript predated local audit persistence.
 
 ## Shadow source order
 
@@ -82,29 +86,33 @@ Status: advertised by provider, but effective `runtime_denied` after a real `nop
 
 Consequence: no automatic retries until capability evidence changes.
 
-## First runner proof gate
+## First runner proof result
 
-The first live runner proof must:
+The first live runner proof satisfied all intended gates:
 
-- run the full test suite first;
-- use only the existing VU Moodle read-only token;
-- execute only plan-approved Moodle reads;
-- perform no Google Calendar/Gmail reads;
-- perform no external writes;
-- refresh assignments from the verified local course projection without an extra course-list read;
-- replan after the assignment refresh;
-- record real source run IDs;
-- return to `halt` and network=false in the parent PowerShell session even if a source fails;
-- finish with replay matched, zero active locks and a truthful final freshness state.
+- full test suite passed first;
+- only existing VU Moodle read-only access was used;
+- exactly six plan-approved Moodle sources refreshed;
+- capabilities and courses were skipped because still fresh;
+- assignments refreshed first and triggered exactly one replan;
+- submissions, quizzes, activity completion, announcements and course updates then refreshed;
+- no Google Calendar/Gmail reads occurred;
+- no external writes occurred or were authorized;
+- every executed source returned a real Core run id;
+- final evaluator hard-pass was true;
+- delivery policy returned an advisory `candidate` only;
+- replay matched the new World State exactly;
+- parent PowerShell returned to halt/network=false;
+- final DB: schema v3, 21 runs, 275 events, 231 current entities, 14 scope commits, zero stale scopes, zero locks.
 
 ## Phase 3 work still required
 
 ### Shadow orchestration
 
-- complete the first runner proof above;
-- record exact source outcomes, plan revisions and before/after semantic evidence;
-- observe at least one later morning and evening shadow run;
-- add persistent shadow-run history only if the evidence model proves useful; do not create a parallel mutable World State.
+- Windows-verify source counter propagation, change summary and local audit persistence;
+- recover the exact change composition of the first live shadow run from its six Core run IDs;
+- observe at least one later evening shadow run after TTL expiry;
+- keep local shadow-run history append-only and separate from mutable World State.
 
 ### Cross-source academic integration
 
