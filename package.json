@@ -11,8 +11,9 @@
   },
   "scripts": {
     "check": "npm run check --workspace vu-moodle-connector && npm run check --workspace jarvis-core",
+    "check:maximum-context": "node --check vu-moodle-connector/src/candidate-surfaces.js && node --check jarvis-core/src/academic/moodle-maximum-context-inventory.js && node --check jarvis-core/src/academic/teams-signals.js && node --check jarvis-core/src/academic/teams-coverage.js && node --check jarvis-core/src/academic/context-correlation.js && node --check jarvis-core/src/academic/critical-academic-conflicts.js",
     "test": "npm test --workspace vu-moodle-connector && npm test --workspace jarvis-core",
-    "verify": "npm run check && npm test",
+    "verify": "npm run check && npm run check:maximum-context && npm test",
     "backup": "npm run backup --workspace jarvis-core --",
     "replay:verify": "npm run replay:verify --workspace jarvis-core",
     "replay:rebuild": "npm run replay:rebuild --workspace jarvis-core",
