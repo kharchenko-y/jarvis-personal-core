@@ -1,0 +1,31 @@
+name: Verify Teams Mail Bridge v1
+
+on:
+  push:
+    branches:
+      - verification/teams-mail-bridge-v1-linux
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+      - name: Versions
+        run: |
+          node --version
+          npm --version
+      - name: Full repository verify
+        env:
+          JARVIS_OPERATION_MODE: halt
+          JARVIS_ALLOW_NETWORK: "false"
+        run: npm run verify
+      - name: Explicit Teams mail bridge syntax checks
+        run: |
+          node --check jarvis-core/src/academic/teams-missed-activity-email.js
+          node --check jarvis-core/src/academic/teams-missed-activity-mail-health.js
