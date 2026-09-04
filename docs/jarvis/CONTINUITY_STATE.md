@@ -4,21 +4,21 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: moodle_wave2_live_verified_complete
+status: gmail_live_provider_verified_acquisition_dry_run_prepared
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  verified_code_baseline_commit: b3ef9e5023d43a231d906754a1207529132562b8
+  verified_code_baseline_commit: 88b1dfc4600d1115dee8b76d4ba30998203f2438
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
-    workflow_run_id: 33908862740
+    workflow_run_id: 33915470323
     ubuntu: pass
     windows: pass
     connector_tests: 88
-    core_tests: 443
-    tests_total: 531
+    core_tests: 463
+    tests_total: 551
   safety:
     operation_mode: halt
     network: false
@@ -152,9 +152,22 @@ email:
   email_notice_v1: fixture_verified
   gmail_readonly_acquisition_v1: offline_verified_and_registered_in_main
   gmail_readonly_health_v1: offline_verified_and_registered_in_main
-  live_gmail_ingestion: not_started
+  oauth_scope: https://www.googleapis.com/auth/gmail.readonly
+  live_oauth_bootstrap: verified_local
+  live_provider_connectivity: verified_body_read
+  list_read_proven: true
+  message_get_full_proven: true
+  provider_content_returned_to_operator: false
+  provider_content_persisted_by_connectivity_probe: false
+  provider_content_logged_by_connectivity_probe: false
+  live_acquisition_dry_run: prepared_awaiting_trusted_local_proof
+  authoritative_world_state_ingestion: blocked
+  checkpoint_persistence: blocked_until_complete_bounded_scope_proof
+  absence_claim_allowed: false
+  teams_absence_claim_allowed: false
   content_trust: untrusted
   instruction_authority: none
+  external_write_authorized: false
 
 teams:
   direct_graph_constraint: VU tenant/admin policy may block direct access
@@ -207,11 +220,11 @@ verification_policy:
   - Existing production automations remain untouched during shadow development.
 
 next:
-  - Treat Moodle Wave 2 as closed; do not widen Moodle authority merely because all five bounded structural probes passed.
-  - Prepare Gmail live read-only acquisition as a separate local OAuth/provider gate with exact gmail.readonly scope and no credentials in GitHub Actions.
+  - Run the prepared bounded Gmail live acquisition dry-run on the trusted local host with the existing local credential file; do not persist provider content or a checkpoint.
+  - If the dry-run is complete and healthy, design the separate authoritative Gmail normalization/checkpoint/World-State gate; require replay verification after the first authoritative refresh.
+  - Preserve false absence claims: a healthy Gmail path does not prove complete Teams or forwarded VU Outlook coverage.
   - Bootstrap Google Calendar local read-only connection through its existing dedicated gate, then verify World State/replay after the first provider read.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
-  - Continue Teams fallback coverage and cross-path correlation without making absence claims from incomplete bridges.
   - Keep Level 3 bounded to named operations; any future operation must receive its own schema, authority, privacy and side-effect review.
 
 do_not_repeat:
