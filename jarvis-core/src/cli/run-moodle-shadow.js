@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { writeAcademicShadowRunAudit } from "../academic/shadow-audit.js";
 import { decideAcademicShadowDelivery } from "../academic/shadow-delivery.js";
 import { evaluateAcademicShadowBrief } from "../academic/shadow-evaluation.js";
 import { createMoodleShadowSourceExecutor } from "../academic/moodle-shadow-executor.js";
@@ -75,12 +76,17 @@ try {
     deliveryDecision,
     externalWriteCount: 0,
   });
+  const localAudit = writeAcademicShadowRunAudit({
+    dbPath: config.dbPath,
+    record,
+  });
 
   process.stdout.write(`${JSON.stringify({
     instanceId: config.instanceId,
     operationMode: config.operationMode,
     networkUsed: execution.summary.verified + execution.summary.failed > 0,
     externalWriteAuthorized: false,
+    localAudit,
     version: record.version,
     shadowRunId: record.shadowRunId,
     status: record.status,
