@@ -248,6 +248,73 @@ Lifecycle after Proof 6:
 
 H5P is therefore the first completed provider surface of Moodle Maximum-Context Wave 2. SCORM, Feedback, Database activity and Choice remain separately gated and must not inherit this authorization.
 
+## Proof 7 — SCORM package and SCO structure discovery
+
+Date: 2026-09-04  
+Windows code checkpoint: `87aafbbaae4f74830ddccb4d5df1501a1a06d2f0`  
+Connector package: `vu-moodle-connector 0.1.12`  
+Surface: `scorm_packages`  
+Scope: `course_scorm_packages`  
+Moodle functions: `mod_scorm_get_scorms_by_courses`, `mod_scorm_get_scorm_scoes`  
+Privacy boundary: package/SCO structure only; launch, extradata, attempts and all user tracking excluded  
+External writes authorized: **false**
+
+Windows offline authorization proof passed before any provider call:
+
+- VU Moodle connector: **80/80**
+- Jarvis Core: **386/386**
+- total: **466/466**
+- connector allowlist size: **20**
+- H5P + SCORM were the only provider-authorized Wave-2 surfaces
+- Feedback, Database and Choice remained blocked
+- SCORM attempt-count, user-data and SCO-track functions remained outside the allowlist
+- halt-mode executable proof ran only against a disposable database copy
+- the primary World State and replay digest stayed unchanged
+
+Live run id: `f0ba01c8-4a9e-4e28-9c1f-1d685892a9e2`
+
+Provider result:
+
+- status: `verified`
+- inserted: 0
+- duplicates: 0
+- changed: 0
+- restored: 0
+- removed: 0
+- provider process exit code: 0
+
+Interpretation: `course_scorm_packages` is **verified empty across all seven active courses** for this provider read. Since inventory itself was empty, no nested SCO detail reads were required. This is provider-backed verified emptiness, not a failure or absence inference.
+
+World State moved exactly as expected for a first verified-empty authoritative scope:
+
+- runs: **29 -> 30**
+- events: **343 -> 343**
+- checkpoints: **14 -> 15**
+- current entities: **298 -> 298**
+- projection scopes: **14 -> 15**
+- scope commits: **21 -> 22**
+- stale scopes: **0 -> 0**
+- active locks: **0 -> 0**
+
+Privacy/structure inspection found:
+
+- stored SCORM package facts: **0**
+- forbidden durable tracking keys: **0**
+
+Post-proof replay and safety state:
+
+- replay matched: `true`
+- replay digest: `b4bd6c914c882afe8042afb5875879221dcdffb6933b8531dd408515aef91d7b`
+- parent operation mode: `halt`
+- parent network authorization: `false`
+- Git working tree: clean
+
+Lifecycle after Proof 7:
+
+`candidate -> advertised -> audited_safe_read -> allowlisted -> runtime_verified`
+
+Wave 2 now has two completed live surfaces: H5P and SCORM, both verified empty. Feedback, Database activity and Choice remain separately gated; neither H5P nor SCORM proof authorizes them.
+
 ## Policy for later waves
 
 Each later surface must still be proven separately. A successful proof for one surface must not authorize another surface. Provider permission failures remain distinct from verified-empty results. Nested detail failures must not erase independently verified activity inventory. Replay must match after every authoritative refresh, no active ingestion locks may remain, and the parent process must return to halt/network-disabled state after every live read.
