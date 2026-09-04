@@ -24,7 +24,9 @@ test("H5P discovery stores bounded course context without attempt/result data", 
           timemodified: 10,
           enabletracking: 1,
           grademethod: 2,
-          reviewmode: 1,
+          grade: 10,
+          displayoptions: 3,
+          contenthash: "abc123",
           attempts: [{ userid: 999 }],
           results: [{ score: 1 }],
         }],
@@ -39,6 +41,17 @@ test("H5P discovery stores bounded course context without attempt/result data", 
   assert.equal(payload.activityType, "h5p");
   assert.equal(payload.introPreview, "Hello world");
   assert.equal(payload.configuration.trackingEnabled, true);
+  assert.equal(payload.configuration.gradeMethod, 2);
+  assert.equal(payload.configuration.maxGrade, 10);
+  assert.equal(payload.configuration.displayOptions, 3);
+  assert.equal(payload.configuration.contentHash, "abc123");
+  assert.deepEqual(payload.structureCoverage, {
+    status: "not_applicable",
+    authoritativeStructure: true,
+    warningCodes: [],
+  });
+  assert.equal("reviewMode" in payload.configuration, false);
+  assert.equal("maxAttempts" in payload.configuration, false);
   assert.equal("attempts" in payload, false);
   assert.equal("results" in payload, false);
 });
@@ -67,7 +80,10 @@ test("SCORM structure preserves tree references but drops launch and arbitrary e
     },
   });
 
-  const structure = result.items[0].payload.structure;
+  const payload = result.items[0].payload;
+  const structure = payload.structure;
+  assert.equal(payload.structureCoverage.status, "verified");
+  assert.equal(payload.structureCoverage.authoritativeStructure, true);
   assert.equal(structure.length, 1);
   assert.equal(structure[0].parentRef, "ORG-ROOT");
   assert.equal(structure[0].identifierRef, "SCO-1");
@@ -91,7 +107,9 @@ test("Feedback structure keeps question shape without any response payload", asy
     },
   });
 
-  const item = result.items[0].payload.structure[0];
+  const payload = result.items[0].payload;
+  const item = payload.structure[0];
+  assert.equal(payload.structureCoverage.status, "verified");
   assert.equal(item.type, "textfield");
   assert.equal(item.labelPreview, "What worked?");
   assert.equal(item.required, true);
@@ -112,7 +130,9 @@ test("Database activity stores field schema without database entries", async () 
     },
   });
 
-  const field = result.items[0].payload.structure[0];
+  const payload = result.items[0].payload;
+  const field = payload.structure[0];
+  assert.equal(payload.structureCoverage.status, "verified");
   assert.equal(field.name, "URL");
   assert.equal(field.type, "url");
   assert.equal(field.descriptionPreview, "Reference link");
@@ -133,13 +153,99 @@ test("Choice structure drops aggregate counts and authenticated-user checked sta
     },
   });
 
-  const option = result.items[0].payload.structure[0];
+  const payload = result.items[0].payload;
+  const option = payload.structure[0];
+  assert.equal(payload.structureCoverage.status, "verified");
   assert.deepEqual(option, { id: 111, text: "Security", maxAnswers: 5, displayLayout: false });
   assert.equal("countanswers" in option, false);
   assert.equal("checked" in option, false);
 });
 
-test("provider warnings fail closed instead of becoming authoritative empty or partial coverage", async () => {
+test("Choice availability warning preserves activity inventory without claiming empty option structure", async () => {
+  const result = await read("choices", {
+    async listChoices() {
+      return { choices: [{ id: 12, course: 1204, name: "Future choice" }], warnings: [] };
+    },
+    async getChoiceOptions() {
+      return {
+        options: [],
+        warnings: [{ warningcode: 1, message: "not open yet" }],
+      };
+    },
+  });
+
+  assert.equal(result.complete, true);
+  assert.equal(result.items.length, 1);
+  const payload = result.items[0].payload;
+  assert.equal(payload.name, "Future choice");
+  assert.deepEqual(payload.structure, []);
+  assert.deepEqual(payload.structureCoverage, {
+    status: "limited",
+    authoritativeStructure: false,
+    warningCodes: ["1"],
+  });
+});
+
+test("known detail permission failure preserves inventory with explicit unavailable structure", async () => {
+  const result = await read("feedback_forms", {
+    async listFeedbacks() {
+      return { feedbacks: [{ id: 13, course: 1204, name: "Protected feedback" }], warnings: [] };
+    },
+    async getFeedbackItems() {
+      const error = new Error("provider detail must not be persisted");
+      error.code = "nopermissions";
+      throw error;
+    },
+  });
+
+  assert.equal(result.items.length, 1);
+  const payload = result.items[0].payload;
+  assert.equal(payload.name, "Protected feedback");
+  assert.deepEqual(payload.structure, []);
+  assert.deepEqual(payload.structureCoverage, {
+    status: "unavailable",
+    authoritativeStructure: false,
+    warningCodes: ["nopermissions"],
+  });
+  assert.equal(JSON.stringify(payload).includes("provider detail"), false);
+});
+
+test("warning-free empty detail is authoritative verified-empty structure", async () => {
+  const result = await read("databases", {
+    async listDatabases() {
+      return { databases: [{ id: 14, course: 1204, name: "Empty schema" }], warnings: [] };
+    },
+    async getDatabaseFields() {
+      return { fields: [], warnings: [] };
+    },
+  });
+
+  const payload = result.items[0].payload;
+  assert.deepEqual(payload.structure, []);
+  assert.deepEqual(payload.structureCoverage, {
+    status: "verified",
+    authoritativeStructure: true,
+    warningCodes: [],
+  });
+});
+
+test("unexpected detail failure still fails the authoritative activity refresh", async () => {
+  await assert.rejects(
+    () => read("scorm_packages", {
+      async listScorms() {
+        return { scorms: [{ id: 15, course: 1204, name: "Broken detail" }], warnings: [] };
+      },
+      async getScormScoes() {
+        const error = new Error("network failure");
+        error.code = "network_error";
+        throw error;
+      },
+    }),
+    (error) => error.code === "network_error",
+  );
+});
+
+test("provider inventory warnings fail closed instead of becoming authoritative empty or partial coverage", async () => {
   await assert.rejects(
     () => read("h5p_activities", {
       async listH5pActivities() {
