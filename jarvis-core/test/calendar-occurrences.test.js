@@ -30,9 +30,11 @@ test("normalizes timed occurrence without retaining description or attendee list
     calendarName: "University",
   });
 
+  assert.equal(occurrence.providerKey, "calendar-1:event-1:single");
   assert.equal(occurrence.summary, "Lecture");
   assert.equal(occurrence.location, "Room 201");
   assert.equal(occurrence.allDay, false);
+  assert.equal(occurrence.pointInTime, false);
   assert.equal(occurrence.startsUnix, Math.floor(Date.parse("2026-09-04T07:00:00Z") / 1000));
   assert.equal(occurrence.endsUnix, Math.floor(Date.parse("2026-09-04T08:30:00Z") / 1000));
   assert.equal(occurrence.selfResponseStatus, "accepted");
@@ -41,6 +43,25 @@ test("normalizes timed occurrence without retaining description or attendee list
   assert.equal(Object.hasOwn(occurrence, "description"), false);
   assert.equal(Object.hasOwn(occurrence, "attendees"), false);
   assert.equal(occurrence.htmlLink.includes("token="), false);
+});
+
+test("single event identity remains stable when provider moves the event", () => {
+  const first = normalizeGoogleCalendarOccurrence({
+    id: "single-moved",
+    status: "confirmed",
+    start: { dateTime: "2026-09-07T10:00:00+03:00" },
+    end: { dateTime: "2026-09-07T11:00:00+03:00" },
+  }, { calendarId: "calendar-1" });
+  const second = normalizeGoogleCalendarOccurrence({
+    id: "single-moved",
+    status: "confirmed",
+    start: { dateTime: "2026-09-07T13:00:00+03:00" },
+    end: { dateTime: "2026-09-07T14:00:00+03:00" },
+  }, { calendarId: "calendar-1" });
+
+  assert.equal(first.providerKey, "calendar-1:single-moved:single");
+  assert.equal(first.providerKey, second.providerKey);
+  assert.notEqual(first.startsUnix, second.startsUnix);
 });
 
 test("all-day end date remains exclusive and timing uses calendar-local date", () => {
@@ -118,6 +139,58 @@ test("recurring occurrence identity uses original start and remains stable if ac
   assert.equal(first.providerKey, second.providerKey);
   assert.equal(first.originalStartDateTime, "2026-09-07T09:00:00+03:00");
   assert.notEqual(first.startsUnix, second.startsUnix);
+});
+
+test("recurring occurrence without originalStartTime fails closed", () => {
+  assert.throws(() => normalizeGoogleCalendarOccurrence({
+    id: "instance-missing-original",
+    recurringEventId: "series-1",
+    status: "confirmed",
+    start: { dateTime: "2026-09-07T10:00:00+03:00" },
+    end: { dateTime: "2026-09-07T11:00:00+03:00" },
+  }, { calendarId: "calendar-1" }), (error) => {
+    assert.equal(error.code, "invalid_calendar_recurring_identity");
+    return true;
+  });
+});
+
+test("cancelled events may be provider tombstones without ordinary start and end", () => {
+  const single = normalizeGoogleCalendarOccurrence({
+    id: "deleted-single",
+    status: "cancelled",
+  }, { calendarId: "calendar-1" });
+  const recurring = normalizeGoogleCalendarOccurrence({
+    id: "deleted-instance",
+    recurringEventId: "series-1",
+    originalStartTime: { dateTime: "2026-09-08T08:00:00+03:00" },
+    status: "cancelled",
+  }, { calendarId: "calendar-1" });
+
+  assert.equal(single.providerKey, "calendar-1:deleted-single:single");
+  assert.equal(single.startsUnix, null);
+  assert.equal(single.endsUnix, null);
+  assert.equal(calendarOccurrenceTiming(single, nowUnix), "cancelled");
+  assert.equal(isBlockingCalendarOccurrence(single), false);
+
+  assert.equal(recurring.providerKey, "calendar-1:deleted-instance:original-time:2026-09-08T08:00:00+03:00");
+  assert.equal(recurring.startsUnix, Math.floor(Date.parse("2026-09-08T05:00:00Z") / 1000));
+  assert.equal(recurring.endsUnix, null);
+  assert.equal(calendarOccurrenceTiming(recurring, nowUnix), "cancelled");
+});
+
+test("zero-duration timed event is a visible point-in-time fact but never blocks time", () => {
+  const point = normalizeGoogleCalendarOccurrence({
+    id: "deadline-point",
+    status: "confirmed",
+    summary: "Submission deadline",
+    start: { dateTime: "2026-09-10T04:00:00Z" },
+    end: { dateTime: "2026-09-10T04:00:00Z" },
+  }, { calendarId: "deadlines" });
+
+  assert.equal(point.pointInTime, true);
+  assert.equal(point.startsUnix, point.endsUnix);
+  assert.equal(isBlockingCalendarOccurrence(point), false);
+  assert.equal(calendarOccurrenceTiming(point, nowUnix), "upcoming");
 });
 
 test("timed calendar facts without an explicit offset fail closed", () => {
