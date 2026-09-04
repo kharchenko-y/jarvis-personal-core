@@ -1,9 +1,13 @@
 import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { createMoodleAssignmentsAdapter } from "../adapters/moodle-assignments.js";
+import { requireVerifiedCapability } from "../capability-gate.js";
 import { loadConfig, ConfigurationError } from "../config.js";
 import { runIngestion } from "../ingest.js";
 import { createLogger } from "../logger.js";
 import { openStore } from "../store.js";
+
+const COURSE_SCOPE = "active_courses";
+const ASSIGNMENT_SCOPE = "active_assignments";
 
 let store;
 try {
@@ -16,27 +20,39 @@ try {
       store,
       config,
       logger,
-      scope: "active_assignments",
+      scope: ASSIGNMENT_SCOPE,
       adapter: stoppedAdapter(),
       triggerName: "cli",
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } else {
     if (!config.allowNetwork) throw new ConfigurationError("Network reads require JARVIS_ALLOW_NETWORK=true");
+    const account = new URL(config.moodleBaseUrl).host;
+    requireVerifiedCapability({ store, sourceAccount: account, capability: "assignments" });
+
+    const courseIdentity = { sourceType: "vu_moodle", sourceAccount: account, scope: COURSE_SCOPE };
+    const courseProjection = store.getProjectionScope(courseIdentity);
+    if (courseProjection.status !== "verified") {
+      throw new ConfigurationError("Assignment refresh requires a verified active_courses projection");
+    }
+    const courses = store.getCurrentEntities({ ...courseIdentity, entityType: "academic_course" })
+      .map((entity) => entity.payload);
+
     const client = new MoodleClient({
       baseUrl: config.moodleBaseUrl,
       token: process.env.VU_MOODLE_TOKEN,
     });
     const adapter = createMoodleAssignmentsAdapter({
       client,
-      account: new URL(config.moodleBaseUrl).host,
+      account,
+      courses,
     });
     const result = await runIngestion({
       store,
       adapter,
       config,
       logger,
-      scope: "active_assignments",
+      scope: ASSIGNMENT_SCOPE,
       triggerName: "cli",
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
