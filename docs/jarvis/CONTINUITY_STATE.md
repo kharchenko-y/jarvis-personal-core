@@ -4,25 +4,26 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: autonomous_level2_local_verified_gmail_readonly_offline_integrated
+status: autonomous_level3_oneshot_integrated_feedback_offline_authorized
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  main_commit: a4fdda91470e9ff856d74382e6ddd154697158b9
+  verified_code_baseline_commit: 7b1bdbf3fa6af39958715d56452e094880600450
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
     ubuntu: pass
     windows: pass
-    connector_tests: 80
-    core_tests: 415
-    tests_total: 495
+    connector_tests: 83
+    core_tests: 437
+    tests_total: 520
   safety:
     operation_mode: halt
     network: false
     external_write_authorized: false
     provider_secrets_present: []
+    tracked_tree_mutation: false
 
 verified_world_state:
   proof: self_hosted_windows_level2
@@ -75,11 +76,20 @@ moodle:
     principle: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
     wave1: complete_runtime_verified
     wave2:
-      h5p_activities: verified_empty
-      scorm_packages: verified_empty
-      feedback_forms: blocked_pending_separate_gate
+      h5p_activities: live_verified_empty
+      scorm_packages: live_verified_empty
+      feedback_forms: offline_authorized_hosted_verified_live_unproven
       databases: blocked_pending_separate_gate
       choices: blocked_pending_separate_gate
+    feedback_boundary:
+      allowed_functions:
+        - mod_feedback_get_feedbacks_by_courses
+        - mod_feedback_get_items
+      excluded:
+        - view/completion side effects
+        - launch/process submission writes
+        - temporary or finished response reads
+        - reports, analysis and non-respondent lists
     constrained:
       forum_replies: rejected_semantic_write_risk
       wikis: rejected_semantic_write_risk
@@ -136,7 +146,14 @@ autonomous_verification:
   level1_hosted_ci: verified
   level2_self_hosted_world_state: verified_live_on_real_windows_and_real_sqlite
   level2_execution: manual_dispatch_only
-  level3_local_verifier_agent: next_hardening_target
+  level3_local_verifier_agent:
+    contract: integrated
+    oneshot_boundary: hosted_verified
+    named_operation: verify_world_state
+    arbitrary_shell: forbidden
+    arbitrary_executable_path_env_args: forbidden
+    daemon_or_network_transport: not_implemented
+    provider_credential_bridge: not_implemented
   rule: autonomy increases through named bounded operations, not arbitrary remote shell authority
 
 verification_policy:
@@ -153,9 +170,10 @@ verification_policy:
   - Existing production automations remain untouched during shadow development.
 
 next:
-  - Harden autonomy through a bounded Level-3 local verifier agent contract; do not grant arbitrary self-hosted shell execution.
-  - Open the next narrow Moodle Wave-2 authorization package; Feedback remains the preferred candidate unless fresh audit evidence changes priority.
-  - Prepare Gmail live read-only acquisition gate, but do not bootstrap OAuth or ingest live mail without an explicit trusted local/provider gate.
+  - Obtain a trusted local live Feedback provider proof using the already-authorized narrow read surface.
+  - Verify replay and World State after the Feedback refresh before opening Database authorization.
+  - Keep Database and Choice blocked until their own gates and prior Wave-2 proof complete.
+  - Prepare Gmail live read-only acquisition gate without placing provider credentials in hosted/self-hosted CI.
   - Bootstrap Google Calendar local read-only connection after a dedicated gate.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
   - Continue Teams fallback coverage work without making absence claims from incomplete bridges.
@@ -171,4 +189,5 @@ do_not_repeat:
   - Do not treat Moodle-deadline calendar entries as blanket busy time.
   - Do not treat Teams mail/notifications/UI individually as complete coverage.
   - Do not silently resolve critical cross-source disagreements.
+  - Do not broaden Level 3 into arbitrary host command execution.
 ```
