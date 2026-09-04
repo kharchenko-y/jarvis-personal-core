@@ -19,10 +19,14 @@ try {
   const calendarAccount = hasCalendarWorldState(store, candidateCalendarAccount)
     ? candidateCalendarAccount
     : null;
+  const manualAccount = hasManualWorldState(store, config.instanceId)
+    ? config.instanceId
+    : null;
   const model = buildLocalMorningShadowReadModel({
     store,
     moodleAccount,
     calendarAccount,
+    manualAccount,
     nowUnix,
     horizonDays,
   });
@@ -46,14 +50,20 @@ try {
           freshnessPolicyId: model.calendar.freshness.policyId,
           rolePolicyId: model.calendar.calendarRolePolicyId,
         } : null,
+        manual: model.manual ? {
+          account: manualAccount,
+          status: model.manual.status,
+        } : null,
       },
       health: {
         academic: model.morning.academicHealth,
         calendar: model.morning.calendarHealth,
+        manual: model.morning.manualHealth,
       },
       summary: model.morning.summary,
       schedule: model.morning.schedule,
       referenceSchedule: model.morning.referenceSchedule,
+      manualCommitments: model.morning.manualCommitments,
       nextActions: model.morning.nextActions.map(formatAction),
       urgentItems: model.morning.urgentItems.map(formatAction),
       announcements: model.morning.announcements,
@@ -81,6 +91,14 @@ function hasCalendarWorldState(store, account) {
     { sourceType: "google_calendar", sourceAccount: account, scope: "calendar_occurrences" },
   ];
   return identities.some((identity) => store.getProjectionScope(identity).status !== "uninitialized");
+}
+
+function hasManualWorldState(store, account) {
+  return store.getProjectionScope({
+    sourceType: "manual_academic",
+    sourceAccount: account,
+    scope: "manual_commitments",
+  }).status !== "uninitialized";
 }
 
 function parseArgs(args) {
