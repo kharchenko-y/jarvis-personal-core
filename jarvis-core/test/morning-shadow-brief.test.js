@@ -57,10 +57,20 @@ function schedule(id = "lecture") {
   };
 }
 
+function manualView() {
+  return {
+    status: "verified",
+    required: [{ id: "resit", title: "ATDS resit", kind: "resit", obligation: "required", startsUnix: 2_000_200_000 }],
+    optional: [{ id: "festival", title: "Optional festival", kind: "event", obligation: "optional", startsUnix: 2_000_050_000 }],
+    unknownObligation: [],
+    limitations: [],
+  };
+}
+
 test("morning shadow selects at most three next actions without changing total work", () => {
   const model = buildAcademicMorningShadowBrief({ academicBrief: academicBrief() });
 
-  assert.equal(model.version, "morning-shadow-v2");
+  assert.equal(model.version, "morning-shadow-v3");
   assert.equal(model.summary.actionRequired, 35);
   assert.deepEqual(model.nextActions.map((item) => item.id), [1, 2, 3]);
   assert.equal(model.nextActions[0].sourceQueue, "dated");
@@ -68,6 +78,7 @@ test("morning shadow selects at most three next actions without changing total w
   assert.equal(model.health, "limited");
   assert.equal(model.academicHealth, "limited");
   assert.equal(model.calendarHealth, "not_connected");
+  assert.equal(model.manualHealth, "not_connected");
 });
 
 test("urgent queue is derived only from urgent timed states", () => {
@@ -136,4 +147,19 @@ test("calendar schedule and reference signals never change academic action count
   assert.equal(model.calendarFreshness.state, "fresh");
   assert.equal(model.calendarHealth, "limited");
   assert.equal(model.limitations.some((item) => item.source === "calendar_roles"), true);
+});
+
+test("required and optional manual commitments remain separate from Moodle action count", () => {
+  const model = buildAcademicMorningShadowBrief({
+    academicBrief: academicBrief(),
+    manualCommitmentView: manualView(),
+  });
+
+  assert.equal(model.summary.actionRequired, 35);
+  assert.equal(model.summary.manualRequired, 1);
+  assert.equal(model.summary.manualOptional, 1);
+  assert.equal(model.manualHealth, "healthy");
+  assert.deepEqual(model.manualCommitments.required.map((item) => item.id), ["resit"]);
+  assert.deepEqual(model.manualCommitments.optional.map((item) => item.id), ["festival"]);
+  assert.deepEqual(model.nextActions.map((item) => item.id), [1, 2, 3]);
 });
