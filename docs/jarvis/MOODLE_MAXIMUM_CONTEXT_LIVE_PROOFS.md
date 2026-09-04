@@ -186,6 +186,68 @@ Final proof preserved the same World State counters and replay digest, with `sta
 
 The key epistemic rule is now proven in live data and the course-centric model: **verified empty is knowledge; uninitialized is uncertainty**.
 
+## Proof 6 — H5P activity discovery
+
+Date: 2026-09-04  
+Windows code checkpoint: `bbbb9cb956f72b16867cf372237b7893e1946311`  
+Connector package: `vu-moodle-connector 0.1.12`  
+Surface: `h5p_activities`  
+Scope: `course_h5p_activities`  
+Moodle function: `mod_h5pactivity_get_h5pactivities_by_courses`  
+Privacy boundary: activity inventory only; no attempts or result records  
+External writes authorized: **false**
+
+Before the live provider read, Windows offline verification passed with:
+
+- VU Moodle connector: **77/77**
+- Jarvis Core: **385/385**
+- total: **462/462**
+- H5P as the only newly allowlisted Wave-2 provider function
+- the other eight Wave-2 provider functions still blocked
+- parent mode `halt`, network disabled, replay matched
+
+The halt-mode executable-path proof intentionally recorded one blocked audit run (`safe_mode_halt`). It changed only the run history from 27 to 28; provider-derived World State and replay digest stayed unchanged.
+
+Live run id: `1c7beef6-69f8-4722-b0e6-1f287861fa5a`
+
+Provider result:
+
+- status: `verified`
+- inserted: 0
+- duplicates: 0
+- changed: 0
+- restored: 0
+- removed: 0
+
+Interpretation: `course_h5p_activities` is **verified empty across all seven active courses** for this provider read. This is authoritative provider-backed emptiness for H5P activity discovery, not an inference from unavailable or uninitialized coverage.
+
+World State moved from the post-halt checkpoint:
+
+- runs: **28 -> 29**
+- events: **343 -> 343**
+- checkpoints: **13 -> 14**
+- current entities: **298 -> 298**
+- projection scopes: **13 -> 14**
+- scope commits: **20 -> 21**
+- stale scopes: **0 -> 0**
+- active locks: **0 -> 0**
+
+The new verified-empty authoritative scope correctly advanced run/checkpoint/projection/commit evidence without inventing events or current entities.
+
+Post-proof replay:
+
+- matched: `true`
+- digest: `409a129be90cc3983269ed3d25e4de7c22802efab63bfc1a06cba684c52ff9fa`
+- parent operation mode: `halt`
+- parent network authorization: `false`
+- Git working tree: clean
+
+Lifecycle after Proof 6:
+
+`candidate -> advertised -> audited_safe_read -> allowlisted -> runtime_verified`
+
+H5P is therefore the first completed provider surface of Moodle Maximum-Context Wave 2. SCORM, Feedback, Database activity and Choice remain separately gated and must not inherit this authorization.
+
 ## Policy for later waves
 
 Each later surface must still be proven separately. A successful proof for one surface must not authorize another surface. Provider permission failures remain distinct from verified-empty results. Nested detail failures must not erase independently verified activity inventory. Replay must match after every authoritative refresh, no active ingestion locks may remain, and the parent process must return to halt/network-disabled state after every live read.
