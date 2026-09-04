@@ -3,22 +3,35 @@ import test from "node:test";
 import { buildMoodleMaximumContextInventory } from "../src/academic/moodle-maximum-context-inventory.js";
 import { MOODLE_CANDIDATE_READ_SURFACES } from "../../vu-moodle-connector/src/candidate-surfaces.js";
 
-test("old capability snapshot is explicitly marked as predating maximum-context discovery", () => {
+test("old capability snapshot is unknown for discovery but keeps current local audit policy visible", () => {
   const model = buildMoodleMaximumContextInventory({
     advertisedFunctionList: true,
     supportedFunctions: ["core_webservice_get_site_info"],
     unavailableFunctions: ["core_calendar_get_calendar_upcoming"],
     capabilities: { profile: { status: "available" } },
   });
+  assert.equal(model.version, "moodle-maximum-context-inventory-v2");
   assert.equal(model.snapshotAvailable, true);
   assert.equal(model.discoveryAvailable, false);
   assert.equal(model.summary.candidateSurfaces >= 15, true);
   assert.equal(model.summary.unknown, model.summary.candidateSurfaces);
   assert.equal(model.limitation.code, "capability_snapshot_predates_maximum_context_discovery");
-  assert.equal(model.candidates.every((item) => item.connectorAuthorization === "not_allowlisted"), true);
+  assert.equal(model.summary.auditedSafeRead, 5);
+  assert.equal(model.summary.rejectedSemanticWriteRisk, 1);
+  assert.equal(model.summary.allowlisted, 5);
+  assert.equal(model.summary.runtimeVerified, 0);
+
+  const replies = model.candidates.find((item) => item.id === "forum_replies");
+  const resources = model.candidates.find((item) => item.id === "resource_files");
+  assert.equal(replies.discoveryStatus, "snapshot_predates_discovery");
+  assert.equal(replies.auditStatus, "rejected_semantic_write_risk");
+  assert.equal(replies.connectorAuthorization, "not_allowlisted");
+  assert.equal(resources.discoveryStatus, "snapshot_predates_discovery");
+  assert.equal(resources.auditStatus, "audited_safe_read");
+  assert.equal(resources.connectorAuthorization, "allowlisted");
 });
 
-test("complete new snapshot summarizes advertised and unavailable candidates without granting execution", () => {
+test("complete snapshot keeps provider advertisement separate from local authorization", () => {
   const candidateReadSurfaces = MOODLE_CANDIDATE_READ_SURFACES.map((surface) => ({
     id: surface.id,
     discoveryStatus: surface.id === "forum_replies"
@@ -41,8 +54,12 @@ test("complete new snapshot summarizes advertised and unavailable candidates wit
   assert.equal(model.discoveryAvailable, true);
   assert.equal(replies.discoveryStatus, "advertised");
   assert.equal(replies.runtimeStatus, "untried");
+  assert.equal(replies.auditStatus, "rejected_semantic_write_risk");
   assert.equal(replies.connectorAuthorization, "not_allowlisted");
   assert.equal(resources.discoveryStatus, "not_advertised");
+  assert.equal(resources.auditStatus, "audited_safe_read");
+  assert.equal(resources.connectorAuthorization, "allowlisted");
+  assert.equal(resources.runtimeStatus, "untried");
   assert.equal(model.limitation, null);
 });
 
