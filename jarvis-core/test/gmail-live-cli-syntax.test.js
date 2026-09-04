@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+for (const relativePath of [
+  "jarvis-core/src/cli/bootstrap-gmail-readonly-oauth.js",
+  "jarvis-core/src/cli/probe-gmail-readonly.js",
+]) {
+  test(`${relativePath} passes Node syntax check without executing provider code`, () => {
+    const result = spawnSync(process.execPath, ["--check", path.join(ROOT, relativePath)], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        JARVIS_OPERATION_MODE: "halt",
+        JARVIS_ALLOW_NETWORK: "false",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  });
+}
