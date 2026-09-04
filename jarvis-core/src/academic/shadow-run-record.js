@@ -1,3 +1,5 @@
+import { buildAcademicShadowChangeSummary } from "./shadow-change-summary.js";
+
 const OUTCOME_STATUSES = new Set(["verified", "failed", "blocked", "skipped"]);
 const PLANNED_DECISIONS = new Set(["refresh", "blocked", "skip"]);
 
@@ -25,6 +27,7 @@ export function buildAcademicShadowRunRecord({
   const consistencyFindings = normalizedOutcomes.flatMap(checkOutcomeConsistency);
   const requiredFailures = normalizedOutcomes.filter((item) => item.requiredForWorkload && item.status === "failed");
   const deliveryWriteAuthorized = deliveryDecision.externalWriteAuthorized === true;
+  const changes = buildAcademicShadowChangeSummary(normalizedOutcomes);
   const summary = Object.freeze({
     totalOutcomes: normalizedOutcomes.length,
     verified: normalizedOutcomes.filter((item) => item.status === "verified").length,
@@ -35,6 +38,8 @@ export function buildAcademicShadowRunRecord({
     consistencyFindings: consistencyFindings.length,
     externalWriteCount,
     deliveryWriteAuthorized,
+    materialChanges: changes.summary.materialChanges,
+    sourcesWithMaterialChanges: changes.summary.sourcesWithMaterialChanges,
   });
 
   const status = deriveStatus({
@@ -58,6 +63,7 @@ export function buildAcademicShadowRunRecord({
     before: evidenceRef(beforeEvidence),
     after: evidenceRef(afterEvidence),
     sourceOutcomes: Object.freeze(normalizedOutcomes),
+    changes,
     evaluation: Object.freeze({
       version: evaluation.version || null,
       hardPass: evaluation.hardPass === true,
@@ -90,6 +96,7 @@ function normalizeOutcome(item, index) {
     status: item.status,
     runId: item.runId || null,
     errorCode: item.errorCode || null,
+    stats: item.stats && typeof item.stats === "object" ? Object.freeze({ ...item.stats }) : null,
     replannedAfter: item.replannedAfter === true,
   });
 }
@@ -116,6 +123,9 @@ function checkOutcomeConsistency(item) {
   }
   if (["skipped", "blocked"].includes(item.status) && item.runId) {
     findings.push(finding(item, "nonexecuted_outcome_has_run_id", "Skipped or blocked outcomes must not carry an execution run ID."));
+  }
+  if (item.status !== "verified" && item.stats !== null) {
+    findings.push(finding(item, "nonverified_outcome_has_stats", "Only verified source outcomes may carry ingestion stats."));
   }
   return findings;
 }
