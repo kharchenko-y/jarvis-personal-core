@@ -121,16 +121,77 @@ The authoritative `course_pages` scope is **verified empty** across the seven ac
 
 The result is a useful example of the project's epistemic rule: **verified empty is knowledge; uninitialized is uncertainty**. The empty scope still advances checkpoint/scope-commit history without inventing observation events or current entities.
 
-## First-wave state after two proofs
+## Proof 3 — URL modules
+
+Date: 2026-09-04  
+Windows runtime baseline: `b171f85373005bd2866e76f208cf19f2c384b954`  
+Connector package: `vu-moodle-connector 0.1.12`  
+Surface: `urls`  
+Moodle function: `mod_url_get_urls_by_courses`  
+Operation: one explicit read-only ingestion against the verified local `active_courses` projection  
+External writes authorized: **false**
+
+### Pre-proof state
+
+- runs: 24
+- events: 323
+- checkpoints: 10
+- current entities: 278
+- projection scopes: 10
+- scope commits: 17
+- stale scopes: 0
+- active locks: 0
+- replay digest: `244d86bf4afc3ac94eaa08c401ef0f5b419ed4cac0e4ceb9afb0ff213841957a`
+
+### Provider result
+
+Run id: `83436166-0d5d-4f40-8715-fe0a6e2c8d51`
+
+- status: `verified`
+- inserted: 20
+- duplicates: 0
+- changed: 0
+- restored: 0
+- removed: 0
+
+The authoritative `course_urls` scope contains **20** URL-module facts across two active courses:
+
+- Creation of Information Systems on the Basis of Team Work, course id 1204: **2**
+- Mobile Applications Development Techniques, course id 1543: **18**
+
+The other five active courses are verified empty for this specific URL-module surface at this provider read. As with Resources and Pages, this does not imply absence of content through other Moodle activity/material types.
+
+### Post-proof state
+
+- runs: 25 (`+1`)
+- events: 343 (`+20`)
+- checkpoints: 11 (`+1`)
+- current entities: 298 (`+20`)
+- projection scopes: 11 (`+1`)
+- scope commits: 18 (`+1`)
+- stale scopes: 0
+- active locks: 0
+- replay matched: `true`
+- replay digest: `306a8b0e7236baa6b541c91b7781195a919cde6d768c6b8d8acfa8b8994ff4a6`
+- parent process restored to `JARVIS_OPERATION_MODE=halt` and `JARVIS_ALLOW_NETWORK=false`
+- Git working tree remained clean
+
+### Lifecycle state after proof
+
+`urls` has now completed the full Maximum-Context lifecycle:
+
+`candidate -> advertised -> audited_safe_read -> allowlisted -> runtime_verified`
+
+## First-wave state after three proofs
 
 Runtime-verified:
 
 - `resource_files` — 47 facts
 - `pages` — verified empty
+- `urls` — 20 facts
 
 Still runtime-untried:
 
-- `urls`
 - `labels`
 - `books`
 
