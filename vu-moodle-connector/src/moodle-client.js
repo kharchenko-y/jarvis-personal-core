@@ -25,6 +25,8 @@ export const READ_ONLY_FUNCTIONS = new Set([
   "mod_h5pactivity_get_h5pactivities_by_courses",
   "mod_scorm_get_scorms_by_courses",
   "mod_scorm_get_scorm_scoes",
+  "mod_feedback_get_feedbacks_by_courses",
+  "mod_feedback_get_items",
 ]);
 
 export class MoodleError extends Error {
@@ -202,6 +204,12 @@ export class MoodleClient {
   }
   async getScormScoes(scormId) {
     return this.call("mod_scorm_get_scorm_scoes", { scormid: scormId });
+  }
+  async listFeedbacks(courseIds = []) {
+    return this.call("mod_feedback_get_feedbacks_by_courses", { courseids: courseIds });
+  }
+  async getFeedbackItems(feedbackId, courseId = 0) {
+    return this.call("mod_feedback_get_items", { feedbackid: feedbackId, courseid: courseId });
   }
 
   async downloadFile(fileUrl) {
