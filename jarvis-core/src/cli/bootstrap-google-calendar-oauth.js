@@ -11,6 +11,8 @@ import {
   writeGoogleCalendarEnvFile,
 } from "../connectors/google-oauth-bootstrap.js";
 
+const DEFAULT_ENV_PATH = "./data/credentials/google-calendar.env";
+
 let server;
 try {
   const args = parseArgs(process.argv.slice(2));
@@ -46,9 +48,10 @@ try {
     redirectUri,
   });
 
-  fs.mkdirSync(path.dirname(path.resolve(args.outEnv)), { recursive: true });
+  const resolvedEnvPath = path.resolve(args.outEnv);
+  fs.mkdirSync(path.dirname(resolvedEnvPath), { recursive: true });
   const written = writeGoogleCalendarEnvFile({
-    filePath: path.resolve(args.outEnv),
+    filePath: resolvedEnvPath,
     clientId: credentials.clientId,
     clientSecret: credentials.clientSecret,
     refreshToken: tokens.refreshToken,
@@ -78,7 +81,7 @@ try {
 
 function parseArgs(args) {
   let clientJson = null;
-  let outEnv = null;
+  let outEnv = DEFAULT_ENV_PATH;
   let connectionId = "default";
   let noOpenBrowser = false;
   let timeoutMs = 5 * 60_000;
@@ -101,7 +104,7 @@ function parseArgs(args) {
     }
   }
   if (!clientJson) throw new RangeError("--client-json <path> is required");
-  if (!outEnv) throw new RangeError("--out-env <path> is required");
+  if (!outEnv) throw new RangeError("--out-env must not be empty");
   if (!connectionId || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(connectionId)) {
     throw new RangeError("--connection-id has an invalid format");
   }
