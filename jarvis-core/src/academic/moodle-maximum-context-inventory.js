@@ -5,11 +5,19 @@ export function buildMoodleMaximumContextInventory(snapshot) {
     throw new TypeError("snapshot must be an object or null");
   }
   const payload = snapshot || null;
-  const discovered = Array.isArray(payload?.candidateReadSurfaces)
-    ? new Map(payload.candidateReadSurfaces.map((item) => [item?.id, item]).filter(([id]) => typeof id === "string"))
-    : new Map();
+  const candidatePayload = Array.isArray(payload?.candidateReadSurfaces)
+    ? payload.candidateReadSurfaces
+    : [];
+  const discovered = new Map(candidatePayload
+    .map((item) => [item?.id, item])
+    .filter(([id]) => typeof id === "string"));
+  const expectedIds = new Set(MOODLE_CANDIDATE_READ_SURFACES.map((surface) => surface.id));
+  const discoveryComplete = candidatePayload.length === expectedIds.size
+    && discovered.size === expectedIds.size
+    && [...discovered.keys()].every((id) => expectedIds.has(id));
+
   const candidates = MOODLE_CANDIDATE_READ_SURFACES.map((surface) => {
-    const evidence = discovered.get(surface.id);
+    const evidence = discoveryComplete ? discovered.get(surface.id) : null;
     return Object.freeze({
       id: surface.id,
       priority: surface.priority,
@@ -24,12 +32,11 @@ export function buildMoodleMaximumContextInventory(snapshot) {
     });
   });
 
-  const discoveryAvailable = candidates.some((item) => item.discoveryStatus !== "snapshot_predates_discovery");
   return Object.freeze({
     version: "moodle-maximum-context-inventory-v1",
     snapshotAvailable: payload !== null,
     advertisedFunctionList: payload?.advertisedFunctionList === true,
-    discoveryAvailable,
+    discoveryAvailable: discoveryComplete,
     audited: Object.freeze({
       supportedFunctions: Object.freeze(validStrings(payload?.supportedFunctions)),
       unavailableFunctions: Object.freeze(validStrings(payload?.unavailableFunctions)),
@@ -45,13 +52,19 @@ export function buildMoodleMaximumContextInventory(snapshot) {
       criticalAdvertised: candidates.filter((item) => item.priority === "critical" && item.discoveryStatus === "advertised").length,
       highAdvertised: candidates.filter((item) => item.priority === "high" && item.discoveryStatus === "advertised").length,
     }),
-    limitation: discoveryAvailable
+    limitation: discoveryComplete
       ? null
       : Object.freeze({
           source: "moodle_capability_inventory",
-          code: payload ? "capability_snapshot_predates_maximum_context_discovery" : "capability_snapshot_uninitialized",
+          code: payload
+            ? candidatePayload.length > 0
+              ? "capability_candidate_discovery_incomplete"
+              : "capability_snapshot_predates_maximum_context_discovery"
+            : "capability_snapshot_uninitialized",
           message: payload
-            ? "The current Moodle capability snapshot predates maximum-context candidate discovery; refresh source_capabilities before interpreting candidate absence."
+            ? candidatePayload.length > 0
+              ? "The Moodle maximum-context candidate discovery payload is incomplete; candidate absence must not be interpreted until a complete capability snapshot is verified."
+              : "The current Moodle capability snapshot predates maximum-context candidate discovery; refresh source_capabilities before interpreting candidate absence."
             : "Moodle capability snapshot is unavailable; candidate read surfaces are unknown.",
         }),
   });
