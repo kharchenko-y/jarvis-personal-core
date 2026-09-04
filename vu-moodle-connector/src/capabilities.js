@@ -19,6 +19,11 @@ export const CAPABILITY_REQUIREMENTS = Object.freeze({
     "core_calendar_get_calendar_upcoming",
   ]),
   announcements: Object.freeze(["mod_forum_get_forums_by_courses", "mod_forum_get_forum_discussions"]),
+  resources: Object.freeze(["mod_resource_get_resources_by_courses"]),
+  pages: Object.freeze(["mod_page_get_pages_by_courses"]),
+  urls: Object.freeze(["mod_url_get_urls_by_courses"]),
+  labels: Object.freeze(["mod_label_get_labels_by_courses"]),
+  books: Object.freeze(["mod_book_get_books_by_courses"]),
 });
 
 export function summarizeCapabilities(site) {
