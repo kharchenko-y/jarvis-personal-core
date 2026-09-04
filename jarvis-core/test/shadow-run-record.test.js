@@ -33,7 +33,18 @@ function delivery(overrides = {}) {
   };
 }
 
-test("valid evidence-backed shadow transcript is marked shadow_valid", () => {
+function stats(overrides = {}) {
+  return {
+    inserted: 0,
+    duplicates: 1,
+    changed: 0,
+    restored: 0,
+    removed: 0,
+    ...overrides,
+  };
+}
+
+test("valid evidence-backed shadow transcript is marked shadow_valid and carries a change summary", () => {
   const record = buildAcademicShadowRunRecord({
     shadowRunId: "shadow-1",
     startedAtUnix: 100,
@@ -48,6 +59,7 @@ test("valid evidence-backed shadow transcript is marked shadow_valid", () => {
         plannedDecision: "refresh",
         status: "verified",
         runId: "run-courses",
+        stats: stats({ inserted: 2, duplicates: 5, changed: 1 }),
         replannedAfter: true,
       },
       {
@@ -79,6 +91,10 @@ test("valid evidence-backed shadow transcript is marked shadow_valid", () => {
   assert.equal(record.summary.blocked, 1);
   assert.equal(record.summary.externalWriteCount, 0);
   assert.equal(record.summary.deliveryWriteAuthorized, false);
+  assert.equal(record.summary.materialChanges, 2);
+  assert.equal(record.summary.sourcesWithMaterialChanges, 1);
+  assert.equal(record.changes.summary.newEntities, 1);
+  assert.equal(record.changes.summary.changedEntities, 1);
 });
 
 test("any external write is a shadow policy violation", () => {
@@ -132,6 +148,7 @@ test("required source failure blocks a valid shadow result", () => {
 
   assert.equal(record.status, "required_source_failed");
   assert.equal(record.summary.requiredFailures, 1);
+  assert.equal(record.changes.summary.materialChanges, 0);
 });
 
 test("dependency-blocked planned refresh is a valid transcript outcome", () => {
@@ -179,6 +196,7 @@ test("transcript inconsistency is visible instead of silently normalized", () =>
       plannedDecision: "skip",
       status: "verified",
       runId: "should-not-run",
+      stats: stats(),
     }],
     evaluation: evaluation(),
     deliveryDecision: delivery(),
@@ -264,4 +282,26 @@ test("evaluator hard failure is retained in run record", () => {
 
   assert.equal(record.status, "evaluation_failed");
   assert.deepEqual(record.evaluation.hardFailureCodes, ["missing_expected_action"]);
+});
+
+test("nonverified source carrying stats is an invalid transcript", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-7",
+    startedAtUnix: 100,
+    finishedAtUnix: 101,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    sourceOutcomes: [{
+      source: "assignments",
+      plannedDecision: "refresh",
+      status: "failed",
+      errorCode: "network_error",
+      stats: stats(),
+    }],
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+  });
+
+  assert.equal(record.status, "invalid_transcript");
+  assert.equal(record.consistencyFindings.some((item) => item.code === "nonverified_outcome_has_stats"), true);
 });
