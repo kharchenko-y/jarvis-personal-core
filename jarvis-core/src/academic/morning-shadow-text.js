@@ -8,6 +8,7 @@ export function renderAcademicMorningShadowText(model, {
   lines.push(`Jarvis Morning Shadow - ${formatDateOnly(model.generatedAtUnix, locale, timeZone)}`);
   lines.push(`Academic: ${model.academicHealth || model.health} | Freshness: ${model.freshness}${model.freshnessPolicyId ? ` (${model.freshnessPolicyId})` : ""}`);
   lines.push(calendarHealthLine(model));
+  lines.push(`Manual: ${model.manualHealth || "not_connected"}`);
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
 
   if (model.schedule) {
@@ -17,6 +18,8 @@ export function renderAcademicMorningShadowText(model, {
   if (model.referenceSchedule) {
     renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
   }
+
+  renderManualCommitments(lines, model.manualCommitments, locale, timeZone);
 
   lines.push("");
   lines.push("Next actions:");
@@ -80,6 +83,34 @@ function calendarHealthLine(model) {
   return `Calendar: ${model.calendarHealth || "limited"} | Freshness: ${model.calendarFreshness.state}${policy}`;
 }
 
+function renderManualCommitments(lines, manual, locale, timeZone) {
+  if (!manual) return;
+  if ((manual.required || []).length > 0) {
+    lines.push("");
+    lines.push("Confirmed commitments:");
+    for (const item of manual.required) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
+    if (manual.totalRequired > manual.required.length) {
+      lines.push(`  ... ${manual.totalRequired - manual.required.length} more required commitments not shown.`);
+    }
+  }
+  if ((manual.optional || []).length > 0) {
+    lines.push("");
+    lines.push("Optional commitments:");
+    for (const item of manual.optional) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
+    if (manual.totalOptional > manual.optional.length) {
+      lines.push(`  ... ${manual.totalOptional - manual.optional.length} more optional commitments not shown.`);
+    }
+  }
+  if ((manual.unknownObligation || []).length > 0) {
+    lines.push("");
+    lines.push("Unclassified commitments:");
+    for (const item of manual.unknownObligation) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
+    if (manual.totalUnknownObligation > manual.unknownObligation.length) {
+      lines.push(`  ... ${manual.totalUnknownObligation - manual.unknownObligation.length} more unclassified commitments not shown.`);
+    }
+  }
+}
+
 function renderSchedule(lines, heading, schedule, locale, timeZone, referenceOnly) {
   lines.push("");
   lines.push(heading);
@@ -119,6 +150,21 @@ function actionLine(item, locale, timeZone) {
     ? formatDateTime(item.timestampUnix, locale, timeZone)
     : "UNDATED";
   return `${when} | ${label} | ${item.courseName || "Unknown course"}: ${item.name || "Untitled"}`;
+}
+
+function manualCommitmentLine(item, locale, timeZone) {
+  const when = item.allDay
+    ? (item.startDate || "UNDATED")
+    : Number.isInteger(item.startsUnix)
+      ? formatDateTime(item.startsUnix, locale, timeZone)
+      : "UNDATED";
+  const end = !item.allDay && Number.isInteger(item.endsUnix) && item.endsUnix > item.startsUnix
+    ? `-${formatTimeOnly(item.endsUnix, locale, timeZone)}`
+    : "";
+  const kind = item.kind ? item.kind.toUpperCase() : "COMMITMENT";
+  const course = item.courseName ? ` | ${item.courseName}` : "";
+  const location = item.location ? ` | ${item.location}` : "";
+  return `${when}${end} | ${kind} | ${item.title || "Untitled"}${course}${location}`;
 }
 
 function calendarTimedLine(item, locale, timeZone, referenceOnly = false) {
