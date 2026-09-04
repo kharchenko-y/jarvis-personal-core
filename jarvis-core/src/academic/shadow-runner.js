@@ -1,4 +1,5 @@
 const TERMINAL_OUTCOMES = new Set(["verified", "failed", "blocked", "skipped"]);
+const STAT_FIELDS = Object.freeze(["inserted", "duplicates", "changed", "restored", "removed"]);
 
 export async function runAcademicShadowRefresh({
   initialPlan,
@@ -71,6 +72,7 @@ export async function runAcademicShadowRefresh({
         status: normalized.status,
         runId: normalized.runId,
         errorCode: normalized.errorCode,
+        stats: normalized.stats,
         replannedAfter: shouldReplan,
       });
       recordOutcome(outcome, processed, outcomes, outcomeBySource);
@@ -128,7 +130,7 @@ function validatePlan(plan) {
   if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps)) {
     throw new ShadowRunnerError("Shadow refresh plan is invalid", "invalid_shadow_refresh_plan");
   }
-  const orderBySource = new Map();
+  const sources = new Map();
   for (const [index, step] of plan.steps.entries()) {
     if (!step || typeof step !== "object" || !step.source || typeof step.source !== "string") {
       throw new ShadowRunnerError(`Shadow plan step ${index} has no source`, "invalid_shadow_refresh_plan");
@@ -136,23 +138,19 @@ function validatePlan(plan) {
     if (!Number.isInteger(step.order) || step.order < 1) {
       throw new ShadowRunnerError(`Shadow plan step ${step.source} has invalid order`, "invalid_shadow_refresh_plan");
     }
-    if (orderBySource.has(step.source)) {
+    if (sources.has(step.source)) {
       throw new ShadowRunnerError(`Shadow plan contains duplicate source ${step.source}`, "invalid_shadow_refresh_plan");
     }
-    orderBySource.set(step.source, step.order);
+    sources.set(step.source, step.order);
   }
-
   for (const step of plan.steps) {
-    if (step.dependencies !== undefined && !Array.isArray(step.dependencies)) {
-      throw new ShadowRunnerError(`Shadow plan dependencies are invalid for ${step.source}`, "invalid_shadow_refresh_plan");
-    }
     for (const dependency of step.dependencies || []) {
-      const dependencyOrder = orderBySource.get(dependency);
-      if (!Number.isInteger(dependencyOrder)) {
-        throw new ShadowRunnerError(`Shadow plan dependency ${dependency} is missing for ${step.source}`, "invalid_shadow_refresh_plan");
-      }
-      if (dependencyOrder >= step.order) {
-        throw new ShadowRunnerError(`Shadow plan dependency ${dependency} must precede ${step.source}`, "invalid_shadow_refresh_plan");
+      const dependencyOrder = sources.get(dependency);
+      if (!Number.isInteger(dependencyOrder) || dependencyOrder >= step.order) {
+        throw new ShadowRunnerError(
+          `Shadow plan dependency ${dependency} must exist before ${step.source}`,
+          "invalid_shadow_refresh_plan",
+        );
       }
     }
   }
@@ -184,10 +182,25 @@ function normalizeExecution(result, source) {
     status: result.status,
     runId: result.runId || null,
     errorCode: result.errorCode || null,
+    stats: result.status === "verified" ? normalizeStats(result.stats, source) : null,
   };
 }
 
-function freezeOutcome({ step, planRevision, status, runId = null, errorCode = null, replannedAfter = false }) {
+function normalizeStats(stats, source) {
+  if (!stats || typeof stats !== "object") {
+    throw new ShadowRunnerError(`Verified source ${source} requires ingestion stats`, "invalid_shadow_source_outcome");
+  }
+  const normalized = {};
+  for (const field of STAT_FIELDS) {
+    if (!Number.isInteger(stats[field]) || stats[field] < 0) {
+      throw new ShadowRunnerError(`Verified source ${source} has invalid stat ${field}`, "invalid_shadow_source_outcome");
+    }
+    normalized[field] = stats[field];
+  }
+  return Object.freeze(normalized);
+}
+
+function freezeOutcome({ step, planRevision, status, runId = null, errorCode = null, stats = null, replannedAfter = false }) {
   return Object.freeze({
     planRevision,
     source: step.source,
@@ -197,6 +210,7 @@ function freezeOutcome({ step, planRevision, status, runId = null, errorCode = n
     status,
     runId,
     errorCode,
+    stats,
     replannedAfter,
   });
 }
