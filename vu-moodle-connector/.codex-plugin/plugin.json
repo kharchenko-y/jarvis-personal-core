@@ -1,6 +1,6 @@
 {
   "name": "vu-moodle",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Read-only access to VU Moodle courses, changes, completion, assignments, quizzes, grades, deadlines, announcements, and files.",
   "author": { "name": "Yaroslav Kharchenko" },
   "interface": {
