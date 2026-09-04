@@ -59,7 +59,7 @@ test("multi-function surface distinguishes partial advertisement from full adver
   assert.equal(partial.discoveryStatus, "partial");
   assert.deepEqual(partial.advertisedFunctions, ["mod_wiki_get_wikis_by_courses"]);
   assert.equal(partial.missingFunctions.length, 3);
-  assert.equal(partial.auditStatus, "not_audited");
+  assert.equal(partial.auditStatus, "rejected_semantic_write_risk");
   assert.equal(partial.connectorAuthorization, "not_allowlisted");
 
   const all = discoverCandidateReadSurfaces({
@@ -67,6 +67,8 @@ test("multi-function surface distinguishes partial advertisement from full adver
   }).find((item) => item.id === "wikis");
   assert.equal(all.discoveryStatus, "advertised");
   assert.equal(all.missingFunctions.length, 0);
+  assert.equal(all.auditStatus, "rejected_semantic_write_risk");
+  assert.equal(all.connectorAuthorization, "not_allowlisted");
 });
 
 test("missing advertised function list remains unknown rather than unavailable", () => {
