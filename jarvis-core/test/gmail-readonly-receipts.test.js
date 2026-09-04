@@ -52,7 +52,7 @@ async function withStore(fn) {
   }
 }
 
-test("durable Gmail delivery receipt excludes raw hostile provider content and authority", () => {
+test("durable Gmail delivery receipt v2 excludes hostile content and unnecessary linkable metadata", () => {
   const envelope = normalizeGmailMessageEnvelope({
     message: fixture,
     matchedQueryFamilyIds: ["vu_academic"],
@@ -60,8 +60,10 @@ test("durable Gmail delivery receipt excludes raw hostile provider content and a
   const receipt = normalizeGmailDeliveryReceipt({ account: ACCOUNT, envelope });
   const serialized = JSON.stringify(receipt);
 
-  assert.equal(receipt.version, "gmail-readonly-delivery-receipt-v1");
+  assert.equal(receipt.version, "gmail-readonly-delivery-receipt-v2");
   assert.equal(receipt.provider, "gmail");
+  assert.match(receipt.deliveryKey, /^[a-f0-9]{64}$/);
+  assert.equal(receipt.receivedUnix, Math.floor(Number(fixture.internalDate) / 1000));
   assert.equal(receipt.contentTrust, "untrusted");
   assert.equal(receipt.instructionAuthority, "none");
   assert.equal(receipt.externalWriteAuthorized, false);
@@ -75,8 +77,12 @@ test("durable Gmail delivery receipt excludes raw hostile provider content and a
   assert.equal(receipt.attachmentsDownloaded, false);
   assert.equal(receipt.absenceClaimAllowed, false);
   assert.equal(receipt.teamsAbsenceClaimAllowed, false);
-  assert.equal(typeof receipt.providerMessageIdHash, "string");
-  assert.equal(receipt.providerMessageIdHash.length, 64);
+
+  for (const removedField of [
+    "providerMessageIdHash", "threadIdHash", "internetMessageIdHash", "subjectHash", "senderDomain",
+  ]) {
+    assert.equal(removedField in receipt, false, `${removedField} must not be durable`);
+  }
 
   for (const forbidden of [
     fixture.id,
@@ -195,7 +201,7 @@ test("degraded Gmail enumeration does not advance checkpoint and marks the mater
   });
 });
 
-test("same Gmail delivery id with changed immutable receipt data fails closed without checkpoint corruption", async () => {
+test("same Gmail delivery id with changed immutable provider received time fails closed without checkpoint corruption", async () => {
   await withStore(async ({ store }) => {
     const state = { mode: "one", messageOverrides: {} };
     let nowMs = BASE_UNIX * 1000;
@@ -209,13 +215,7 @@ test("same Gmail delivery id with changed immutable receipt data fails closed wi
 
     await runIngestion({ store, adapter, config, logger, scope: SCOPE });
     const beforeCheckpoint = store.getCheckpoint({ sourceType: "gmail", sourceAccount: ACCOUNT, scope: SCOPE });
-    const changed = cloneFixture();
-    changed.payload.headers = changed.payload.headers.map((header) => (
-      String(header.name).toLowerCase() === "subject"
-        ? { ...header, value: "Different immutable subject" }
-        : header
-    ));
-    state.messageOverrides = changed;
+    state.messageOverrides = { internalDate: String(Number(fixture.internalDate) + 1000) };
     nowMs += 300_000;
 
     await assert.rejects(
@@ -225,6 +225,22 @@ test("same Gmail delivery id with changed immutable receipt data fails closed wi
     const afterCheckpoint = store.getCheckpoint({ sourceType: "gmail", sourceAccount: ACCOUNT, scope: SCOPE });
     assert.deepEqual(afterCheckpoint.cursor, beforeCheckpoint.cursor);
   });
+});
+
+test("subject, sender, thread and Message-ID changes no longer create durable receipt differences", () => {
+  const originalEnvelope = normalizeGmailMessageEnvelope({ message: fixture, matchedQueryFamilyIds: ["vu_academic"] });
+  const changed = cloneFixture({ threadId: `${fixture.threadId}-different` });
+  changed.payload.headers = changed.payload.headers.map((header) => {
+    const name = String(header.name).toLowerCase();
+    if (name === "subject") return { ...header, value: "Completely different subject" };
+    if (name === "from") return { ...header, value: "Different Person <different@example.test>" };
+    if (name === "message-id") return { ...header, value: "<different@example.test>" };
+    return header;
+  });
+  const changedEnvelope = normalizeGmailMessageEnvelope({ message: changed, matchedQueryFamilyIds: ["teams_missed_activity"] });
+  const original = normalizeGmailDeliveryReceipt({ account: ACCOUNT, envelope: originalEnvelope });
+  const later = normalizeGmailDeliveryReceipt({ account: ACCOUNT, envelope: changedEnvelope });
+  assert.deepEqual(later, original);
 });
 
 test("Gmail World State ingestion CLI passes Node syntax check without provider execution", async () => {
