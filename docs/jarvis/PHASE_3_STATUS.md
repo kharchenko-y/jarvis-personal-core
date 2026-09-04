@@ -1,62 +1,61 @@
 # Jarvis — Phase 3 Status
 
-Status: **shadow preparation in progress**  
+Status: **first read-only shadow runner proof pending**  
 Started: **2026-09-04**
 
 ## Goal
 
 Build the academic vertical slice in **shadow mode**: Jarvis should produce a useful, source-linked academic brief alongside the established workflow without replacing it, without external writes and without fabricating certainty where source coverage is missing.
 
-## Entry state
+## Verified Phase 3 baseline
 
-Phase 3 starts from a verified Phase 2 state foundation:
+The 2026-09-04 morning Windows checkpoint verified:
 
-- schema v3 replay/rebuild proven;
-- 168/168 Windows tests at the phase-entry checkpoint;
-- replay digest stable across freshness-only reads;
-- verified local backup/restore;
-- query-time `academic-v1` freshness;
-- eight established Moodle World State scopes;
-- deterministic Academic Brief;
-- runtime capability learning and explicit source limitations.
+- 48/48 VU Moodle connector tests;
+- 193/193 Core tests;
+- 241/241 total tests;
+- schema v3 replay digest still matched across all 8 established Moodle scopes / 227 current entities;
+- dry-run shadow planner;
+- race-guarded shadow evidence snapshot;
+- deterministic Morning Shadow text;
+- workload freshness correctly expired after the overnight TTL window;
+- planner recommended exactly 6 refreshes, while keeping 2 sources fresh;
+- no World State write occurred during offline planning/evidence/rendering;
+- Core remained in halt/network=false after the checkpoint.
 
-See `PHASE_2_STATUS.md` for the acceptance matrix and carried debt.
+The verified morning plan showed required refreshes for assignments, submissions and quizzes, optional refreshes for completion, announcements and course updates, while capabilities and courses remained fresh. Grades remained runtime-denied and Moodle upcoming calendar remained unavailable.
 
 ## Current implementation
 
-### Proven before Phase 3
+### Verified on Windows
 
-The existing Academic Brief already combines:
+- shared effective capability view;
+- `academic-v1` per-source freshness;
+- pure shadow refresh planner with source order, dependency metadata and replan boundaries;
+- offline `current:moodle:shadow-plan`;
+- shadow evaluator hard gates;
+- semantic vs audit evidence fingerprints;
+- delivery candidate/suppression policy with `externalWriteAuthorized=false`;
+- evidence-backed shadow run-record model;
+- race-guarded shadow evidence snapshot;
+- deterministic Morning Shadow brief/text;
+- Google Calendar registry, occurrence and schedule/conflict contracts on fixtures, including Europe/Vilnius DST semantics;
+- academic email commitment normalizer on fixtures with source evidence validation and no body retention.
 
-- active courses;
-- assignments and effective deadlines;
-- submission states;
-- quizzes;
-- activity-completion signal;
-- announcements signal;
-- rolling course-update signal;
-- source conflicts;
-- provider/runtime capability limitations;
-- per-source query-time freshness.
+No live Google Calendar or Gmail read has been performed.
 
-### New Phase 3 shadow-preparation code
+### New code awaiting the next Windows proof
 
-Unverified on Windows after the phase boundary:
-
-- shared effective capability view for all local consumers;
-- pure academic shadow refresh planner;
-- deterministic source order and dependency metadata;
-- explicit dry-run policy (`executionAuthorized=false`);
-- per-source `skip`, `refresh`, `blocked` decisions;
-- replan boundaries after capabilities, courses and assignments refresh;
-- offline `current:moodle:shadow-plan` CLI;
-- `SHADOW_OPERATION.md` contract.
-
-No automatic network runner has been enabled.
+- assignment refresh is now local-first and no longer rereads Moodle courses;
+- assignment refresh capability-gates `assignments` and fails closed on malformed provider shape;
+- submission refresh capability-gates `assignment_status`;
+- dependency-aware shadow refresh orchestrator with bounded replan revisions;
+- dependency order is validated before any provider execution;
+- Moodle shadow source executor reuses the existing audited `ingest-moodle-*` CLIs and their real Core run IDs;
+- read-only runner requires all three gates: `read_only`, network=true and explicit `--apply-read-only`;
+- runner captures before/after evidence, replans at boundaries, evaluates the final Brief, emits a run transcript and never authorizes delivery or any external write.
 
 ## Shadow source order
-
-Planned order:
 
 1. source capabilities;
 2. courses;
@@ -67,7 +66,7 @@ Planned order:
 7. announcements;
 8. course updates.
 
-The planner is advisory only. A future runner must replan after capability/course/assignment changes and stop downstream work when a required prerequisite fails.
+A successful refresh of capabilities, courses or assignments is a replan boundary. Already processed sources are never repeated in the same shadow run. A failed/blocked prerequisite prevents only dependent sources; unrelated sources may continue.
 
 ## Explicit blocked coverage
 
@@ -83,21 +82,36 @@ Status: advertised by provider, but effective `runtime_denied` after a real `nop
 
 Consequence: no automatic retries until capability evidence changes.
 
+## First runner proof gate
+
+The first live runner proof must:
+
+- run the full test suite first;
+- use only the existing VU Moodle read-only token;
+- execute only plan-approved Moodle reads;
+- perform no Google Calendar/Gmail reads;
+- perform no external writes;
+- refresh assignments from the verified local course projection without an extra course-list read;
+- replan after the assignment refresh;
+- record real source run IDs;
+- return to `halt` and network=false in the parent PowerShell session even if a source fails;
+- finish with replay matched, zero active locks and a truthful final freshness state.
+
 ## Phase 3 work still required
 
 ### Shadow orchestration
 
-- Windows-verify the dry-run planner when convenient.
-- Implement the read-only runner only after planner verification.
-- Record one shadow-run summary containing plan decisions, executed run IDs, source outcomes and before/after freshness.
-- Preserve fail-closed prerequisite behavior.
+- complete the first runner proof above;
+- record exact source outcomes, plan revisions and before/after semantic evidence;
+- observe at least one later morning and evening shadow run;
+- add persistent shadow-run history only if the evidence model proves useful; do not create a parallel mutable World State.
 
 ### Cross-source academic integration
 
-- Gmail academic commitment extraction with minimal body retention and message evidence locators.
-- Google Calendar read integration.
-- recurrence/timezone handling and Europe/Vilnius DST fixtures.
-- reconciliation between Moodle, mail and calendar facts without silent source override.
+- connect Google Calendar read-only after a separate integration gate;
+- connect Gmail read-only after a separate integration gate;
+- reconcile Moodle, mail and calendar facts without silent source override;
+- keep calendar busy time separate from academic action-required work.
 
 ### Evaluation
 
@@ -105,20 +119,12 @@ Consequence: no automatic retries until capability evidence changes.
 - track missed known deadlines/events;
 - track false urgency and fabricated absence;
 - confirm deterministic fallback remains useful without LLM reasoning;
-- observe at least one real morning and evening shadow execution;
 - collect explicit user rating/correction before replacement.
 
 ## Replacement gate
 
 Phase 3 does **not** authorize replacement of the established report or automations.
 
-Replacement requires all of:
+Replacement requires stable shadow runs, no important unexplained academic misses in the evaluation set, explicit source limitations, controlled duplicate delivery, real morning/evening observation and an explicit user decision.
 
-- stable shadow runs;
-- no important known academic event missed in the evaluation set;
-- explicit source limitations;
-- controlled duplicate delivery;
-- real morning/evening observation;
-- explicit user decision to replace the previous workflow.
-
-Until then, the rollback strategy is trivial: stop/ignore the shadow Core and leave the established workflow unchanged.
+Until then, rollback remains trivial: stop/ignore the shadow path and leave the established workflow unchanged.
