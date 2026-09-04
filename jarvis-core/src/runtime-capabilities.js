@@ -14,6 +14,7 @@ export const CAPABILITY_RUNTIME_SCOPES = Object.freeze({
   books: "course_books",
   h5p_activities: "course_h5p_activities",
   scorm_packages: "course_scorm_packages",
+  feedback_forms: "course_feedback_forms",
 });
 
 const DETERMINISTIC_DENIAL_CODES = new Set(["nopermissions"]);
