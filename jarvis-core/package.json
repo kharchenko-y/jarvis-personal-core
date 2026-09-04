@@ -49,7 +49,7 @@
     "current:moodle:quizzes": "node src/cli/current-moodle-quizzes.js",
     "current:moodle:submissions": "node src/cli/current-moodle-submission-states.js",
     "current:moodle:work": "node src/cli/current-moodle-work.js",
-    "shadow:moodle:run": "node src/cli/run-moodle-shadow.js --apply-read-only",
+    "shadow:moodle:run": "node src/cli/run-moodle-shadow.js",
     "status": "node src/cli/status.js"
   }
 }
