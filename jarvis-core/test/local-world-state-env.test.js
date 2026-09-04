@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildReplayChildEnvironment } from "../../scripts/gates/local-world-state-env.mjs";
+import {
+  buildReplayChildEnvironment,
+  resolveDisposableActionsWorkspace,
+} from "../../scripts/gates/local-world-state-env.mjs";
 
 test("replay child env strips verifier-only Jarvis variables, write flags, and provider secrets", () => {
   const parent = {
@@ -58,5 +61,37 @@ test("replay child env rejects malformed inputs", () => {
   assert.throws(
     () => buildReplayChildEnvironment({}, { dbPath: "C:\\state\\world.sqlite", providerSecretNames: [42] }),
     /providerSecretNames/,
+  );
+});
+
+test("manual verifier does not treat the trusted checkout as a disposable Actions workspace", () => {
+  const parent = {
+    GITHUB_ACTIONS: "false",
+    GITHUB_WORKSPACE: "C:\\repo",
+  };
+  let realpathCalls = 0;
+  const workspace = resolveDisposableActionsWorkspace(parent, {
+    realpath: (value) => {
+      realpathCalls += 1;
+      return value;
+    },
+  });
+
+  assert.equal(workspace, null);
+  assert.equal(realpathCalls, 0);
+});
+
+test("GitHub Actions verifier preserves the disposable workspace boundary", () => {
+  const workspace = resolveDisposableActionsWorkspace({
+    GITHUB_ACTIONS: "true",
+    GITHUB_WORKSPACE: "C:\\runner\\_work\\repo\\repo",
+  }, {
+    realpath: (value) => `resolved:${value}`,
+  });
+
+  assert.equal(workspace, "resolved:C:\\runner\\_work\\repo\\repo");
+  assert.throws(
+    () => resolveDisposableActionsWorkspace({ GITHUB_ACTIONS: "true" }),
+    /GITHUB_WORKSPACE/,
   );
 });

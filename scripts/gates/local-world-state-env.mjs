@@ -28,3 +28,25 @@ export function buildReplayChildEnvironment(parentEnv, {
 
   return env;
 }
+
+export function resolveDisposableActionsWorkspace(parentEnv, {
+  realpath = (value) => value,
+} = {}) {
+  if (!parentEnv || typeof parentEnv !== "object") {
+    throw new TypeError("parentEnv must be an environment object");
+  }
+  if (typeof realpath !== "function") {
+    throw new TypeError("realpath must be a function");
+  }
+
+  // The repository checkout is disposable only while GitHub Actions is
+  // actually executing. A trusted interactive checkout may intentionally keep
+  // its real World State under the repository's ignored data/ directory.
+  if (parentEnv.GITHUB_ACTIONS !== "true") return null;
+
+  const workspace = parentEnv.GITHUB_WORKSPACE;
+  if (typeof workspace !== "string" || workspace.length === 0) {
+    throw new TypeError("GITHUB_WORKSPACE is required in GitHub Actions");
+  }
+  return realpath(workspace);
+}

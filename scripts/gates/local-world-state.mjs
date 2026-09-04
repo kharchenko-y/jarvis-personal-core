@@ -5,7 +5,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { buildReplayChildEnvironment } from "./local-world-state-env.mjs";
+import {
+  buildReplayChildEnvironment,
+  resolveDisposableActionsWorkspace,
+} from "./local-world-state-env.mjs";
 
 const EXPECTED_SCHEMA_VERSION = 3;
 const MIN_NODE_MAJOR = 22;
@@ -249,8 +252,8 @@ async function main() {
     }
 
     const dbPath = realpathSync(configuredPath);
-    const workspace = process.env.GITHUB_WORKSPACE ? realpathSync(process.env.GITHUB_WORKSPACE) : repoRoot;
-    if (isInside(workspace, dbPath)) {
+    const workspace = resolveDisposableActionsWorkspace(process.env, { realpath: realpathSync });
+    if (workspace && isInside(workspace, dbPath)) {
       fail("local_db_inside_runner_workspace", "Real World State database must live outside the disposable Actions workspace.");
     }
 
