@@ -71,11 +71,21 @@ function fail(code, message) {
   throw error;
 }
 
+function verifyCommand() {
+  if (process.platform === "win32") {
+    return {
+      executable: process.env.ComSpec || "cmd.exe",
+      args: ["/d", "/s", "/c", "npm.cmd run verify"],
+    };
+  }
+  return { executable: "npm", args: ["run", "verify"] };
+}
+
 function runVerify() {
-  const npmExecutable = process.platform === "win32" ? "npm.cmd" : "npm";
+  const command = verifyCommand();
 
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(npmExecutable, ["run", "verify"], {
+    const child = spawn(command.executable, command.args, {
       cwd: repoRoot,
       env: {
         ...process.env,

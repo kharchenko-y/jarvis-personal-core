@@ -7,7 +7,7 @@
     "jarvis-core"
   ],
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.16.0"
   },
   "scripts": {
     "check": "npm run check --workspace vu-moodle-connector && npm run check --workspace jarvis-core",
