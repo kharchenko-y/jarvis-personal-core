@@ -27,6 +27,8 @@ export const READ_ONLY_FUNCTIONS = new Set([
   "mod_scorm_get_scorm_scoes",
   "mod_feedback_get_feedbacks_by_courses",
   "mod_feedback_get_items",
+  "mod_data_get_databases_by_courses",
+  "mod_data_get_fields",
 ]);
 
 export class MoodleError extends Error {
@@ -210,6 +212,12 @@ export class MoodleClient {
   }
   async getFeedbackItems(feedbackId, courseId = 0) {
     return this.call("mod_feedback_get_items", { feedbackid: feedbackId, courseid: courseId });
+  }
+  async listDatabases(courseIds = []) {
+    return this.call("mod_data_get_databases_by_courses", { courseids: courseIds });
+  }
+  async getDatabaseFields(databaseId) {
+    return this.call("mod_data_get_fields", { databaseid: databaseId });
   }
 
   async downloadFile(fileUrl) {
