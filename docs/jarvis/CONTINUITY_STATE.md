@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: moodle_wave2_h5p_live_verified
+status: moodle_wave2_scorm_live_verified
 
 verified_environment:
   repository: MarilynMonroe11/jarvis-personal-core
@@ -14,29 +14,29 @@ verified_environment:
   connector: VU Moodle 0.1.12 audited read-only
 
 verified_code_baseline:
-  checkpoint_commit: bbbb9cb956f72b16867cf372237b7893e1946311
-  connector_tests: 77
-  core_tests: 385
-  tests_total: 462
+  checkpoint_commit: 87aafbbaae4f74830ddccb4d5df1501a1a06d2f0
+  connector_tests: 80
+  core_tests: 386
+  tests_total: 466
   windows_result: pass
-  note: Narrow H5P authorization package passed full Windows verification before the live provider proof. H5P was the only newly allowlisted Wave-2 function; eight other Wave-2 functions remained blocked.
+  note: Narrow SCORM authorization package passed full Windows verification before the live provider proof. H5P and SCORM were the only provider-authorized Wave-2 surfaces; SCORM user-tracking functions and all remaining Wave-2 surfaces stayed blocked.
 
 verified_world_state:
   schema_version: 3
   integrity: ok
-  runs: 29
+  runs: 30
   events: 343
-  checkpoints: 14
+  checkpoints: 15
   current_entities: 298
-  projection_scopes: 14
-  scope_commits: 21
+  projection_scopes: 15
+  scope_commits: 22
   stale_scopes: 0
   active_locks: 0
   replay_matched: true
-  replay_digest: 409a129be90cc3983269ed3d25e4de7c22802efab63bfc1a06cba684c52ff9fa
+  replay_digest: b4bd6c914c882afe8042afb5875879221dcdffb6933b8531dd408515aef91d7b
   parent_mode: halt
   parent_network: false
-  note: Run 28 is the intentional safe_mode_halt audit record from the offline executable-path proof. Run 29 is the first live H5P provider read.
+  note: Run 29 is the live H5P provider read. Run 30 is the live SCORM provider read. The SCORM halt-path proof used a disposable DB copy and did not alter the primary run history.
 
 first_live_shadow:
   shadow_run_id: 7a12319b-8471-4ee5-b64f-b7ea11a5ace6
@@ -110,8 +110,14 @@ maximum_context:
       count: 0
       privacy_boundary: activity discovery only; no attempts or result records
     scorm_packages:
-      contract_ready: true
-      authorization: blocked
+      discovery: advertised
+      audit: audited_safe_read
+      authorization: allowlisted
+      runtime: verified_empty
+      scope: course_scorm_packages
+      live_run_id: f0ba01c8-4a9e-4e28-9c1f-1d685892a9e2
+      count: 0
+      privacy_boundary: package/SCO structure only; launch, extradata, attempts and user tracking excluded
     feedback_forms:
       contract_ready: true
       authorization: blocked
@@ -121,7 +127,7 @@ maximum_context:
     choices:
       contract_ready: true
       authorization: blocked
-    rule: H5P proof does not authorize any peer Wave-2 surface.
+    rule: H5P and SCORM proofs do not authorize peer Wave-2 surfaces.
 
   blocked_or_constrained:
     forum_replies: rejected_semantic_write_risk because provider read can mark posts read
@@ -170,6 +176,7 @@ email_state:
   live_gmail_ingestion: not_started
   content_trust: untrusted
   instruction_authority: none
+  parallel_assignment: Gmail read-only acquisition + health contract v1 requested in second chat; handoff pending
 
 teams_state:
   direct_graph_constraint: VU tenant/admin policy may block direct access
@@ -178,13 +185,15 @@ teams_state:
   teams_coverage_v1: fixture-verified
   no_new_message_claim: forbidden unless an authoritative complete path covers the relevant scope
   live_ingestion: not_started
-  research_handoff:
-    branch: research/expansion
-    last_reported_head: 345f37d98ac54cdc5a6a092fc6cc3b997daaa450
-    teams_missed_activity_email_bridge_v1: offline contract package complete on research branch
-    isolated_tests: 9_passed
+  clean_integration_package:
+    branch: integration/teams-mail-bridge-v1
+    base_main: 97af5189f9fd339bd48477b173fa639ed0e38053
+    head: 814b7e10cc1fa384e12220610b0e7bab7c7fbd26
+    files: 5
+    linux_verify: 74 connector + 394 core = 468 total pass
     windows_verified: false
-    integration_policy: port only reviewed artifacts onto a clean branch from current main; never merge research branch wholesale
+    provider_calls: 0
+    integration_policy: reconcile only the five reviewed files onto current main; never merge the diverged branch wholesale
 
 correlation_state:
   course_linking_v1:
@@ -212,9 +221,10 @@ verification_policy:
   - Existing production automations remain untouched during shadow development.
 
 next:
-  - Integrate the live-verified H5P gate into main by fast-forward only.
-  - Open the next narrow Wave-2 authorization package; SCORM is the preferred next candidate because its structural privacy boundary is already fixture-proven.
-  - Review and reconcile the clean Teams missed-activity mail integration branch when the parallel chat finishes it.
+  - Fast-forward the live-verified SCORM gate into main.
+  - Open the next narrow Wave-2 authorization package; Feedback is the preferred next candidate.
+  - Reconcile the five-file Teams missed-activity mail package onto the fresh main and Windows-verify it offline before any Gmail live acquisition.
+  - Review the Gmail read-only acquisition/health handoff from the parallel chat when ready.
   - Bootstrap Google Calendar local read-only connection after the current Moodle gate sequence reaches a stable checkpoint.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local gate.
 
