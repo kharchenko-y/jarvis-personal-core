@@ -46,78 +46,33 @@ export function createGoogleOAuthAccessTokenProvider({
   }
 
   let cached = null;
+  let refreshInFlight = null;
+
   return async () => {
     const now = nowImpl();
     if (cached && now < cached.refreshAt) return cached.accessToken;
+    if (refreshInFlight) return refreshInFlight;
 
-    const secrets = [clientSecret, refreshToken, cached?.accessToken].filter(Boolean);
-    const body = new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-      grant_type: "refresh_token",
+    refreshInFlight = refreshAccessToken({
+      clientId,
+      clientSecret,
+      refreshToken,
+      cached,
+      fetchImpl,
+      nowImpl,
+      timeoutMs,
+      maxRetries,
+      retryBaseDelayMs,
+      refreshSkewMs,
+      sleepImpl,
+    }).then((next) => {
+      cached = next.cached;
+      return next.accessToken;
+    }).finally(() => {
+      refreshInFlight = null;
     });
 
-    let response;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      try {
-        response = await fetchImpl(GOOGLE_TOKEN_ENDPOINT, {
-          method: "POST",
-          headers: {
-            accept: "application/json",
-            "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
-          },
-          body,
-          redirect: "error",
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (cause) {
-        if (attempt < maxRetries) {
-          await sleepImpl(retryDelay(attempt, null, retryBaseDelayMs));
-          continue;
-        }
-        throw new GoogleOAuthTokenError(
-          "Could not reach Google OAuth token endpoint",
-          cause?.name === "TimeoutError" ? "timeout" : "network_error",
-          cause,
-        );
-      }
-      if (response.ok || !RETRYABLE_STATUS.has(response.status) || attempt === maxRetries) break;
-      await sleepImpl(retryDelay(attempt, response.headers.get("retry-after"), retryBaseDelayMs));
-    }
-
-    const payload = await readJsonResponse(response, secrets);
-    if (!response.ok) {
-      const providerCode = typeof payload?.error === "string" ? payload.error : null;
-      const providerMessage = typeof payload?.error_description === "string"
-        ? payload.error_description
-        : `Google OAuth returned HTTP ${response.status}`;
-      const message = sanitize(providerMessage, secrets);
-      if (providerCode === "invalid_grant" || response.status === 401) {
-        throw new GoogleOAuthTokenError(message, "authentication_required");
-      }
-      if (providerCode === "invalid_client" || response.status === 403) {
-        throw new GoogleOAuthTokenError(message, "permission_denied");
-      }
-      if (response.status === 429) throw new GoogleOAuthTokenError(message, "rate_limited");
-      throw new GoogleOAuthTokenError(message, "token_refresh_failed");
-    }
-
-    const newAccessToken = payload?.access_token;
-    const expiresIn = Number(payload?.expires_in);
-    const tokenType = payload?.token_type;
-    if (typeof newAccessToken !== "string" || newAccessToken.length < 8
-      || !Number.isFinite(expiresIn) || expiresIn <= 0
-      || (tokenType && String(tokenType).toLowerCase() !== "bearer")) {
-      throw new GoogleOAuthTokenError("Google OAuth returned an invalid access token response", "invalid_response");
-    }
-
-    const expiresAt = nowImpl() + Math.floor(expiresIn * 1000);
-    cached = Object.freeze({
-      accessToken: newAccessToken,
-      refreshAt: Math.max(nowImpl(), expiresAt - refreshSkewMs),
-    });
-    return newAccessToken;
+    return refreshInFlight;
   };
 }
 
@@ -130,6 +85,90 @@ export function createGoogleOAuthAccessTokenProviderFromEnv(env = process.env, o
     refreshToken: env.GOOGLE_CALENDAR_REFRESH_TOKEN || null,
     ...options,
   });
+}
+
+async function refreshAccessToken({
+  clientId,
+  clientSecret,
+  refreshToken,
+  cached,
+  fetchImpl,
+  nowImpl,
+  timeoutMs,
+  maxRetries,
+  retryBaseDelayMs,
+  refreshSkewMs,
+  sleepImpl,
+}) {
+  const secrets = [clientSecret, refreshToken, cached?.accessToken].filter(Boolean);
+  const body = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: refreshToken,
+    grant_type: "refresh_token",
+  });
+
+  let response;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      response = await fetchImpl(GOOGLE_TOKEN_ENDPOINT, {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+        },
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (cause) {
+      if (attempt < maxRetries) {
+        await sleepImpl(retryDelay(attempt, null, retryBaseDelayMs));
+        continue;
+      }
+      throw new GoogleOAuthTokenError(
+        "Could not reach Google OAuth token endpoint",
+        cause?.name === "TimeoutError" ? "timeout" : "network_error",
+        cause,
+      );
+    }
+    if (response.ok || !RETRYABLE_STATUS.has(response.status) || attempt === maxRetries) break;
+    await sleepImpl(retryDelay(attempt, response.headers.get("retry-after"), retryBaseDelayMs));
+  }
+
+  const payload = await readJsonResponse(response, secrets);
+  if (!response.ok) {
+    const providerCode = typeof payload?.error === "string" ? payload.error : null;
+    const providerMessage = typeof payload?.error_description === "string"
+      ? payload.error_description
+      : `Google OAuth returned HTTP ${response.status}`;
+    const message = sanitize(providerMessage, secrets);
+    if (providerCode === "invalid_grant" || response.status === 401) {
+      throw new GoogleOAuthTokenError(message, "authentication_required");
+    }
+    if (providerCode === "invalid_client" || response.status === 403) {
+      throw new GoogleOAuthTokenError(message, "permission_denied");
+    }
+    if (response.status === 429) throw new GoogleOAuthTokenError(message, "rate_limited");
+    throw new GoogleOAuthTokenError(message, "token_refresh_failed");
+  }
+
+  const newAccessToken = payload?.access_token;
+  const expiresIn = Number(payload?.expires_in);
+  const tokenType = payload?.token_type;
+  if (typeof newAccessToken !== "string" || newAccessToken.length < 8
+    || !Number.isFinite(expiresIn) || expiresIn <= 0
+    || (tokenType && String(tokenType).toLowerCase() !== "bearer")) {
+    throw new GoogleOAuthTokenError("Google OAuth returned an invalid access token response", "invalid_response");
+  }
+
+  const now = nowImpl();
+  const expiresAt = now + Math.floor(expiresIn * 1000);
+  const nextCached = Object.freeze({
+    accessToken: newAccessToken,
+    refreshAt: Math.max(now, expiresAt - refreshSkewMs),
+  });
+  return Object.freeze({ accessToken: newAccessToken, cached: nextCached });
 }
 
 async function readJsonResponse(response, secrets) {
