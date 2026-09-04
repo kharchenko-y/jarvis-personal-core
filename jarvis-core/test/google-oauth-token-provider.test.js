@@ -64,6 +64,58 @@ test("refresh flow sends credentials only in POST body and caches access token i
   assert.equal(body.get("grant_type"), "refresh_token");
 });
 
+test("concurrent token requests share one in-flight refresh exchange", async () => {
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const provider = createGoogleOAuthAccessTokenProvider({
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    refreshToken: REFRESH_TOKEN,
+    maxRetries: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      await gate;
+      return jsonResponse({ access_token: "single-flight-access-token", expires_in: 3600, token_type: "Bearer" });
+    },
+  });
+
+  const first = provider();
+  const second = provider();
+  const third = provider();
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  release();
+  assert.deepEqual(await Promise.all([first, second, third]), [
+    "single-flight-access-token",
+    "single-flight-access-token",
+    "single-flight-access-token",
+  ]);
+  assert.equal(calls, 1);
+});
+
+test("failed in-flight refresh clears the single-flight lock so a later request can recover", async () => {
+  let calls = 0;
+  const provider = createGoogleOAuthAccessTokenProvider({
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    refreshToken: REFRESH_TOKEN,
+    maxRetries: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return jsonResponse({ error: "temporarily_unavailable" }, 503);
+      return jsonResponse({ access_token: "recovered-after-failure", expires_in: 3600, token_type: "Bearer" });
+    },
+  });
+
+  const pair = await Promise.allSettled([provider(), provider()]);
+  assert.equal(calls, 1);
+  assert.equal(pair.every((item) => item.status === "rejected"), true);
+  assert.equal(pair[0].reason.code, "token_refresh_failed");
+  assert.equal(await provider(), "recovered-after-failure");
+  assert.equal(calls, 2);
+});
+
 test("cached token is refreshed near expiry", async () => {
   let calls = 0;
   let now = 1_000_000;
