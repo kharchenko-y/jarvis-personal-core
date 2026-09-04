@@ -1,6 +1,11 @@
 export function buildAcademicMorningShadowBrief({
   academicBrief,
   calendarSchedule = null,
+  calendarReferenceSchedule = null,
+  calendarFreshness = null,
+  calendarLimitations = [],
+  calendarRolePolicyId = null,
+  calendarRoles = [],
   maxActions = 3,
   maxAnnouncements = 3,
   maxCalendarItems = 6,
@@ -10,6 +15,10 @@ export function buildAcademicMorningShadowBrief({
   if (!Number.isInteger(maxAnnouncements) || maxAnnouncements < 0 || maxAnnouncements > 10) throw new RangeError("maxAnnouncements must be between 0 and 10");
   if (!Number.isInteger(maxCalendarItems) || maxCalendarItems < 0 || maxCalendarItems > 20) throw new RangeError("maxCalendarItems must be between 0 and 20");
   if (calendarSchedule !== null && typeof calendarSchedule !== "object") throw new TypeError("calendarSchedule must be an object or null");
+  if (calendarReferenceSchedule !== null && typeof calendarReferenceSchedule !== "object") throw new TypeError("calendarReferenceSchedule must be an object or null");
+  if (calendarFreshness !== null && typeof calendarFreshness !== "object") throw new TypeError("calendarFreshness must be an object or null");
+  if (!Array.isArray(calendarLimitations)) throw new TypeError("calendarLimitations must be an array");
+  if (!Array.isArray(calendarRoles)) throw new TypeError("calendarRoles must be an array");
 
   const dated = (academicBrief.nextItems || []).map((item) => ({ ...item, sourceQueue: "dated" }));
   const undated = (academicBrief.undatedActions || []).map((item) => ({ ...item, sourceQueue: "undated" }));
@@ -20,19 +29,29 @@ export function buildAcademicMorningShadowBrief({
     "closing_within_24h",
   ].includes(item.timing));
 
-  const health = deriveHealth(academicBrief);
-  const limitations = [...(academicBrief.limitations || [])];
+  const academicHealth = deriveAcademicHealth(academicBrief);
+  const calendarHealth = deriveCalendarHealth(calendarFreshness, calendarLimitations);
+  const limitations = [
+    ...(academicBrief.limitations || []),
+    ...calendarLimitations,
+  ];
   const announcements = (academicBrief.recentAnnouncements || []).slice(0, maxAnnouncements);
   const conflicts = [...(academicBrief.sourceConflicts || [])];
   const schedule = compactSchedule(calendarSchedule, maxCalendarItems);
+  const referenceSchedule = compactSchedule(calendarReferenceSchedule, maxCalendarItems);
 
   return Object.freeze({
-    version: "morning-shadow-v1",
+    version: "morning-shadow-v2",
     generatedAtUnix: academicBrief.generatedAtUnix,
     horizonDays: academicBrief.horizonDays,
     freshness: academicBrief.freshness,
     freshnessPolicyId: academicBrief.freshnessPolicyId || null,
-    health,
+    health: academicHealth,
+    academicHealth,
+    calendarHealth,
+    calendarFreshness: compactCalendarFreshness(calendarFreshness),
+    calendarRolePolicyId: calendarRolePolicyId || null,
+    calendarRoles: Object.freeze([...calendarRoles]),
     summary: Object.freeze({
       activeCourses: academicBrief.summary?.activeCourses ?? 0,
       actionRequired: academicBrief.summary?.actionRequired ?? 0,
@@ -46,8 +65,11 @@ export function buildAcademicMorningShadowBrief({
       calendarTimedVisible: calendarSchedule?.summary?.timedVisible ?? null,
       calendarAllDayVisible: calendarSchedule?.summary?.allDayVisible ?? null,
       calendarTimedConflicts: calendarSchedule?.summary?.timedConflicts ?? null,
+      calendarReferenceTimedVisible: calendarReferenceSchedule?.summary?.timedVisible ?? null,
+      calendarReferenceAllDayVisible: calendarReferenceSchedule?.summary?.allDayVisible ?? null,
     }),
     schedule,
+    referenceSchedule,
     nextActions: Object.freeze(nextActions),
     urgentItems: Object.freeze(urgent),
     announcements: Object.freeze(announcements),
@@ -60,7 +82,7 @@ export function buildAcademicMorningShadowBrief({
   });
 }
 
-function deriveHealth(brief) {
+function deriveAcademicHealth(brief) {
   if (brief.freshness === "stale" || brief.freshness === "incomplete") return "degraded";
   if (brief.freshness === "expired") return "refresh_recommended";
   if ((brief.limitations || []).some((item) => item.code === "projection_stale" || item.code === "projection_uninitialized")) {
@@ -68,6 +90,24 @@ function deriveHealth(brief) {
   }
   if ((brief.limitations || []).length > 0) return "limited";
   return "healthy";
+}
+
+function deriveCalendarHealth(freshness, limitations) {
+  if (!freshness) return "not_connected";
+  if (["stale", "incomplete"].includes(freshness.state)) return "degraded";
+  if (freshness.state === "expired") return "refresh_recommended";
+  if (freshness.state !== "fresh") return "limited";
+  if ((limitations || []).length > 0) return "limited";
+  return "healthy";
+}
+
+function compactCalendarFreshness(value) {
+  if (!value || typeof value !== "object") return null;
+  return Object.freeze({
+    policyId: value.policyId || null,
+    state: value.state || "unknown",
+    evaluatedAtUnix: Number.isInteger(value.evaluatedAtUnix) ? value.evaluatedAtUnix : null,
+  });
 }
 
 function compactSchedule(calendarSchedule, maxCalendarItems) {
