@@ -1,3 +1,6 @@
+import { READ_ONLY_FUNCTIONS } from "./moodle-client.js";
+import { getMoodleSurfaceAudit } from "./surface-audit.js";
+
 const SURFACES = [
   {
     id: "forum_replies",
@@ -127,10 +130,19 @@ const SURFACES = [
   },
 ];
 
-export const MOODLE_CANDIDATE_READ_SURFACES = Object.freeze(SURFACES.map((surface) => Object.freeze({
-  ...surface,
-  functions: Object.freeze([...surface.functions]),
-})));
+export const MOODLE_CANDIDATE_READ_SURFACES = Object.freeze(SURFACES.map((surface) => {
+  const audit = getMoodleSurfaceAudit(surface.id);
+  return Object.freeze({
+    ...surface,
+    functions: Object.freeze([...surface.functions]),
+    auditStatus: audit.status,
+    auditNote: audit.note,
+    reviewedAgainst: audit.reviewedAgainst,
+    connectorAuthorization: surface.functions.every((name) => READ_ONLY_FUNCTIONS.has(name))
+      ? "allowlisted"
+      : "not_allowlisted",
+  });
+}));
 
 export function discoverCandidateReadSurfaces(site) {
   const advertised = Array.isArray(site?.functions)
@@ -158,7 +170,10 @@ export function discoverCandidateReadSurfaces(site) {
             : "not_advertised",
       advertisedFunctions: Object.freeze(advertisedFunctions),
       missingFunctions: Object.freeze(missingFunctions),
-      connectorAuthorization: "not_allowlisted",
+      auditStatus: surface.auditStatus,
+      auditNote: surface.auditNote,
+      reviewedAgainst: surface.reviewedAgainst,
+      connectorAuthorization: surface.connectorAuthorization,
       runtimeStatus: "untried",
       value: surface.value,
     });
