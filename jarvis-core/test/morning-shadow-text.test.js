@@ -142,6 +142,36 @@ test("manual required and optional commitments render in separate sections", () 
   assert.match(text, /På vei/);
 });
 
+test("dynamic source text cannot inject terminal control sequences", () => {
+  const esc = "\u001b";
+  const text = renderAcademicMorningShadowText(model({
+    referenceSchedule: {
+      timed: [{
+        eventId: "hostile",
+        summary: `${esc}[31mParticipation${esc}[0m`,
+        calendarName: `Deadlines\u0007Bell`,
+        startsUnix: Math.floor(Date.parse("2026-09-10T06:00:00Z") / 1000),
+        endsUnix: Math.floor(Date.parse("2026-09-10T06:00:00Z") / 1000),
+        pointInTime: true,
+      }],
+      allDay: [],
+      conflicts: [],
+      totalTimed: 1,
+      totalAllDay: 0,
+      totalConflicts: 0,
+    },
+    limitations: [{ message: `Source${esc}[2J limitation` }],
+    signals: {},
+    sourceConflicts: [],
+  }));
+
+  assert.equal(text.includes("\u001b"), false);
+  assert.equal(text.includes("\u0007"), false);
+  assert.match(text, /Participation/);
+  assert.match(text, /Deadlines Bell/);
+  assert.match(text, /Source \[2J limitation/);
+});
+
 test("spring DST transition renders the post-jump Vilnius time", () => {
   const unix = Math.floor(Date.parse("2026-03-29T01:30:00Z") / 1000);
   const text = renderAcademicMorningShadowText(model({
