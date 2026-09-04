@@ -11,6 +11,8 @@ function model(overrides = {}) {
     freshnessPolicyId: "academic-v1",
     calendarHealth: "not_connected",
     calendarFreshness: null,
+    manualHealth: "not_connected",
+    manualCommitments: null,
     summary: {
       actionRequired: 35,
       overdue: 0,
@@ -43,6 +45,7 @@ test("morning shadow renderer stays compact, preserves Unicode and states no-wri
   assert.match(text, /Jarvis Morning Shadow/);
   assert.match(text, /Academic: limited/);
   assert.match(text, /Calendar: not_connected/);
+  assert.match(text, /Manual: not_connected/);
   assert.match(text, /Action|required|Work: 35 action-required/i);
   assert.match(text, /På vei/);
   assert.match(text, /Course updates: 111 rolling facts/);
@@ -95,6 +98,48 @@ test("calendar reference point is rendered separately from blocking schedule", (
   assert.match(text, /Calendar reference:/);
   assert.match(text, /POINT \| Participation \| \[VU Moodle Deadlines\]/);
   assert.doesNotMatch(text, /Calendar conflicts:/);
+});
+
+test("manual required and optional commitments render in separate sections", () => {
+  const requiredStart = Math.floor(Date.parse("2026-09-11T09:00:00Z") / 1000);
+  const optionalStart = Math.floor(Date.parse("2026-09-04T10:00:00Z") / 1000);
+  const text = renderAcademicMorningShadowText(model({
+    manualHealth: "healthy",
+    manualCommitments: {
+      status: "verified",
+      required: [{
+        id: "resit-atds",
+        title: "ATDS resit",
+        kind: "resit",
+        courseName: "ATDS",
+        startsUnix: requiredStart,
+        endsUnix: requiredStart + 5_400,
+        allDay: false,
+      }],
+      optional: [{
+        id: "optional-event",
+        title: "Optional university event",
+        kind: "event",
+        startsUnix: optionalStart,
+        endsUnix: optionalStart,
+        allDay: false,
+      }],
+      unknownObligation: [],
+      totalRequired: 1,
+      totalOptional: 1,
+      totalUnknownObligation: 0,
+    },
+    signals: {},
+    sourceConflicts: [],
+    limitations: [],
+  }), { locale: "en-GB", timeZone: "Europe/Vilnius" });
+
+  assert.match(text, /Confirmed commitments:/);
+  assert.match(text, /RESIT \| ATDS resit \| ATDS/);
+  assert.match(text, /Optional commitments:/);
+  assert.match(text, /EVENT \| Optional university event/);
+  assert.match(text, /Next actions:/);
+  assert.match(text, /På vei/);
 });
 
 test("spring DST transition renders the post-jump Vilnius time", () => {
