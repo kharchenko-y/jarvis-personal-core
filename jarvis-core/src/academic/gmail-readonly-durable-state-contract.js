@@ -18,17 +18,16 @@ const HEALTH_FAILURE_CODES = new Set([
   "rate_limited", "read_contract_violation", "response_too_large", "transient_provider_error",
 ]);
 
-const RECEIPT_KEYS_V1 = [
+const RECEIPT_KEYS_V2 = [
   "absenceClaimAllowed", "attachmentsDownloaded", "contentTrust", "deliveryKey",
-  "externalWriteAuthorized", "instructionAuthority", "internetMessageIdHash", "provider",
-  "providerMessageIdHash", "rawAddressesPersisted", "rawBodyPersisted", "rawHeadersPersisted",
-  "rawHtmlPersisted", "receivedUnix", "recognitionAuthority", "semanticContentPersisted",
-  "senderDomain", "subjectHash", "teamsAbsenceClaimAllowed", "threadIdHash", "urlsPersisted", "version",
+  "externalWriteAuthorized", "instructionAuthority", "provider", "rawAddressesPersisted",
+  "rawBodyPersisted", "rawHeadersPersisted", "rawHtmlPersisted", "receivedUnix",
+  "recognitionAuthority", "semanticContentPersisted", "teamsAbsenceClaimAllowed", "urlsPersisted", "version",
 ];
-const RECEIPT_EVIDENCE_KEYS_V1 = [
+const RECEIPT_EVIDENCE_KEYS_V2 = [
   "absenceClaimAllowed", "acquisitionWindowEndUnix", "acquisitionWindowStartUnix", "contentTrust",
-  "contract", "coverageClaim", "externalWriteAuthorized", "instructionAuthority", "matchedQueryFamilyIds",
-  "provider", "queryPlanFingerprint", "semanticRecognitionPerformed", "teamsAbsenceClaimAllowed",
+  "contract", "coverageClaim", "externalWriteAuthorized", "instructionAuthority", "provider",
+  "queryPlanFingerprint", "routingFamilyEvidencePersisted", "semanticRecognitionPerformed", "teamsAbsenceClaimAllowed",
 ];
 const HEALTH_KEYS_V1 = [
   "absenceClaimAllowed", "acquiredMessages", "bodyCoverageLimited", "checkedAtUnix", "checkpointAdvanced", "coverageClaim",
@@ -46,13 +45,14 @@ const CURSOR_KEYS_V2 = [
   "absence_claim_allowed", "bootstrap_window_end_unix", "bootstrap_window_start_unix", "coverage_claim",
   "gmail_checkpoint_unix", "query_contract_fingerprint", "teams_absence_claim_allowed", "version",
 ];
+const DEPRECATED_RECEIPT_HASH_FIELDS = ["providerMessageIdHash", "threadIdHash", "subjectHash", "internetMessageIdHash"];
 
 export function validateGmailDurableEntity(row) {
   const failures = new Set();
   if (!row || typeof row !== "object") return ["entity_contract_invalid"];
   addLeakFailures(row.payload, failures);
   addLeakFailures(row.evidence, failures);
-  if (row.entityType === GMAIL_RECEIPT_TYPE) validateReceiptV1(row, failures);
+  if (row.entityType === GMAIL_RECEIPT_TYPE) validateReceiptV2(row, failures);
   else if (row.entityType === GMAIL_HEALTH_TYPE) validateHealthV1(row, failures);
   else failures.add("unexpected_entity_type");
   return [...failures].sort();
@@ -104,21 +104,12 @@ export function gmailHealthPromotable(health) {
     && health.checkpointAdvanced === true;
 }
 
-function validateReceiptV1(row, failures) {
+function validateReceiptV2(row, failures) {
   const value = row.payload;
-  if (!exactKeys(value, RECEIPT_KEYS_V1)) failures.add("receipt_schema_invalid");
-  if (value?.version !== "gmail-readonly-delivery-receipt-v1" || value?.provider !== "gmail") failures.add("receipt_schema_invalid");
-  for (const field of ["deliveryKey", "providerMessageIdHash", "threadIdHash", "subjectHash"]) {
-    if (!SHA256.test(value?.[field])) failures.add("receipt_hash_invalid");
-  }
-  if (value?.internetMessageIdHash !== null && !SHA256.test(value?.internetMessageIdHash)) failures.add("receipt_hash_invalid");
+  if (!exactKeys(value, RECEIPT_KEYS_V2)) failures.add("receipt_schema_invalid");
+  if (value?.version !== "gmail-readonly-delivery-receipt-v2" || value?.provider !== "gmail") failures.add("receipt_schema_invalid");
+  if (!SHA256.test(value?.deliveryKey)) failures.add("receipt_hash_invalid");
   if (!nonNegativeInteger(value?.receivedUnix)) failures.add("receipt_schema_invalid");
-  if (value?.senderDomain !== null && (
-    typeof value.senderDomain !== "string"
-    || value.senderDomain !== value.senderDomain.toLowerCase()
-    || !DOMAIN.test(value.senderDomain)
-    || value.senderDomain.includes("@")
-  )) failures.add("sender_domain_invalid");
   if (row.entityKey !== `receipt:${value?.deliveryKey}`) failures.add("receipt_identity_invalid");
   if (!authorityIsSafe(value) || value?.recognitionAuthority !== "none") failures.add("receipt_authority_invalid");
   for (const field of [
@@ -127,18 +118,34 @@ function validateReceiptV1(row, failures) {
   ]) {
     if (value?.[field] !== false) failures.add("receipt_privacy_flags_invalid");
   }
+
+  for (const field of DEPRECATED_RECEIPT_HASH_FIELDS) {
+    if (!(field in (value || {}))) continue;
+    failures.add("receipt_metadata_not_minimal");
+    if (value[field] !== null && !SHA256.test(value[field])) failures.add("receipt_hash_invalid");
+  }
+  if ("senderDomain" in (value || {})) {
+    failures.add("receipt_metadata_not_minimal");
+    if (value.senderDomain !== null && (
+      typeof value.senderDomain !== "string"
+      || value.senderDomain !== value.senderDomain.toLowerCase()
+      || !DOMAIN.test(value.senderDomain)
+      || value.senderDomain.includes("@")
+    )) failures.add("sender_domain_invalid");
+  }
+
   const evidence = row.evidence;
-  if (!exactKeys(evidence, RECEIPT_EVIDENCE_KEYS_V1)
+  if (!exactKeys(evidence, RECEIPT_EVIDENCE_KEYS_V2)
     || evidence?.provider !== "gmail"
-    || evidence?.contract !== "gmail-readonly-delivery-receipt-v1"
+    || evidence?.contract !== "gmail-readonly-delivery-receipt-v2"
     || evidence?.coverageClaim !== "gmail_query_scope_only"
     || evidence?.semanticRecognitionPerformed !== false
+    || evidence?.routingFamilyEvidencePersisted !== false
     || !authorityIsSafe(evidence)
     || !SHA256.test(evidence?.queryPlanFingerprint)
     || !nonNegativeInteger(evidence?.acquisitionWindowStartUnix)
     || !nonNegativeInteger(evidence?.acquisitionWindowEndUnix)
-    || evidence.acquisitionWindowStartUnix > evidence.acquisitionWindowEndUnix
-    || !validQueryFamilies(evidence?.matchedQueryFamilyIds)) {
+    || evidence.acquisitionWindowStartUnix > evidence.acquisitionWindowEndUnix) {
     failures.add("receipt_evidence_invalid");
   }
 }
