@@ -42,7 +42,7 @@ test("reads only supported Google Desktop client credentials", () => {
   }
 });
 
-test("authorization URL is loopback-only, read-only and PKCE protected", () => {
+test("authorization URL is loopback-only, exact-read-only and PKCE protected", () => {
   const pkce = createPkcePair();
   assert.equal(pkce.verifier.length >= 43, true);
   assert.equal(pkce.challenge.length >= 43, true);
@@ -56,6 +56,7 @@ test("authorization URL is loopback-only, read-only and PKCE protected", () => {
   assert.equal(url.searchParams.get("scope"), GOOGLE_CALENDAR_READONLY_SCOPE);
   assert.equal(url.searchParams.get("access_type"), "offline");
   assert.equal(url.searchParams.get("prompt"), "consent");
+  assert.equal(url.searchParams.has("include_granted_scopes"), false);
   assert.equal(url.searchParams.get("code_challenge_method"), "S256");
   assert.equal(url.searchParams.get("redirect_uri"), "http://127.0.0.1:48123/oauth2/callback");
 });
@@ -81,6 +82,7 @@ test("authorization-code exchange sends secrets only in POST body", async () => 
   });
 
   assert.equal(result.refreshToken, "refresh-token-123456");
+  assert.equal(result.scope, GOOGLE_CALENDAR_READONLY_SCOPE);
   assert.equal(observed.url, "https://oauth2.googleapis.com/token");
   assert.equal(observed.url.includes(CLIENT_SECRET), false);
   assert.equal(observed.options.method, "POST");
@@ -88,7 +90,7 @@ test("authorization-code exchange sends secrets only in POST body", async () => 
   assert.equal(observed.options.body.get("grant_type"), "authorization_code");
 });
 
-test("bootstrap env stores refresh credentials but never persists access token", () => {
+test("bootstrap env stores quoted refresh credentials but never persists access token", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-google-env-"));
   try {
     const file = path.join(dir, "calendar.env");
@@ -101,9 +103,9 @@ test("bootstrap env stores refresh credentials but never persists access token",
     });
     const text = fs.readFileSync(file, "utf8");
     assert.equal(text.includes("GOOGLE_CALENDAR_CONNECTION_ID=personal"), true);
-    assert.equal(text.includes(`GOOGLE_OAUTH_CLIENT_ID=${CLIENT_ID}`), true);
-    assert.equal(text.includes(`GOOGLE_OAUTH_CLIENT_SECRET=${CLIENT_SECRET}`), true);
-    assert.equal(text.includes("GOOGLE_CALENDAR_REFRESH_TOKEN=refresh-token-123456"), true);
+    assert.equal(text.includes(`GOOGLE_OAUTH_CLIENT_ID=${JSON.stringify(CLIENT_ID)}`), true);
+    assert.equal(text.includes(`GOOGLE_OAUTH_CLIENT_SECRET=${JSON.stringify(CLIENT_SECRET)}`), true);
+    assert.equal(text.includes(`GOOGLE_CALENDAR_REFRESH_TOKEN=${JSON.stringify("refresh-token-123456")}`), true);
     assert.equal(text.includes("GOOGLE_CALENDAR_ACCESS_TOKEN"), false);
 
     assert.throws(() => writeGoogleCalendarEnvFile({
@@ -117,7 +119,7 @@ test("bootstrap env stores refresh credentials but never persists access token",
   }
 });
 
-test("unsupported redirect hosts and overbroad returned scopes fail closed", async () => {
+test("unsupported redirect hosts and missing read-only scope fail closed", async () => {
   assert.throws(() => buildGoogleCalendarAuthorizationUrl({
     clientId: CLIENT_ID,
     redirectUri: "http://localhost:48123/oauth2/callback",
@@ -138,4 +140,38 @@ test("unsupported redirect hosts and overbroad returned scopes fail closed", asy
       scope: "https://www.googleapis.com/auth/calendar",
     }),
   }), (error) => error.code === "scope_not_granted");
+});
+
+test("any scope broader than calendar.readonly fails closed even when readonly is present", async () => {
+  await assert.rejects(exchangeGoogleAuthorizationCode({
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    code: "authorization-code-123456",
+    codeVerifier: "verifier-value-1234567890123456789012345678901234567890123",
+    redirectUri: "http://127.0.0.1:48123/oauth2/callback",
+    fetchImpl: async () => jsonResponse({
+      access_token: "access-token-123456",
+      refresh_token: "refresh-token-123456",
+      expires_in: 3600,
+      token_type: "Bearer",
+      scope: `${GOOGLE_CALENDAR_READONLY_SCOPE} https://www.googleapis.com/auth/calendar`,
+    }),
+  }), (error) => error.code === "scope_not_read_only");
+});
+
+test("unsupported token type fails closed", async () => {
+  await assert.rejects(exchangeGoogleAuthorizationCode({
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    code: "authorization-code-123456",
+    codeVerifier: "verifier-value-1234567890123456789012345678901234567890123",
+    redirectUri: "http://127.0.0.1:48123/oauth2/callback",
+    fetchImpl: async () => jsonResponse({
+      access_token: "access-token-123456",
+      refresh_token: "refresh-token-123456",
+      expires_in: 3600,
+      token_type: "MAC",
+      scope: GOOGLE_CALENDAR_READONLY_SCOPE,
+    }),
+  }), (error) => error.code === "invalid_response");
 });
