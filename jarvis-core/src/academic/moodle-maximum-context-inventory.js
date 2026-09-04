@@ -26,14 +26,17 @@ export function buildMoodleMaximumContextInventory(snapshot) {
       discoveryStatus: normalizeDiscoveryStatus(evidence?.discoveryStatus),
       advertisedFunctions: Object.freeze(validStrings(evidence?.advertisedFunctions)),
       missingFunctions: Object.freeze(validStrings(evidence?.missingFunctions)),
-      connectorAuthorization: "not_allowlisted",
+      auditStatus: surface.auditStatus,
+      auditNote: surface.auditNote,
+      reviewedAgainst: surface.reviewedAgainst,
+      connectorAuthorization: surface.connectorAuthorization,
       runtimeStatus: "untried",
       value: surface.value,
     });
   });
 
   return Object.freeze({
-    version: "moodle-maximum-context-inventory-v1",
+    version: "moodle-maximum-context-inventory-v2",
     snapshotAvailable: payload !== null,
     advertisedFunctionList: payload?.advertisedFunctionList === true,
     discoveryAvailable: discoveryComplete,
@@ -51,6 +54,11 @@ export function buildMoodleMaximumContextInventory(snapshot) {
       unknown: candidates.filter((item) => ["unknown", "snapshot_predates_discovery"].includes(item.discoveryStatus)).length,
       criticalAdvertised: candidates.filter((item) => item.priority === "critical" && item.discoveryStatus === "advertised").length,
       highAdvertised: candidates.filter((item) => item.priority === "high" && item.discoveryStatus === "advertised").length,
+      auditedSafeRead: candidates.filter((item) => item.auditStatus === "audited_safe_read").length,
+      rejectedSemanticWriteRisk: candidates.filter((item) => item.auditStatus === "rejected_semantic_write_risk").length,
+      pendingAudit: candidates.filter((item) => ["not_audited", "provider_declared_read_pending_review"].includes(item.auditStatus)).length,
+      allowlisted: candidates.filter((item) => item.connectorAuthorization === "allowlisted").length,
+      runtimeVerified: candidates.filter((item) => item.runtimeStatus === "runtime_verified").length,
     }),
     limitation: discoveryComplete
       ? null
