@@ -29,12 +29,28 @@ test("first course-content wave is audited safe and already connector-authorized
   }
 });
 
-test("newly audited remaining surfaces stay blocked until a separate authorization change", () => {
+test("H5P discovery is the only newly authorized Wave-2 surface", () => {
+  const h5p = getMoodleSurfaceAudit("h5p_activities");
+  assert.equal(h5p.status, "audited_safe_read");
+  assert.equal(h5p.providerDeclaredType, "read");
+  assert.deepEqual(h5p.functions, ["mod_h5pactivity_get_h5pactivities_by_courses"]);
+  assert.equal(READ_ONLY_FUNCTIONS.has("mod_h5pactivity_get_h5pactivities_by_courses"), true);
+  assert.match(h5p.note, /Attempts\/results remain a separate privacy review/i);
+
+  for (const id of ["choices", "feedback_forms", "scorm_packages", "databases"]) {
+    const audit = getMoodleSurfaceAudit(id);
+    assert.equal(audit.status, "audited_safe_read", id);
+    for (const functionName of audit.functions) {
+      assert.equal(READ_ONLY_FUNCTIONS.has(functionName), false, `${id}:${functionName}`);
+    }
+  }
+});
+
+test("other newly audited remaining surfaces stay blocked until a separate authorization change", () => {
   for (const id of [
     "glossaries",
     "choices",
     "feedback_forms",
-    "h5p_activities",
     "scorm_packages",
     "databases",
     "course_competencies",
