@@ -78,14 +78,17 @@ function normalizeWarnings(value) {
     if (!warning || typeof warning !== "object" || Array.isArray(warning)) {
       throw new MoodleWave2StructureError("Wave-2 detail warning is malformed", "invalid_wave2_structure_warning");
     }
-    const code = safeCode(warning.warningcode);
-    if (code) codes.push(code);
+    codes.push(safeCode(warning.warningcode) || "provider_warning");
   }
   return [...new Set(codes)].sort();
 }
 
 function safeCode(value) {
   if (value === undefined || value === null || value === "") return null;
-  const normalized = String(value).normalize("NFKC").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, MAX_WARNING_CODE);
+  const normalized = String(value)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^a-z0-9_.:-]/g, "_")
+    .slice(0, MAX_WARNING_CODE);
   return normalized || null;
 }
