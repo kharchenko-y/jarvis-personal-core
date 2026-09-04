@@ -63,9 +63,73 @@ For the other five active courses, this specific Resource surface is verified em
 
 `candidate -> advertised -> audited_safe_read -> allowlisted -> runtime_verified`
 
-The other first-wave surfaces remain runtime-untried until separately proven:
+## Proof 2 — Page modules
 
-- `pages`
+Date: 2026-09-04  
+Windows runtime baseline: `b171f85373005bd2866e76f208cf19f2c384b954`  
+Connector package: `vu-moodle-connector 0.1.12`  
+Surface: `pages`  
+Moodle function: `mod_page_get_pages_by_courses`  
+Operation: one explicit read-only ingestion against the verified local `active_courses` projection  
+External writes authorized: **false**
+
+### Pre-proof state
+
+- runs: 23
+- events: 323
+- checkpoints: 9
+- current entities: 278
+- projection scopes: 9
+- scope commits: 16
+- stale scopes: 0
+- active locks: 0
+- replay digest: `a7f22473f3c055c660016a2a503028fae2d644e606973bfffe655d3d62847c19`
+
+### Provider result
+
+Run id: `e577e1ac-0fa2-4a73-9b39-094f17dd8274`
+
+- status: `verified`
+- inserted: 0
+- duplicates: 0
+- changed: 0
+- restored: 0
+- removed: 0
+
+The authoritative `course_pages` scope is **verified empty** across the seven active courses at this provider read. This means there were no visible Moodle Page-module instances returned by the audited Page API. It does not imply that the courses lack Resource modules, URLs, Labels, Books, assignments, or content embedded through other activity types.
+
+### Post-proof state
+
+- runs: 24 (`+1`)
+- events: 323 (`+0`)
+- checkpoints: 10 (`+1`)
+- current entities: 278 (`+0`)
+- projection scopes: 10 (`+1`)
+- scope commits: 17 (`+1`)
+- stale scopes: 0
+- active locks: 0
+- replay matched: `true`
+- replay digest: `244d86bf4afc3ac94eaa08c401ef0f5b419ed4cac0e4ceb9afb0ff213841957a`
+- parent process restored to `JARVIS_OPERATION_MODE=halt` and `JARVIS_ALLOW_NETWORK=false`
+- Git working tree remained clean
+
+### Lifecycle state after proof
+
+`pages` has now completed the full Maximum-Context lifecycle:
+
+`candidate -> advertised -> audited_safe_read -> allowlisted -> runtime_verified`
+
+The result is a useful example of the project's epistemic rule: **verified empty is knowledge; uninitialized is uncertainty**. The empty scope still advances checkpoint/scope-commit history without inventing observation events or current entities.
+
+## First-wave state after two proofs
+
+Runtime-verified:
+
+- `resource_files` — 47 facts
+- `pages` — verified empty
+
+Still runtime-untried:
+
 - `urls`
 - `labels`
 - `books`
