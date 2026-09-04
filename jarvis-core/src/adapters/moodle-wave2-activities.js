@@ -204,7 +204,8 @@ function normalizeStructure(surfaceId, detail) {
   if (surfaceId === "scorm_packages") {
     return Object.freeze(detail.map((item) => Object.freeze({
       id: positiveInteger(item?.id, "SCO id"),
-      parentId: optionalPositiveInteger(item?.parent, "SCO parent id"),
+      parentRef: boundedText(item?.parent, 200, false, "SCO parent"),
+      identifierRef: boundedText(item?.identifier, 300, false, "SCO identifier"),
       title: boundedText(item?.title ?? item?.identifier, MAX_NAME, false, "SCO title"),
       type: boundedText(item?.scormtype, 100, false, "SCO type"),
       sortOrder: optionalNonNegativeInteger(item?.sortorder, "SCO sort order"),
