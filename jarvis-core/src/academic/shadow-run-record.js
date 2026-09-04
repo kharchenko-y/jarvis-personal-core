@@ -102,8 +102,11 @@ function checkOutcomeConsistency(item) {
   if (item.plannedDecision === "blocked" && item.status !== "blocked") {
     findings.push(finding(item, "blocked_plan_executed", "A blocked source must not execute."));
   }
-  if (item.plannedDecision === "refresh" && !["verified", "failed"].includes(item.status)) {
-    findings.push(finding(item, "refresh_plan_not_executed", "A refresh plan outcome must be verified or failed."));
+  if (item.plannedDecision === "refresh" && !["verified", "failed", "blocked"].includes(item.status)) {
+    findings.push(finding(item, "refresh_plan_not_executed", "A refresh plan outcome must be verified, failed, or dependency-blocked."));
+  }
+  if (item.plannedDecision === "refresh" && item.status === "blocked" && !isDependencyBlock(item.errorCode)) {
+    findings.push(finding(item, "refresh_blocked_without_dependency_reason", "A planned refresh may be blocked only by a failed or blocked dependency."));
   }
   if (item.status === "verified" && !item.runId) {
     findings.push(finding(item, "verified_without_run_id", "A verified source outcome requires a provider/Core run ID."));
@@ -124,6 +127,11 @@ function deriveStatus({ externalWriteCount, deliveryWriteAuthorized, afterEviden
   if (requiredFailures.length > 0) return "required_source_failed";
   if (evaluation.hardPass !== true || Number(evaluation.hardFailureCount || 0) > 0) return "evaluation_failed";
   return "shadow_valid";
+}
+
+function isDependencyBlock(errorCode) {
+  return typeof errorCode === "string"
+    && (errorCode.startsWith("dependency_failed:") || errorCode.startsWith("dependency_blocked:"));
 }
 
 function evidenceRef(evidence) {
