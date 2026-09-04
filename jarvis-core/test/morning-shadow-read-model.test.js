@@ -63,6 +63,24 @@ function storeFixture() {
       endsUnix: nowUnix + 10_800,
     },
   ];
+  const manualCommitments = [{
+    id: "resit-atds",
+    title: "ATDS resit",
+    domain: "academic",
+    kind: "resit",
+    obligation: "required",
+    status: "active",
+    courseName: "ATDS",
+    location: null,
+    sourceLabel: "user confirmed",
+    confirmedAtUnix: nowUnix - 86_400,
+    allDay: false,
+    pointInTime: false,
+    startsUnix: nowUnix + 7 * 86_400,
+    endsUnix: nowUnix + 7 * 86_400 + 5_400,
+    startDate: null,
+    endDateExclusive: null,
+  }];
 
   return {
     getProjectionScope({ sourceType }) {
@@ -76,6 +94,7 @@ function storeFixture() {
       if (sourceType === "vu_moodle") values = academicPayloads[entityType] || [];
       if (sourceType === "google_calendar" && entityType === "calendar_source") values = calendars;
       if (sourceType === "google_calendar" && entityType === "calendar_occurrence") values = occurrences;
+      if (sourceType === "manual_academic" && entityType === "manual_commitment") values = manualCommitments;
       return values.map((payload, index) => ({ entityKey: String(index + 1), payload, evidence: {} }));
     },
     getLatestRunForScope({ scope }) {
@@ -87,18 +106,20 @@ function storeFixture() {
   };
 }
 
-test("cross-source morning model keeps workload and calendar semantics independent", () => {
+test("cross-source morning model keeps Moodle Calendar and manual semantics independent", () => {
   const model = buildLocalMorningShadowReadModel({
     store: storeFixture(),
     moodleAccount: "emokymai.vu.lt",
     calendarAccount: "default",
+    manualAccount: "instance",
     nowUnix,
     horizonDays: 14,
   });
 
-  assert.equal(model.version, "morning-shadow-read-model-v1");
+  assert.equal(model.version, "morning-shadow-read-model-v2");
   assert.equal(model.academic.brief.summary.actionRequired, 1);
   assert.equal(model.calendar.freshness.state, "fresh");
+  assert.equal(model.manual.status, "verified");
   assert.equal(model.morning.summary.actionRequired, 1);
   assert.equal(model.morning.schedule.totalTimed, 1);
   assert.equal(model.morning.schedule.timed[0].eventId, "lecture");
@@ -106,19 +127,25 @@ test("cross-source morning model keeps workload and calendar semantics independe
   assert.equal(model.morning.referenceSchedule.timed[0].eventId, "point");
   assert.equal(model.morning.referenceSchedule.timed[0].calendarRole, "reference");
   assert.equal(model.morning.calendarRolePolicyId, "calendar-role-v1");
+  assert.equal(model.morning.summary.manualRequired, 1);
+  assert.deepEqual(model.morning.manualCommitments.required.map((item) => item.id), ["resit-atds"]);
 });
 
-test("calendar may be omitted without fabricating an empty verified schedule", () => {
+test("optional sources may be omitted without fabricating empty verified state", () => {
   const model = buildLocalMorningShadowReadModel({
     store: storeFixture(),
     moodleAccount: "emokymai.vu.lt",
     calendarAccount: null,
+    manualAccount: null,
     nowUnix,
   });
 
   assert.equal(model.calendar, null);
+  assert.equal(model.manual, null);
   assert.equal(model.morning.schedule, null);
   assert.equal(model.morning.referenceSchedule, null);
+  assert.equal(model.morning.manualCommitments, null);
   assert.equal(model.morning.calendarHealth, "not_connected");
+  assert.equal(model.morning.manualHealth, "not_connected");
   assert.equal(model.morning.summary.actionRequired, 1);
 });
