@@ -17,15 +17,21 @@ export function normalizeGoogleCalendarOccurrence(event, {
     throw new CalendarOccurrenceError("Calendar timezone is invalid", "invalid_calendar_timezone");
   }
 
-  const timing = normalizeTiming(event.start, event.end);
-  const originalStart = normalizeOriginalStart(event.originalStartTime);
   const status = EVENT_STATUSES.has(event.status) ? event.status : "unknown";
+  const originalStart = normalizeOriginalStart(event.originalStartTime);
+  if (event.recurringEventId && !originalStart.identity) {
+    throw new CalendarOccurrenceError("Recurring calendar occurrence requires originalStartTime", "invalid_calendar_recurring_identity");
+  }
+  const timing = status === "cancelled" && (!event.start || !event.end)
+    ? normalizeCancelledTiming(originalStart)
+    : normalizeTiming(event.start, event.end);
   const selfAttendee = Array.isArray(event.attendees)
     ? event.attendees.find((attendee) => attendee?.self === true)
     : null;
   const updatedUnix = parseOptionalDateTime(event.updated, "updated");
-  const occurrenceIdentity = originalStart.identity || timing.identity;
-  const providerKey = `${calendarId}:${event.id}:${occurrenceIdentity}`;
+  const providerKey = originalStart.identity
+    ? `${calendarId}:${event.id}:${originalStart.identity}`
+    : `${calendarId}:${event.id}:single`;
 
   return Object.freeze({
     providerKey,
@@ -44,7 +50,7 @@ export function normalizeGoogleCalendarOccurrence(event, {
     visibility: stringOrNull(event.visibility),
     htmlLink: safeHttpUrl(event.htmlLink),
     allDay: timing.allDay,
-    pointInTime: timing.allDay === false && timing.startsUnix === timing.endsUnix,
+    pointInTime: timing.allDay === false && Number.isInteger(timing.startsUnix) && timing.startsUnix === timing.endsUnix,
     startsUnix: timing.startsUnix,
     endsUnix: timing.endsUnix,
     startDate: timing.startDate,
@@ -121,7 +127,6 @@ function normalizeTiming(start, end) {
       endDateTime: null,
       startTimeZone: stringOrNull(start.timeZone),
       endTimeZone: stringOrNull(end.timeZone),
-      identity: `date:${start.date}`,
     };
   }
 
@@ -143,7 +148,47 @@ function normalizeTiming(start, end) {
     endDateTime: end.dateTime,
     startTimeZone: stringOrNull(start.timeZone),
     endTimeZone: stringOrNull(end.timeZone),
-    identity: `time:${start.dateTime}`,
+  };
+}
+
+function normalizeCancelledTiming(originalStart) {
+  if (originalStart.dateTime) {
+    const startsUnix = parseRequiredDateTime(originalStart.dateTime, "originalStartTime.dateTime");
+    return {
+      allDay: false,
+      startsUnix,
+      endsUnix: null,
+      startDate: null,
+      endDateExclusive: null,
+      startDateTime: originalStart.dateTime,
+      endDateTime: null,
+      startTimeZone: null,
+      endTimeZone: null,
+    };
+  }
+  if (originalStart.date) {
+    return {
+      allDay: true,
+      startsUnix: null,
+      endsUnix: null,
+      startDate: originalStart.date,
+      endDateExclusive: null,
+      startDateTime: null,
+      endDateTime: null,
+      startTimeZone: null,
+      endTimeZone: null,
+    };
+  }
+  return {
+    allDay: false,
+    startsUnix: null,
+    endsUnix: null,
+    startDate: null,
+    endDateExclusive: null,
+    startDateTime: null,
+    endDateTime: null,
+    startTimeZone: null,
+    endTimeZone: null,
   };
 }
 
