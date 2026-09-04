@@ -4,21 +4,21 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: feedback_live_verified_empty_database_gate_in_progress
+status: moodle_wave2_live_verified_complete
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  verified_code_baseline_commit: de18faa05766a4a4b2f5590f2775fd8cb546baff
+  verified_code_baseline_commit: b3ef9e5023d43a231d906754a1207529132562b8
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
-    workflow_run_id: 33903674837
+    workflow_run_id: 33908862740
     ubuntu: pass
     windows: pass
-    connector_tests: 83
-    core_tests: 437
-    tests_total: 520
+    connector_tests: 88
+    core_tests: 443
+    tests_total: 531
   safety:
     operation_mode: halt
     network: false
@@ -27,30 +27,45 @@ verified_code_baseline:
     tracked_tree_mutation: false
 
 verified_world_state:
-  proof: self_hosted_windows_level2_post_feedback
-  workflow_run_id: 33898354899
-  workflow_attempt: 2
-  job_id: 101127810743
-  runner: jarvis-windows-local
-  machine: MARILYNMONROE
+  proof: trusted_local_manual_post_choice
+  source: operator_console_transcript
+  commit: b3ef9e5023d43a231d906754a1207529132562b8
+  platform: windows-x64
+  node: 24.18.0
   database_file: smoke-fallback.sqlite
   schema_version: 3
   integrity: ok
-  runs: 32
+  runs: 34
   events: 343
-  checkpoints: 16
+  checkpoints: 18
   current_entities: 298
-  projection_scopes: 16
-  scope_commits: 24
+  projection_scopes: 18
+  scope_commits: 26
   stale_scopes: 0
   active_locks: 0
   replay_matched: true
-  replay_digest: 15cb8cb83304015d5f9b5f2412e45f1cd3db7450ad9358d6b29a194686e3bf7d
+  replay_digest: bec76285f51975768c61e6e41bb062cb3e7b2dcbbf6c252ff483f96f3ba644a3
   semantic_mutation: false
   network_used: false
   external_write_authorized: false
   provider_secrets_present: []
-  note: workflow rerun checked out a4fdda91470e9ff856d74382e6ddd154697158b9 because GitHub reruns preserve the original workflow SHA; compare through de18faa shows no changes to the Level-2 gate or replay implementation, so the proof is valid for the post-Feedback World State.
+  operation_mode: halt
+  allow_network: false
+  verifier_exit_code: 0
+
+level2_self_hosted_world_state:
+  status: previously_verified_live
+  workflow_run_id: 33898354899
+  workflow_attempt: 2
+  job_id: 101127810743
+  runner: jarvis-windows-local
+  database_file: smoke-fallback.sqlite
+  schema_version: 3
+  integrity: ok
+  replay_matched: true
+  semantic_mutation: false
+  network_used: false
+  external_write_authorized: false
 
 first_live_shadow:
   shadow_run_id: 7a12319b-8471-4ee5-b64f-b7ea11a5ace6
@@ -67,6 +82,7 @@ first_live_shadow:
 
 moodle:
   connector: VU Moodle 0.1.12 audited read-only
+  connector_allowlist_size: 26
   active_courses: 7
   assignments: 35
   submission_states: 35 not_submitted at last verified refresh
@@ -80,31 +96,36 @@ moodle:
     principle: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
     wave1: complete_runtime_verified
     wave2:
-      h5p_activities: live_verified_empty
-      scorm_packages: live_verified_empty
-      feedback_forms: live_verified_empty
-      databases: offline_gate_in_progress_not_authorized_live
-      choices: blocked_pending_separate_gate
-    feedback_live_proof:
-      runs:
-        - 08d4f5bc-8dbd-45b0-a90d-ca39b3b95c80
-        - 238e4c15-9627-4105-a3bd-acd346c44404
-      status: verified_empty
-      inserted: 0
-      changed: 0
-      removed: 0
-      operation_mode_after_read: halt
-      network_after_read: false
-      token_after_read: removed
-    feedback_boundary:
-      allowed_functions:
-        - mod_feedback_get_feedbacks_by_courses
-        - mod_feedback_get_items
-      excluded:
-        - view/completion side effects
-        - launch/process submission writes
-        - temporary or finished response reads
-        - reports, analysis and non-respondent lists
+      contract_ready: 5
+      provider_probe_authorized: 5
+      blocked_on_authorization: 0
+      live_verification: passed
+      h5p_activities:
+        status: live_verified_empty
+        run_id: 1c7beef6-69f8-4722-b0e6-1f287861fa5a
+      scorm_packages:
+        status: live_verified_empty
+        run_id: f0ba01c8-4a9e-4e28-9c1f-1d685892a9e2
+      feedback_forms:
+        status: live_verified_empty
+        run_id: 238e4c15-9627-4105-a3bd-acd346c44404
+      databases:
+        status: live_verified_empty
+        run_id: 964f577a-3714-43ed-b724-94a1f1891e88
+      choices:
+        status: live_verified_empty
+        run_id: e7f769f8-4ec9-44ec-b2e9-9a982efe1ffd
+      latest_provider_read_cleanup:
+        operation_mode_after_read: halt
+        network_after_read: false
+        token_after_read: removed
+      privacy_boundary:
+        h5p_attempts_and_results: excluded
+        scorm_launch_extradata_attempts_and_tracking: excluded
+        feedback_responses_analysis_and_respondents: excluded
+        database_entries_and_user_generated_contents: excluded
+        choice_results_counts_and_authenticated_user_response_state: excluded
+      interpretation: verified_empty applies only to each bounded audited structural scope at the recorded provider read; it is not a blanket absence claim for Moodle content or user activity.
     constrained:
       forum_replies: rejected_semantic_write_risk
       wikis: rejected_semantic_write_risk
@@ -159,8 +180,9 @@ correlation:
 
 autonomous_verification:
   level1_hosted_ci: verified
-  level2_self_hosted_world_state: verified_live_on_real_windows_and_real_sqlite_post_feedback
+  level2_self_hosted_world_state: verified_live_on_real_windows_and_real_sqlite
   level2_execution: manual_dispatch_or_explicit_safe_rerun_only
+  trusted_manual_verifier: verified_post_choice_on_real_windows_and_real_sqlite
   level3_local_verifier_agent:
     contract: integrated
     oneshot_boundary: hosted_verified
@@ -185,13 +207,12 @@ verification_policy:
   - Existing production automations remain untouched during shadow development.
 
 next:
-  - Complete the separate Moodle Database authorization package for inventory plus field-schema reads only.
-  - After hosted verification, obtain a trusted local live Database proof and verify replay/World State before Choice authorization.
-  - Keep Choice blocked until its own gate and prior Wave-2 proof complete.
-  - Prepare Gmail live read-only acquisition gate without placing provider credentials in hosted/self-hosted CI.
-  - Bootstrap Google Calendar local read-only connection after a dedicated gate.
+  - Treat Moodle Wave 2 as closed; do not widen Moodle authority merely because all five bounded structural probes passed.
+  - Prepare Gmail live read-only acquisition as a separate local OAuth/provider gate with exact gmail.readonly scope and no credentials in GitHub Actions.
+  - Bootstrap Google Calendar local read-only connection through its existing dedicated gate, then verify World State/replay after the first provider read.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
-  - Continue Teams fallback coverage work without making absence claims from incomplete bridges.
+  - Continue Teams fallback coverage and cross-path correlation without making absence claims from incomplete bridges.
+  - Keep Level 3 bounded to named operations; any future operation must receive its own schema, authority, privacy and side-effect review.
 
 do_not_repeat:
   - Do not retry runtime-denied grades without changed capability evidence.

@@ -17,36 +17,42 @@ Safety boundary:
 
 The gate runs `npm run verify`, rejects tracked-tree mutation and emits bounded machine-readable evidence.
 
-Current verified code baseline: commit `7b1bdbf3fa6af39958715d56452e094880600450`, **83 connector + 437 core = 520 tests**, green on hosted Ubuntu and Windows.
+Current verified functional code baseline: commit `b3ef9e5023d43a231d906754a1207529132562b8`, hosted workflow run `33908862740`, **88 connector + 443 core = 531 tests**, green on Ubuntu and Windows.
 
 ## Level 2 — self-hosted Windows World State verifier
 
 `.github/workflows/local-windows-world-state.yml` remains manual-dispatch-only and restricted to `main` on the runner labels `self-hosted`, `windows`, `x64`, `jarvis-local`.
 
-The local gate requires an absolute `JARVIS_LOCAL_DB_PATH` outside the disposable Actions checkout. It opens SQLite read-only, requires schema v3 and `PRAGMA integrity_check = ok`, refuses active ingestion locks, strips provider credentials from the replay child, requires replay to remain in `halt` with network disabled, and compares semantic World State before/after.
+The self-hosted workflow gate requires an absolute `JARVIS_LOCAL_DB_PATH` outside the disposable Actions checkout. It opens SQLite read-only, requires schema v3 and `PRAGMA integrity_check = ok`, refuses active ingestion locks, strips provider credentials from the replay child, requires replay to remain in `halt` with network disabled, and compares semantic World State before/after.
 
-### Live proof
+A trusted manual invocation from the normal local repository checkout is also supported. The disposable-workspace restriction applies when the gate is actually executing under GitHub Actions; a normal trusted checkout must not be misclassified merely because the database lives beneath the repository directory.
 
-Workflow run `33898354899` completed successfully on the real Windows runner `jarvis-windows-local`.
+### Live self-hosted proof
+
+Workflow run `33898354899` completed successfully on the real Windows runner `jarvis-windows-local` and established the Level-2 boundary on the real SQLite state. That proof remains valid historical evidence; later provider reads legitimately advanced World State counters and replay digest.
+
+### Latest trusted local proof
+
+After the final Moodle Wave-2 Choice read, the manual verifier ran on commit `b3ef9e5023d43a231d906754a1207529132562b8` against `smoke-fallback.sqlite` and returned `status=verified`, exit code 0.
 
 Verified evidence:
 
-- database: `smoke-fallback.sqlite`;
-- schema v3;
-- integrity `ok`;
-- 30 runs, 343 events, 15 checkpoints, 298 current entities, 15 projection scopes, 22 scope commits;
+- platform `win32` / `x64`, Node `v24.18.0`;
+- schema v3 and integrity `ok`;
+- 34 runs, 343 events, 18 checkpoints, 298 current entities, 18 projection scopes, 26 scope commits;
 - zero stale scopes and zero active locks;
-- replay matched digest `b4bd6c914c882afe8042afb5875879221dcdffb6933b8531dd408515aef91d7b`;
+- replay matched digest `bec76285f51975768c61e6e41bb062cb3e7b2dcbbf6c252ff483f96f3ba644a3`;
 - `networkUsed=false`;
-- no provider credentials exposed;
+- operation mode `halt`, network authorization `false`;
+- no provider credentials present;
 - no external-write authorization;
 - `semanticMutation=false`.
 
-This proves the current local World State without performing Moodle, Gmail, Calendar, Teams, Graph, OAuth or other provider reads.
+This proves the current local World State without performing a provider read inside the verifier itself. Provider acquisition remains a separate explicitly scoped operation.
 
 ## Level 3 — bounded local verifier one-shot boundary
 
-The initial Level-3 contract is now integrated and hosted-verified.
+The initial Level-3 contract is integrated and hosted-verified.
 
 Current implementation lives under `scripts/agent/` and exposes a one-shot request boundary rather than a general command surface. The currently authorized named operation is `verify_world_state`.
 
