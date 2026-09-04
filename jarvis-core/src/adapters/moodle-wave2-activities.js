@@ -244,7 +244,7 @@ function normalizeStructure(surfaceId, detail) {
 
   if (surfaceId === "feedback_forms") {
     return Object.freeze(detail.map((item) => {
-      const label = textFact(item?.label ?? item?.name ?? item?.presentation);
+      const label = textFact(firstNonBlank(item?.name, item?.label, item?.presentation));
       return Object.freeze({
         id: positiveInteger(item?.id, "feedback item id"),
         type: boundedText(item?.typ ?? item?.type, 100, false, "feedback item type"),
@@ -264,6 +264,7 @@ function normalizeStructure(surfaceId, detail) {
         type: boundedText(item?.type, 100, false, "database field type"),
         descriptionPreview: description.preview,
         descriptionHash: description.hash,
+        required: optionalBoolean(item?.required),
       });
     }));
   }
@@ -300,7 +301,7 @@ function normalizeConfiguration(surfaceId, raw) {
   }
   if (surfaceId === "feedback_forms") {
     return Object.freeze({
-      anonymous: optionalBoolean(raw.anonymous),
+      anonymous: normalizeFeedbackAnonymous(raw.anonymous),
       multipleSubmit: optionalBoolean(raw.multiple_submit),
     });
   }
@@ -377,6 +378,13 @@ function textFact(value) {
   return Object.freeze({ preview: normalized.slice(0, MAX_TEXT_PREVIEW), hash: sha256(normalized) });
 }
 
+function firstNonBlank(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return null;
+}
+
 function plainText(value) {
   return value
     .replace(/<br\s*\/?\s*>/gi, "\n")
@@ -430,6 +438,14 @@ function optionalBoolean(value) {
   if (value === true || value === 1 || value === "1") return true;
   if (value === false || value === 0 || value === "0") return false;
   return null;
+}
+
+function normalizeFeedbackAnonymous(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const number = Number(value);
+  if (number === 1) return true;
+  if (number === 2) return false;
+  throw new MoodleWave2ActivityError("Moodle feedback anonymous flag is invalid", "invalid_wave2_item");
 }
 
 async function mapWithConcurrency(items, concurrency, worker) {
