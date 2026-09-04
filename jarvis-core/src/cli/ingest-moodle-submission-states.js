@@ -1,5 +1,6 @@
 import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { createMoodleSubmissionStatesAdapter } from "../adapters/moodle-submission-states.js";
+import { requireVerifiedCapability } from "../capability-gate.js";
 import { loadConfig, ConfigurationError } from "../config.js";
 import { runIngestion } from "../ingest.js";
 import { createLogger } from "../logger.js";
@@ -27,6 +28,8 @@ try {
   } else {
     if (!config.allowNetwork) throw new ConfigurationError("Network reads require JARVIS_ALLOW_NETWORK=true");
     const account = new URL(config.moodleBaseUrl).host;
+    requireVerifiedCapability({ store, sourceAccount: account, capability: "assignment_status" });
+
     const assignmentIdentity = { sourceType: "vu_moodle", sourceAccount: account, scope: ASSIGNMENT_SCOPE };
     const assignmentProjection = store.getProjectionScope(assignmentIdentity);
     if (assignmentProjection.status !== "verified") {
