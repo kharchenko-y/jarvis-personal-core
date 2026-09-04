@@ -55,6 +55,24 @@ test("manual commitment supports explicit all-day exclusive ranges", () => {
   assert.equal(item.endDateExclusive, "2026-09-21");
 });
 
+test("all-day timing uses the local commitment date instead of UTC date", () => {
+  const item = normalizeManualCommitment(base({
+    kind: "event",
+    startsAt: undefined,
+    endsAt: undefined,
+    startDate: "2026-09-04",
+    endDateExclusive: "2026-09-05",
+    timeZone: "Europe/Vilnius",
+  }));
+  const localHalfPastMidnight = Math.floor(Date.parse("2026-09-03T21:30:00Z") / 1000);
+  assert.equal(commitmentTimingState(item, localHalfPastMidnight), "current");
+});
+
+test("invalid manual timezone fails closed", () => {
+  assert.throws(() => normalizeManualCommitment(base({ timeZone: "Mars/Olympus" })),
+    (error) => error.code === "invalid_manual_commitment_timezone");
+});
+
 test("naive datetimes and backwards ranges fail closed", () => {
   assert.throws(() => normalizeManualCommitment(base({ startsAt: "2026-09-11T12:00:00" })),
     (error) => error.code === "manual_commitment_datetime_missing_offset");
