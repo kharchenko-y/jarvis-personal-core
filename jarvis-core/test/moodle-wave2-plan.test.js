@@ -15,26 +15,22 @@ function snapshot() {
   };
 }
 
-test("wave 2 authorizes H5P, SCORM, Feedback and Database while Choice remains gated", () => {
+test("wave 2 authorizes H5P, SCORM, Feedback, Database and Choice", () => {
   const plan = buildMoodleWave2IntegrationPlan(snapshot());
   assert.equal(plan.networkUsed, false);
   assert.equal(plan.externalWriteAuthorized, false);
   assert.equal(plan.discoveryAvailable, true);
   assert.equal(plan.summary.surfaces, 5);
   assert.equal(plan.summary.contractReady, 5);
-  assert.equal(plan.summary.providerProbeAuthorized, 4);
-  assert.equal(plan.summary.blockedOnAuthorization, 1);
+  assert.equal(plan.summary.providerProbeAuthorized, 5);
+  assert.equal(plan.summary.blockedOnAuthorization, 0);
 
-  const authorized = ["h5p_activities", "scorm_packages", "feedback_forms", "databases"];
+  const authorized = ["h5p_activities", "scorm_packages", "feedback_forms", "databases", "choices"];
   for (const surfaceId of authorized) {
     const surface = plan.surfaces.find((item) => item.surfaceId === surfaceId);
     assert.equal(surface.connectorAuthorization, "allowlisted", surfaceId);
     assert.equal(surface.providerProbeAuthorized, true, surfaceId);
   }
-
-  const choice = plan.surfaces.find((item) => item.surfaceId === "choices");
-  assert.equal(choice.connectorAuthorization, "not_allowlisted");
-  assert.equal(choice.providerProbeAuthorized, false);
 });
 
 test("wave 2 privacy contracts explicitly exclude user-response and attempt surfaces", () => {

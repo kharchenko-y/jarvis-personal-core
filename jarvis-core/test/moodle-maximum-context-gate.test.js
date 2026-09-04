@@ -98,6 +98,23 @@ test("Database structural surface passes gate while entry reads remain outside a
   });
 });
 
+test("Choice structural surface passes gate while response/result reads remain outside authorization", () => {
+  const result = requireMoodleMaximumContextSurface({
+    store: storeFixture(),
+    sourceAccount: ACCOUNT,
+    surfaceId: "choices",
+  });
+  assert.deepEqual(result, {
+    surfaceId: "choices",
+    discoveryStatus: "advertised",
+    auditStatus: "audited_safe_read",
+    connectorAuthorization: "allowlisted",
+    runtimeStatus: "unproven",
+    runtimeScope: "course_choices",
+    snapshotLastVerifiedAt: "2026-09-04T12:06:20.029Z",
+  });
+});
+
 test("forum replies are blocked by semantic write-risk audit despite provider advertisement", () => {
   assert.throws(
     () => requireMoodleMaximumContextSurface({

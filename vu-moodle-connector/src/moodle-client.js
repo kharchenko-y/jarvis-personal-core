@@ -29,6 +29,8 @@ export const READ_ONLY_FUNCTIONS = new Set([
   "mod_feedback_get_items",
   "mod_data_get_databases_by_courses",
   "mod_data_get_fields",
+  "mod_choice_get_choices_by_courses",
+  "mod_choice_get_choice_options",
 ]);
 
 export class MoodleError extends Error {
@@ -218,6 +220,12 @@ export class MoodleClient {
   }
   async getDatabaseFields(databaseId) {
     return this.call("mod_data_get_fields", { databaseid: databaseId });
+  }
+  async listChoices(courseIds = []) {
+    return this.call("mod_choice_get_choices_by_courses", { courseids: courseIds });
+  }
+  async getChoiceOptions(choiceId) {
+    return this.call("mod_choice_get_choice_options", { choiceid: choiceId });
   }
 
   async downloadFile(fileUrl) {

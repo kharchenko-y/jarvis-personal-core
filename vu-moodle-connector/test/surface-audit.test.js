@@ -29,7 +29,7 @@ test("first course-content wave is audited safe and already connector-authorized
   }
 });
 
-test("H5P, SCORM, Feedback and Database structure reads are connector-authorized", () => {
+test("H5P, SCORM, Feedback, Database and Choice structure reads are connector-authorized", () => {
   const h5p = getMoodleSurfaceAudit("h5p_activities");
   assert.equal(h5p.status, "audited_safe_read");
   assert.deepEqual(h5p.functions, ["mod_h5pactivity_get_h5pactivities_by_courses"]);
@@ -75,15 +75,22 @@ test("H5P, SCORM, Feedback and Database structure reads are connector-authorized
 
   const choices = getMoodleSurfaceAudit("choices");
   assert.equal(choices.status, "audited_safe_read");
+  assert.equal(choices.providerDeclaredType, "read");
+  assert.deepEqual(choices.functions, [
+    "mod_choice_get_choices_by_courses",
+    "mod_choice_get_choice_options",
+  ]);
   for (const functionName of choices.functions) {
-    assert.equal(READ_ONLY_FUNCTIONS.has(functionName), false, `choices:${functionName}`);
+    assert.equal(READ_ONLY_FUNCTIONS.has(functionName), true, `choices:${functionName}`);
   }
+  assert.match(choices.note, /aggregate answer counts/i);
+  assert.match(choices.note, /authenticated user's checked state/i);
+  assert.match(choices.note, /get_choice_results outside/i);
 });
 
 test("other newly audited remaining surfaces stay blocked until a separate authorization change", () => {
   for (const id of [
     "glossaries",
-    "choices",
     "course_competencies",
   ]) {
     const audit = getMoodleSurfaceAudit(id);
