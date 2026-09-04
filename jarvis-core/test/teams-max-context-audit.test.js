@@ -111,7 +111,7 @@ test("permission audit separates Microsoft admin-consent metadata from runtime a
 
 test("local notification and sync contracts preserve strict no-write boundaries", () => {
   assert.match(TEAMS_MAX_CONTEXT_PATHS.windows_notification.sideEffectRisk, /never clear or remove/i);
-  assert.match(TEAMS_MAX_CONTEXT_PATHS.sharepoint_onedrive_sync.sideEffectRisk, /external cloud write/i);
+  assert.match(TEAMS_MAX_CONTEXT_PATHS.sharepoint_onedrive_sync.sideEffectRisk, /external_cloud_write/i);
   assert.equal(TEAMS_MAX_CONTEXT_PATHS.windows_notification.adminConsentRequired, null);
   assert.equal(TEAMS_MAX_CONTEXT_PATHS.sharepoint_onedrive_sync.runtimeAuthorized, false);
 });
