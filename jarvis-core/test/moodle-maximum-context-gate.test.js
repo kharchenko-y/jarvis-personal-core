@@ -64,6 +64,23 @@ test("advertised audited allowlisted resource surface passes with unproven runti
   });
 });
 
+test("Feedback narrow surface passes gate with tracked runtime evidence", () => {
+  const result = requireMoodleMaximumContextSurface({
+    store: storeFixture(),
+    sourceAccount: ACCOUNT,
+    surfaceId: "feedback_forms",
+  });
+  assert.deepEqual(result, {
+    surfaceId: "feedback_forms",
+    discoveryStatus: "advertised",
+    auditStatus: "audited_safe_read",
+    connectorAuthorization: "allowlisted",
+    runtimeStatus: "unproven",
+    runtimeScope: "course_feedback_forms",
+    snapshotLastVerifiedAt: "2026-09-04T12:06:20.029Z",
+  });
+});
+
 test("forum replies are blocked by semantic write-risk audit despite provider advertisement", () => {
   assert.throws(
     () => requireMoodleMaximumContextSurface({
