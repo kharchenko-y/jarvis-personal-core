@@ -5,25 +5,26 @@ import {
   MOODLE_CANDIDATE_READ_SURFACES,
 } from "../src/candidate-surfaces.js";
 
-test("candidate catalog is deterministic and does not authorize provider calls", () => {
+test("candidate catalog is deterministic and authorization follows the audited connector allowlist", () => {
   assert.equal(MOODLE_CANDIDATE_READ_SURFACES.length >= 15, true);
   assert.equal(new Set(MOODLE_CANDIDATE_READ_SURFACES.map((item) => item.id)).size, MOODLE_CANDIDATE_READ_SURFACES.length);
   for (const surface of MOODLE_CANDIDATE_READ_SURFACES) {
     assert.equal(Array.isArray(surface.functions), true);
     assert.equal(surface.functions.length > 0, true);
+    assert.equal(typeof surface.auditStatus, "string");
   }
 
-  const discovered = discoverCandidateReadSurfaces({
-    functions: [
-      { name: "mod_forum_get_discussion_posts" },
-      { name: "mod_resource_get_resources_by_courses" },
-    ],
-  });
-  assert.equal(discovered.every((item) => item.connectorAuthorization === "not_allowlisted"), true);
-  assert.equal(discovered.every((item) => item.runtimeStatus === "untried"), true);
+  const byId = Object.fromEntries(MOODLE_CANDIDATE_READ_SURFACES.map((item) => [item.id, item]));
+  for (const id of ["resource_files", "pages", "urls", "labels", "books"]) {
+    assert.equal(byId[id].auditStatus, "audited_safe_read", id);
+    assert.equal(byId[id].connectorAuthorization, "allowlisted", id);
+  }
+  assert.equal(byId.forum_replies.auditStatus, "rejected_semantic_write_risk");
+  assert.equal(byId.forum_replies.connectorAuthorization, "not_allowlisted");
+  assert.equal(byId.calendar_action_events.connectorAuthorization, "not_allowlisted");
 });
 
-test("advertised candidate function becomes discoverable without becoming runtime verified", () => {
+test("advertisement discovery remains separate from audit and runtime verification", () => {
   const discovered = discoverCandidateReadSurfaces({
     functions: [
       { name: "mod_forum_get_discussion_posts" },
@@ -36,9 +37,18 @@ test("advertised candidate function becomes discoverable without becoming runtim
 
   assert.equal(replies.discoveryStatus, "advertised");
   assert.deepEqual(replies.advertisedFunctions, ["mod_forum_get_discussion_posts"]);
+  assert.equal(replies.auditStatus, "rejected_semantic_write_risk");
+  assert.equal(replies.connectorAuthorization, "not_allowlisted");
   assert.equal(replies.runtimeStatus, "untried");
+
   assert.equal(resources.discoveryStatus, "advertised");
+  assert.equal(resources.auditStatus, "audited_safe_read");
+  assert.equal(resources.connectorAuthorization, "allowlisted");
+  assert.equal(resources.runtimeStatus, "untried");
+
   assert.equal(pages.discoveryStatus, "not_advertised");
+  assert.equal(pages.connectorAuthorization, "allowlisted");
+  assert.equal(pages.runtimeStatus, "untried");
 });
 
 test("multi-function surface distinguishes partial advertisement from full advertisement", () => {
@@ -49,6 +59,8 @@ test("multi-function surface distinguishes partial advertisement from full adver
   assert.equal(partial.discoveryStatus, "partial");
   assert.deepEqual(partial.advertisedFunctions, ["mod_wiki_get_wikis_by_courses"]);
   assert.equal(partial.missingFunctions.length, 3);
+  assert.equal(partial.auditStatus, "not_audited");
+  assert.equal(partial.connectorAuthorization, "not_allowlisted");
 
   const all = discoverCandidateReadSurfaces({
     functions: partial.functions.map((name) => ({ name })),
