@@ -5,6 +5,7 @@ const DOMAINS = new Set(["academic", "admin", "personal"]);
 const KINDS = new Set(["exam", "resit", "appointment", "deadline", "event", "task"]);
 const OBLIGATIONS = new Set(["required", "optional", "unknown"]);
 const STATUSES = new Set(["active", "completed", "cancelled"]);
+const DEFAULT_TIME_ZONE = "Europe/Vilnius";
 
 export function normalizeManualCommitment(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -17,6 +18,9 @@ export function normalizeManualCommitment(value) {
   const obligation = enumValue(value.obligation ?? "required", OBLIGATIONS, "obligation");
   const status = enumValue(value.status ?? "active", STATUSES, "status");
   const confirmedAtUnix = parseRequiredDateTime(value.confirmedAt, "confirmedAt");
+  const timeZone = value.timeZone === undefined || value.timeZone === null || value.timeZone === ""
+    ? null
+    : validateTimeZone(value.timeZone);
   const timing = normalizeTiming(value);
 
   return Object.freeze({
@@ -29,6 +33,7 @@ export function normalizeManualCommitment(value) {
     courseName: boundedString(value.courseName, "courseName", 200, false),
     location: boundedString(value.location, "location", 240, false),
     sourceLabel: boundedString(value.sourceLabel, "sourceLabel", 160, false),
+    timeZone,
     confirmedAtUnix,
     allDay: timing.allDay,
     pointInTime: timing.pointInTime,
@@ -39,13 +44,18 @@ export function normalizeManualCommitment(value) {
   });
 }
 
-export function commitmentTimingState(commitment, nowUnix) {
+export function commitmentTimingState(commitment, nowUnix, {
+  defaultTimeZone = DEFAULT_TIME_ZONE,
+} = {}) {
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
+  if (!isValidTimeZone(defaultTimeZone)) throw new TypeError("defaultTimeZone is invalid");
   if (!commitment || commitment.status === "cancelled") return "cancelled";
   if (commitment.status === "completed") return "completed";
   if (commitment.allDay) {
     if (!isValidDateOnly(commitment.startDate) || !isValidDateOnly(commitment.endDateExclusive)) return "unknown";
-    const today = new Date(nowUnix * 1000).toISOString().slice(0, 10);
+    const timeZone = commitment.timeZone || defaultTimeZone;
+    if (!isValidTimeZone(timeZone)) return "unknown";
+    const today = dateOnlyInTimeZone(nowUnix, timeZone);
     if (commitment.endDateExclusive <= today) return "ended";
     if (commitment.startDate <= today) return "current";
     return "upcoming";
@@ -58,10 +68,10 @@ export function commitmentTimingState(commitment, nowUnix) {
   return "upcoming";
 }
 
-export function activeManualCommitments(commitments, nowUnix) {
+export function activeManualCommitments(commitments, nowUnix, options = {}) {
   if (!Array.isArray(commitments)) throw new TypeError("commitments must be an array");
   return Object.freeze(commitments
-    .map((item) => Object.freeze({ ...item, timing: commitmentTimingState(item, nowUnix) }))
+    .map((item) => Object.freeze({ ...item, timing: commitmentTimingState(item, nowUnix, options) }))
     .filter((item) => !["cancelled", "completed", "ended"].includes(item.timing))
     .sort(compareCommitments));
 }
@@ -169,6 +179,34 @@ function parseRequiredDateTime(value, field) {
     throw new ManualCommitmentError(`Manual commitment ${field} is malformed`, "invalid_manual_commitment_datetime");
   }
   return Math.floor(milliseconds / 1000);
+}
+
+function validateTimeZone(value) {
+  if (typeof value !== "string" || !isValidTimeZone(value)) {
+    throw new ManualCommitmentError("Manual commitment timeZone is invalid", "invalid_manual_commitment_timezone");
+  }
+  return value;
+}
+
+function isValidTimeZone(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date(0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function dateOnlyInTimeZone(unix, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(unix * 1000));
+  const values = Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function isValidDateOnly(value) {
