@@ -6,19 +6,23 @@ export function buildAcademicMorningShadowBrief({
   calendarLimitations = [],
   calendarRolePolicyId = null,
   calendarRoles = [],
+  manualCommitmentView = null,
   maxActions = 3,
   maxAnnouncements = 3,
   maxCalendarItems = 6,
+  maxManualItems = 8,
 } = {}) {
   if (!academicBrief || typeof academicBrief !== "object") throw new TypeError("academicBrief is required");
   if (!Number.isInteger(maxActions) || maxActions < 1 || maxActions > 10) throw new RangeError("maxActions must be between 1 and 10");
   if (!Number.isInteger(maxAnnouncements) || maxAnnouncements < 0 || maxAnnouncements > 10) throw new RangeError("maxAnnouncements must be between 0 and 10");
   if (!Number.isInteger(maxCalendarItems) || maxCalendarItems < 0 || maxCalendarItems > 20) throw new RangeError("maxCalendarItems must be between 0 and 20");
+  if (!Number.isInteger(maxManualItems) || maxManualItems < 0 || maxManualItems > 20) throw new RangeError("maxManualItems must be between 0 and 20");
   if (calendarSchedule !== null && typeof calendarSchedule !== "object") throw new TypeError("calendarSchedule must be an object or null");
   if (calendarReferenceSchedule !== null && typeof calendarReferenceSchedule !== "object") throw new TypeError("calendarReferenceSchedule must be an object or null");
   if (calendarFreshness !== null && typeof calendarFreshness !== "object") throw new TypeError("calendarFreshness must be an object or null");
   if (!Array.isArray(calendarLimitations)) throw new TypeError("calendarLimitations must be an array");
   if (!Array.isArray(calendarRoles)) throw new TypeError("calendarRoles must be an array");
+  if (manualCommitmentView !== null && typeof manualCommitmentView !== "object") throw new TypeError("manualCommitmentView must be an object or null");
 
   const dated = (academicBrief.nextItems || []).map((item) => ({ ...item, sourceQueue: "dated" }));
   const undated = (academicBrief.undatedActions || []).map((item) => ({ ...item, sourceQueue: "undated" }));
@@ -31,17 +35,20 @@ export function buildAcademicMorningShadowBrief({
 
   const academicHealth = deriveAcademicHealth(academicBrief);
   const calendarHealth = deriveCalendarHealth(calendarFreshness, calendarLimitations);
+  const manualHealth = deriveManualHealth(manualCommitmentView);
   const limitations = [
     ...(academicBrief.limitations || []),
     ...calendarLimitations,
+    ...(manualCommitmentView?.limitations || []),
   ];
   const announcements = (academicBrief.recentAnnouncements || []).slice(0, maxAnnouncements);
   const conflicts = [...(academicBrief.sourceConflicts || [])];
   const schedule = compactSchedule(calendarSchedule, maxCalendarItems);
   const referenceSchedule = compactSchedule(calendarReferenceSchedule, maxCalendarItems);
+  const manualCommitments = compactManualCommitments(manualCommitmentView, maxManualItems);
 
   return Object.freeze({
-    version: "morning-shadow-v2",
+    version: "morning-shadow-v3",
     generatedAtUnix: academicBrief.generatedAtUnix,
     horizonDays: academicBrief.horizonDays,
     freshness: academicBrief.freshness,
@@ -49,9 +56,11 @@ export function buildAcademicMorningShadowBrief({
     health: academicHealth,
     academicHealth,
     calendarHealth,
+    manualHealth,
     calendarFreshness: compactCalendarFreshness(calendarFreshness),
     calendarRolePolicyId: calendarRolePolicyId || null,
     calendarRoles: Object.freeze([...calendarRoles]),
+    manualCommitments,
     summary: Object.freeze({
       activeCourses: academicBrief.summary?.activeCourses ?? 0,
       actionRequired: academicBrief.summary?.actionRequired ?? 0,
@@ -67,6 +76,9 @@ export function buildAcademicMorningShadowBrief({
       calendarTimedConflicts: calendarSchedule?.summary?.timedConflicts ?? null,
       calendarReferenceTimedVisible: calendarReferenceSchedule?.summary?.timedVisible ?? null,
       calendarReferenceAllDayVisible: calendarReferenceSchedule?.summary?.allDayVisible ?? null,
+      manualRequired: manualCommitments?.totalRequired ?? null,
+      manualOptional: manualCommitments?.totalOptional ?? null,
+      manualUnknownObligation: manualCommitments?.totalUnknownObligation ?? null,
     }),
     schedule,
     referenceSchedule,
@@ -101,12 +113,37 @@ function deriveCalendarHealth(freshness, limitations) {
   return "healthy";
 }
 
+function deriveManualHealth(view) {
+  if (!view) return "not_connected";
+  if (view.status === "stale") return "degraded";
+  if (view.status === "uninitialized") return "not_initialized";
+  if (view.status !== "verified") return "limited";
+  if ((view.limitations || []).length > 0) return "limited";
+  return "healthy";
+}
+
 function compactCalendarFreshness(value) {
   if (!value || typeof value !== "object") return null;
   return Object.freeze({
     policyId: value.policyId || null,
     state: value.state || "unknown",
     evaluatedAtUnix: Number.isInteger(value.evaluatedAtUnix) ? value.evaluatedAtUnix : null,
+  });
+}
+
+function compactManualCommitments(view, maxItems) {
+  if (!view || typeof view !== "object") return null;
+  const required = [...(view.required || [])];
+  const optional = [...(view.optional || [])];
+  const unknown = [...(view.unknownObligation || [])];
+  return Object.freeze({
+    status: view.status || "unknown",
+    required: Object.freeze(required.slice(0, maxItems)),
+    optional: Object.freeze(optional.slice(0, maxItems)),
+    unknownObligation: Object.freeze(unknown.slice(0, maxItems)),
+    totalRequired: required.length,
+    totalOptional: optional.length,
+    totalUnknownObligation: unknown.length,
   });
 }
 
