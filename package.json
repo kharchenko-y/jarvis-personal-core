@@ -25,6 +25,7 @@
     "ingest:moodle:grades": "npm run ingest:moodle:grades --workspace jarvis-core",
     "ingest:moodle:quizzes": "npm run ingest:moodle:quizzes --workspace jarvis-core",
     "ingest:moodle:submissions": "npm run ingest:moodle:submissions --workspace jarvis-core",
+    "current:calendar:shadow": "npm run current:calendar:shadow --workspace jarvis-core --",
     "current:moodle:completion": "npm run current:moodle:completion --workspace jarvis-core",
     "current:moodle:announcements": "npm run current:moodle:announcements --workspace jarvis-core",
     "current:moodle:course-updates": "npm run current:moodle:course-updates --workspace jarvis-core",
