@@ -125,6 +125,23 @@ test("plan-level capability block never invokes executor", async () => {
   assert.equal(result.outcomes[0].errorCode, "source_capability_runtime_denied");
 });
 
+test("invalid dependency order is rejected before any provider execution", async () => {
+  let calls = 0;
+  await assert.rejects(runAcademicShadowRefresh({
+    initialPlan: plan([
+      step({ order: 1, source: "submissions", decision: "refresh", dependencies: ["assignments"] }),
+      step({ order: 2, source: "assignments", decision: "refresh" }),
+    ]),
+    executeSource: async () => { calls += 1; return { status: "verified", runId: "bad" }; },
+    replan: async () => plan([]),
+  }), (error) => {
+    assert.equal(error instanceof ShadowRunnerError, true);
+    assert.equal(error.code, "invalid_shadow_refresh_plan");
+    return true;
+  });
+  assert.equal(calls, 0);
+});
+
 test("verified execution without runId fails closed", async () => {
   await assert.rejects(runAcademicShadowRefresh({
     initialPlan: plan([step({ order: 1, source: "assignments", decision: "refresh" })]),
