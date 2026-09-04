@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation
-status: first_live_shadow_run_verified
+status: first_live_shadow_run_verified_change_audit_pending_windows_verification
 
 verified_environment:
   repository: MarilynMonroe11/jarvis-personal-core
@@ -75,18 +75,27 @@ completed:
 
 current_work:
   goal: Turn verified shadow execution into an explainable, auditable change report before adding new live sources or scheduling.
-  new_unverified_code_since_256_checkpoint: []
+  new_unverified_code_since_256_checkpoint:
+    - Moodle shadow source executor now requires and preserves exact ingestion counters for every verified child run.
+    - Shadow runner carries per-source inserted/duplicates/changed/restored/removed counters through its outcomes.
+    - shadow-change-summary-v1 derives mutually exclusive new/changed/restored/removed counts and rejects impossible counter combinations.
+    - Shadow run record includes deterministic aggregate and per-source material-change summaries.
+    - Completed future shadow runs atomically persist a privacy-minimal local audit JSON under the DB-adjacent shadow-runs/ directory; this is a local audit write, not an external write.
+    - Audit artifacts are idempotent by shadowRunId + audit fingerprint and refuse conflicting overwrite.
+    - Offline shadow source-run inspector reconstructs change summaries from automation_run.stats_json.
+    - current:moodle:shadow-run-changes CLI can inspect the six Core run IDs from the first live shadow run without network or World State mutation.
   verification_policy:
     - Keep external writes disabled.
     - Preserve the explicit --apply-read-only gate for any live shadow refresh.
+    - Next checkpoint is offline only: full verify plus first-run source stats recovery. Do not rerun Moodle while all sources are still fresh.
     - Do not enable scheduling or replace existing automations until at least one real morning and one real evening observation are accepted.
     - Any new Google Calendar/Gmail live integration must have its own read-only gate and privacy review.
 
 next:
-  - Add a deterministic shadow change summary using actual source run stats so a shadow run can explain what changed, not only that freshness improved.
-  - Preserve per-source inserted/changed/restored/removed/duplicate counts in the shadow transcript.
-  - Add a durable local shadow-run audit artifact before unattended scheduling.
-  - Observe one real evening shadow execution after the source TTLs expire again.
+  - Windows-verify the change-summary/audit/inspector package.
+  - Recover exact material changes of first live shadow run from its six existing source run IDs.
+  - On a later TTL-expired run, verify the new live transcript counters and creation of one local audit artifact.
+  - Observe one real evening shadow execution after source TTL expiry.
   - Only then begin live Google Calendar read integration; Gmail live integration follows after Calendar schedule reconciliation is proven.
 
 blocked:
