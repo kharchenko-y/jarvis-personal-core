@@ -16,10 +16,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.16.0
+          cache: npm
       - name: Versions
         run: |
           node --version
           npm --version
+      - name: Install locked dependencies
+        run: npm ci
       - name: Full repository verify
         env:
           JARVIS_OPERATION_MODE: halt
