@@ -29,15 +29,26 @@ test("first course-content wave is audited safe and already connector-authorized
   }
 });
 
-test("H5P discovery is the only newly authorized Wave-2 surface", () => {
+test("H5P discovery remains authorized and SCORM is the only newly authorized peer", () => {
   const h5p = getMoodleSurfaceAudit("h5p_activities");
   assert.equal(h5p.status, "audited_safe_read");
-  assert.equal(h5p.providerDeclaredType, "read");
   assert.deepEqual(h5p.functions, ["mod_h5pactivity_get_h5pactivities_by_courses"]);
   assert.equal(READ_ONLY_FUNCTIONS.has("mod_h5pactivity_get_h5pactivities_by_courses"), true);
   assert.match(h5p.note, /Attempts\/results remain a separate privacy review/i);
 
-  for (const id of ["choices", "feedback_forms", "scorm_packages", "databases"]) {
+  const scorm = getMoodleSurfaceAudit("scorm_packages");
+  assert.equal(scorm.status, "audited_safe_read");
+  assert.equal(scorm.providerDeclaredType, "read");
+  assert.deepEqual(scorm.functions, [
+    "mod_scorm_get_scorms_by_courses",
+    "mod_scorm_get_scorm_scoes",
+  ]);
+  for (const functionName of scorm.functions) {
+    assert.equal(READ_ONLY_FUNCTIONS.has(functionName), true, functionName);
+  }
+  assert.match(scorm.note, /Keep user tracking reads outside this surface/i);
+
+  for (const id of ["choices", "feedback_forms", "databases"]) {
     const audit = getMoodleSurfaceAudit(id);
     assert.equal(audit.status, "audited_safe_read", id);
     for (const functionName of audit.functions) {
@@ -51,7 +62,6 @@ test("other newly audited remaining surfaces stay blocked until a separate autho
     "glossaries",
     "choices",
     "feedback_forms",
-    "scorm_packages",
     "databases",
     "course_competencies",
   ]) {
