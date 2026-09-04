@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 
 const MAX_PREVIEW = 800;
 
-export function createMoodleAssignmentsAdapter({ client, account, now = Date.now }) {
-  if (!client || typeof client.listCourses !== "function" || typeof client.listAssignments !== "function") {
-    throw new TypeError("Moodle client with course and assignment reads is required");
+export function createMoodleAssignmentsAdapter({ client, account, courses, now = Date.now }) {
+  if (!client || typeof client.listAssignments !== "function") {
+    throw new TypeError("Moodle client with assignment reads is required");
   }
   if (!account) throw new TypeError("Moodle account identifier is required");
+  if (!Array.isArray(courses)) throw new TypeError("Verified active-course projection is required");
 
   return Object.freeze({
     sourceType: "vu_moodle",
@@ -14,16 +15,28 @@ export function createMoodleAssignmentsAdapter({ client, account, now = Date.now
     readOnly: true,
     async read() {
       const currentUnix = Math.floor(now() / 1000);
-      const activeCourses = (await client.listCourses())
-        .filter((course) => !course.enddate || course.enddate >= currentUnix);
-      const courseIds = activeCourses.map((course) => course.id);
+      const activeCourses = courses.filter((course) => !course.endUnix || course.endUnix >= currentUnix);
+      const courseIds = activeCourses.map((course) => Number(course.id));
+      if (courseIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+        throw new MoodleAssignmentError("Verified course projection contains an invalid course id", "invalid_assignment_course_scope");
+      }
       const activeCourseIds = new Set(courseIds.map(String));
+      const courseNames = new Map(activeCourses.map((course) => [String(course.id), course.name || course.shortName || ""]));
       const result = courseIds.length > 0 ? await client.listAssignments(courseIds) : { courses: [] };
+      if (!result || !Array.isArray(result.courses)) {
+        throw new MoodleAssignmentError("Moodle assignment response is malformed", "invalid_assignment_provider_shape");
+      }
       const items = [];
 
-      for (const course of result?.courses || []) {
-        if (!activeCourseIds.has(String(course.id))) continue;
-        for (const assignment of course.assignments || []) {
+      for (const course of result.courses) {
+        if (!course || !activeCourseIds.has(String(course.id))) continue;
+        if (!Array.isArray(course.assignments)) {
+          throw new MoodleAssignmentError(`Assignment course ${course.id} has no assignments array`, "invalid_assignment_provider_shape");
+        }
+        for (const assignment of course.assignments) {
+          if (!assignment || !Number.isInteger(Number(assignment.id)) || Number(assignment.id) <= 0) {
+            throw new MoodleAssignmentError("Assignment response contains an item without a stable id", "invalid_assignment_provider_shape");
+          }
           if (assignment.cutoffdate && assignment.cutoffdate < currentUnix) continue;
           const instructions = normalizeText(assignment.intro);
           items.push({
@@ -32,7 +45,7 @@ export function createMoodleAssignmentsAdapter({ client, account, now = Date.now
             payload: {
               id: assignment.id,
               courseId: course.id,
-              courseName: course.fullname || course.shortname || "",
+              courseName: courseNames.get(String(course.id)) || course.fullname || course.shortname || "",
               courseModuleId: assignment.cmid || null,
               name: normalizeText(assignment.name),
               instructionsPreview: preview(instructions),
@@ -42,12 +55,14 @@ export function createMoodleAssignmentsAdapter({ client, account, now = Date.now
               cutoffUnix: assignment.cutoffdate || null,
               modifiedUnix: assignment.timemodified || null,
               noSubmissions: Boolean(assignment.nosubmissions),
-              attachments: (assignment.introattachments || []).map((file) => ({
-                filename: file.filename || "",
-                fileUrl: sanitizeUrl(file.fileurl),
-                mimeType: file.mimetype || null,
-                bytes: Number.isFinite(file.filesize) ? file.filesize : null,
-              })),
+              attachments: Array.isArray(assignment.introattachments)
+                ? assignment.introattachments.map((file) => ({
+                    filename: file?.filename || "",
+                    fileUrl: sanitizeUrl(file?.fileurl),
+                    mimeType: file?.mimetype || null,
+                    bytes: Number.isFinite(file?.filesize) ? file.filesize : null,
+                  }))
+                : [],
             },
             evidence: {
               connector: "vu-moodle-connector",
@@ -67,6 +82,14 @@ export function createMoodleAssignmentsAdapter({ client, account, now = Date.now
       };
     },
   });
+}
+
+export class MoodleAssignmentError extends Error {
+  constructor(message, code = "moodle_assignment_error") {
+    super(message);
+    this.name = "MoodleAssignmentError";
+    this.code = code;
+  }
 }
 
 function normalizeText(value) {
@@ -97,8 +120,11 @@ function sanitizeUrl(value) {
   if (!value) return null;
   try {
     const url = new URL(value);
-    url.searchParams.delete("token");
-    url.searchParams.delete("wstoken");
+    url.username = "";
+    url.password = "";
+    for (const key of [...url.searchParams.keys()]) {
+      if (/token|key|auth|secret|session/i.test(key)) url.searchParams.delete(key);
+    }
     return url.toString();
   } catch {
     return null;
