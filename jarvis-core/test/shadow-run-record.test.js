@@ -134,6 +134,38 @@ test("required source failure blocks a valid shadow result", () => {
   assert.equal(record.summary.requiredFailures, 1);
 });
 
+test("dependency-blocked planned refresh is a valid transcript outcome", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-3b",
+    startedAtUnix: 100,
+    finishedAtUnix: 105,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    sourceOutcomes: [
+      {
+        source: "assignments",
+        requiredForWorkload: true,
+        plannedDecision: "refresh",
+        status: "failed",
+        errorCode: "network_error",
+      },
+      {
+        source: "submissions",
+        requiredForWorkload: true,
+        plannedDecision: "refresh",
+        status: "blocked",
+        errorCode: "dependency_failed:assignments",
+      },
+    ],
+    evaluation: evaluation(),
+    deliveryDecision: delivery({ decision: "suppress", reason: "shadow_evaluation_failed" }),
+  });
+
+  assert.equal(record.status, "required_source_failed");
+  assert.equal(record.consistencyFindings.length, 0);
+  assert.equal(record.summary.blocked, 1);
+});
+
 test("transcript inconsistency is visible instead of silently normalized", () => {
   const record = buildAcademicShadowRunRecord({
     shadowRunId: "shadow-4",
@@ -177,6 +209,28 @@ test("skipped or blocked outcome cannot carry an execution run ID", () => {
 
   assert.equal(record.status, "invalid_transcript");
   assert.equal(record.consistencyFindings.some((item) => item.code === "nonexecuted_outcome_has_run_id"), true);
+});
+
+test("refresh blocked without dependency reason is an invalid transcript", () => {
+  const record = buildAcademicShadowRunRecord({
+    shadowRunId: "shadow-4c",
+    startedAtUnix: 100,
+    finishedAtUnix: 105,
+    beforeEvidence: evidence(),
+    afterEvidence: evidence(),
+    sourceOutcomes: [{
+      source: "submissions",
+      requiredForWorkload: true,
+      plannedDecision: "refresh",
+      status: "blocked",
+      errorCode: "policy_denied",
+    }],
+    evaluation: evaluation(),
+    deliveryDecision: delivery(),
+  });
+
+  assert.equal(record.status, "invalid_transcript");
+  assert.equal(record.consistencyFindings.some((item) => item.code === "refresh_blocked_without_dependency_reason"), true);
 });
 
 test("replay mismatch outranks evaluator success", () => {
