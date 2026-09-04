@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "check": "node --check src/server.js && node --check src/moodle-client.js && node --check src/capabilities.js && node scripts/validate-plugin.js"
+    "check": "node --check src/server.js && node --check src/moodle-client.js && node --check src/capabilities.js && node --check src/candidate-surfaces.js && node scripts/validate-plugin.js"
   },
   "engines": { "node": ">=20" },
   "dependencies": {
