@@ -179,3 +179,16 @@ test("token provider is called per request and no write API is exposed", async (
   assert.equal(typeof client.updateEvent, "undefined");
   assert.equal(typeof client.deleteEvent, "undefined");
 });
+
+test("ambiguous fixed and dynamic credential sources are rejected before network", () => {
+  let calls = 0;
+  assert.throws(() => new GoogleCalendarClient({
+    accessToken: TOKEN,
+    getAccessToken: async () => TOKEN,
+    fetchImpl: async () => { calls += 1; return jsonResponse({ items: [] }); },
+  }), (error) => {
+    assert.equal(error.code, "configuration_error");
+    return true;
+  });
+  assert.equal(calls, 0);
+});
