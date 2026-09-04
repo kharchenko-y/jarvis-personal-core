@@ -25,7 +25,7 @@ test("listH5pActivities uses exactly the audited H5P discovery function", async 
   assert.equal(body.get("wstoken"), "secret-token");
 });
 
-test("all other Wave-2 provider functions remain blocked", async () => {
+test("Feedback, Database and Choice Wave-2 provider functions remain blocked", async () => {
   const client = new MoodleClient({
     baseUrl: "http://moodle.test",
     token: "secret-token",
@@ -34,8 +34,6 @@ test("all other Wave-2 provider functions remain blocked", async () => {
   });
 
   const blocked = [
-    "mod_scorm_get_scorms_by_courses",
-    "mod_scorm_get_scorm_scoes",
     "mod_feedback_get_feedbacks_by_courses",
     "mod_feedback_get_items",
     "mod_data_get_databases_by_courses",
