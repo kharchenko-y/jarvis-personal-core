@@ -6,19 +6,13 @@ export function renderAcademicMorningShadowText(model, {
 
   const lines = [];
   lines.push(`Jarvis Morning Shadow - ${formatDateOnly(model.generatedAtUnix, locale, timeZone)}`);
-  lines.push(`Academic: ${model.academicHealth || model.health} | Freshness: ${model.freshness}${model.freshnessPolicyId ? ` (${model.freshnessPolicyId})` : ""}`);
+  lines.push(`Academic: ${displayText(model.academicHealth || model.health, "unknown")} | Freshness: ${displayText(model.freshness, "unknown")}${model.freshnessPolicyId ? ` (${displayText(model.freshnessPolicyId)})` : ""}`);
   lines.push(calendarHealthLine(model));
-  lines.push(`Manual: ${model.manualHealth || "not_connected"}`);
+  lines.push(`Manual: ${displayText(model.manualHealth || "not_connected")}`);
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
 
-  if (model.schedule) {
-    renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
-  }
-
-  if (model.referenceSchedule) {
-    renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
-  }
-
+  if (model.schedule) renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
+  if (model.referenceSchedule) renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
   renderManualCommitments(lines, model.manualCommitments, locale, timeZone);
 
   lines.push("");
@@ -26,9 +20,7 @@ export function renderAcademicMorningShadowText(model, {
   if ((model.nextActions || []).length === 0) {
     lines.push("  None visible in the current academic horizon.");
   } else {
-    model.nextActions.forEach((item, index) => {
-      lines.push(`  ${index + 1}. ${actionLine(item, locale, timeZone)}`);
-    });
+    model.nextActions.forEach((item, index) => lines.push(`  ${index + 1}. ${actionLine(item, locale, timeZone)}`));
   }
 
   if ((model.urgentItems || []).length > 0) {
@@ -43,7 +35,7 @@ export function renderAcademicMorningShadowText(model, {
     for (const item of model.announcements) {
       const whenUnix = Number.isInteger(item.modifiedUnix) ? item.modifiedUnix : item.createdUnix;
       const when = Number.isInteger(whenUnix) ? formatDateTime(whenUnix, locale, timeZone) : "unknown time";
-      lines.push(`  - ${when} | ${item.courseName}: ${item.title}`);
+      lines.push(`  - ${when} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.title, "Untitled")}`);
     }
   }
 
@@ -63,13 +55,18 @@ export function renderAcademicMorningShadowText(model, {
   if ((model.sourceConflicts || []).length > 0) {
     lines.push("");
     lines.push("Source conflicts:");
-    for (const item of model.sourceConflicts) lines.push(`  ! ${item.courseName}: ${item.name}`);
+    for (const item of model.sourceConflicts) {
+      lines.push(`  ! ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`);
+    }
   }
 
   if ((model.limitations || []).length > 0) {
     lines.push("");
     lines.push("Coverage limitations:");
-    for (const limitation of model.limitations) lines.push(`  - ${limitation.message || `${limitation.source}:${limitation.code}`}`);
+    for (const limitation of model.limitations) {
+      const fallback = `${displayText(limitation.source, "source")}:${displayText(limitation.code, "unknown")}`;
+      lines.push(`  - ${displayText(limitation.message, fallback)}`);
+    }
   }
 
   lines.push("");
@@ -79,8 +76,8 @@ export function renderAcademicMorningShadowText(model, {
 
 function calendarHealthLine(model) {
   if (!model.calendarFreshness) return "Calendar: not_connected";
-  const policy = model.calendarFreshness.policyId ? ` (${model.calendarFreshness.policyId})` : "";
-  return `Calendar: ${model.calendarHealth || "limited"} | Freshness: ${model.calendarFreshness.state}${policy}`;
+  const policy = model.calendarFreshness.policyId ? ` (${displayText(model.calendarFreshness.policyId)})` : "";
+  return `Calendar: ${displayText(model.calendarHealth || "limited")} | Freshness: ${displayText(model.calendarFreshness.state, "unknown")}${policy}`;
 }
 
 function renderManualCommitments(lines, manual, locale, timeZone) {
@@ -89,25 +86,19 @@ function renderManualCommitments(lines, manual, locale, timeZone) {
     lines.push("");
     lines.push("Confirmed commitments:");
     for (const item of manual.required) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
-    if (manual.totalRequired > manual.required.length) {
-      lines.push(`  ... ${manual.totalRequired - manual.required.length} more required commitments not shown.`);
-    }
+    if (manual.totalRequired > manual.required.length) lines.push(`  ... ${manual.totalRequired - manual.required.length} more required commitments not shown.`);
   }
   if ((manual.optional || []).length > 0) {
     lines.push("");
     lines.push("Optional commitments:");
     for (const item of manual.optional) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
-    if (manual.totalOptional > manual.optional.length) {
-      lines.push(`  ... ${manual.totalOptional - manual.optional.length} more optional commitments not shown.`);
-    }
+    if (manual.totalOptional > manual.optional.length) lines.push(`  ... ${manual.totalOptional - manual.optional.length} more optional commitments not shown.`);
   }
   if ((manual.unknownObligation || []).length > 0) {
     lines.push("");
     lines.push("Unclassified commitments:");
     for (const item of manual.unknownObligation) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
-    if (manual.totalUnknownObligation > manual.unknownObligation.length) {
-      lines.push(`  ... ${manual.totalUnknownObligation - manual.unknownObligation.length} more unclassified commitments not shown.`);
-    }
+    if (manual.totalUnknownObligation > manual.unknownObligation.length) lines.push(`  ... ${manual.totalUnknownObligation - manual.unknownObligation.length} more unclassified commitments not shown.`);
   }
 }
 
@@ -115,41 +106,31 @@ function renderSchedule(lines, heading, schedule, locale, timeZone, referenceOnl
   lines.push("");
   lines.push(heading);
   if ((schedule.timed || []).length === 0) {
-    lines.push(referenceOnly
-      ? "  No timed reference occurrences in the current view."
-      : "  No timed calendar occurrences in the current view.");
+    lines.push(referenceOnly ? "  No timed reference occurrences in the current view." : "  No timed calendar occurrences in the current view.");
   } else {
     for (const item of schedule.timed) lines.push(`  - ${calendarTimedLine(item, locale, timeZone, referenceOnly)}`);
-    if (schedule.totalTimed > schedule.timed.length) {
-      lines.push(`  ... ${schedule.totalTimed - schedule.timed.length} more timed occurrences not shown.`);
-    }
+    if (schedule.totalTimed > schedule.timed.length) lines.push(`  ... ${schedule.totalTimed - schedule.timed.length} more timed occurrences not shown.`);
   }
 
   if ((schedule.allDay || []).length > 0) {
     lines.push(referenceOnly ? "Reference all-day:" : "All-day:");
     for (const item of schedule.allDay) lines.push(`  - ${calendarAllDayLine(item, referenceOnly)}`);
-    if (schedule.totalAllDay > schedule.allDay.length) {
-      lines.push(`  ... ${schedule.totalAllDay - schedule.allDay.length} more all-day occurrences not shown.`);
-    }
+    if (schedule.totalAllDay > schedule.allDay.length) lines.push(`  ... ${schedule.totalAllDay - schedule.allDay.length} more all-day occurrences not shown.`);
   }
 
   if (!referenceOnly && (schedule.conflicts || []).length > 0) {
     lines.push("Calendar conflicts:");
     for (const conflict of schedule.conflicts) {
-      lines.push(`  ! ${formatDateTime(conflict.overlapStartUnix, locale, timeZone)}-${formatTimeOnly(conflict.overlapEndUnix, locale, timeZone)} | ${conflict.left?.summary || "Untitled"} ↔ ${conflict.right?.summary || "Untitled"}`);
+      lines.push(`  ! ${formatDateTime(conflict.overlapStartUnix, locale, timeZone)}-${formatTimeOnly(conflict.overlapEndUnix, locale, timeZone)} | ${displayText(conflict.left?.summary, "Untitled")} ↔ ${displayText(conflict.right?.summary, "Untitled")}`);
     }
-    if (schedule.totalConflicts > schedule.conflicts.length) {
-      lines.push(`  ... ${schedule.totalConflicts - schedule.conflicts.length} more calendar conflicts not shown.`);
-    }
+    if (schedule.totalConflicts > schedule.conflicts.length) lines.push(`  ... ${schedule.totalConflicts - schedule.conflicts.length} more calendar conflicts not shown.`);
   }
 }
 
 function actionLine(item, locale, timeZone) {
   const label = item.kind === "quiz" ? "QUIZ" : "ASSIGNMENT";
-  const when = Number.isInteger(item.timestampUnix)
-    ? formatDateTime(item.timestampUnix, locale, timeZone)
-    : "UNDATED";
-  return `${when} | ${label} | ${item.courseName || "Unknown course"}: ${item.name || "Untitled"}`;
+  const when = Number.isInteger(item.timestampUnix) ? formatDateTime(item.timestampUnix, locale, timeZone) : "UNDATED";
+  return `${when} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
 }
 
 function manualCommitmentLine(item, locale, timeZone) {
@@ -161,10 +142,10 @@ function manualCommitmentLine(item, locale, timeZone) {
   const end = !item.allDay && Number.isInteger(item.endsUnix) && item.endsUnix > item.startsUnix
     ? `-${formatTimeOnly(item.endsUnix, locale, timeZone)}`
     : "";
-  const kind = item.kind ? item.kind.toUpperCase() : "COMMITMENT";
-  const course = item.courseName ? ` | ${item.courseName}` : "";
-  const location = item.location ? ` | ${item.location}` : "";
-  return `${when}${end} | ${kind} | ${item.title || "Untitled"}${course}${location}`;
+  const kind = item.kind ? displayText(item.kind).toUpperCase() : "COMMITMENT";
+  const course = item.courseName ? ` | ${displayText(item.courseName)}` : "";
+  const location = item.location ? ` | ${displayText(item.location)}` : "";
+  return `${when}${end} | ${kind} | ${displayText(item.title, "Untitled")}${course}${location}`;
 }
 
 function calendarTimedLine(item, locale, timeZone, referenceOnly = false) {
@@ -174,18 +155,27 @@ function calendarTimedLine(item, locale, timeZone, referenceOnly = false) {
   const timePart = pointInTime
     ? `${start} | POINT`
     : `${start}-${Number.isInteger(item.endsUnix) ? formatTimeOnly(item.endsUnix, locale, timeZone) : "unknown end"}`;
-  const location = item.location ? ` | ${item.location}` : "";
-  const attendance = !referenceOnly && item.selfResponseStatus ? ` | ${item.selfResponseStatus}` : "";
-  const calendar = referenceOnly && item.calendarName ? ` | [${item.calendarName}]` : "";
-  return `${timePart} | ${item.summary || "Untitled"}${location}${calendar}${attendance}`;
+  const location = item.location ? ` | ${displayText(item.location)}` : "";
+  const attendance = !referenceOnly && item.selfResponseStatus ? ` | ${displayText(item.selfResponseStatus)}` : "";
+  const calendar = referenceOnly && item.calendarName ? ` | [${displayText(item.calendarName)}]` : "";
+  return `${timePart} | ${displayText(item.summary, "Untitled")}${location}${calendar}${attendance}`;
 }
 
 function calendarAllDayLine(item, referenceOnly = false) {
   const range = item.endDateExclusive && item.endDateExclusive !== nextDate(item.startDate)
     ? `${item.startDate}..${item.endDateExclusive} (end exclusive)`
     : item.startDate || "unknown date";
-  const calendar = referenceOnly && item.calendarName ? ` | [${item.calendarName}]` : "";
-  return `${range} | ${item.summary || "Untitled"}${calendar}`;
+  const calendar = referenceOnly && item.calendarName ? ` | [${displayText(item.calendarName)}]` : "";
+  return `${range} | ${displayText(item.summary, "Untitled")}${calendar}`;
+}
+
+function displayText(value, fallback = "") {
+  if (value === undefined || value === null || value === "") return fallback;
+  const text = String(value)
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text || fallback;
 }
 
 function nextDate(value) {
@@ -198,10 +188,7 @@ function nextDate(value) {
 
 function formatDateOnly(unix, locale, timeZone) {
   if (!Number.isInteger(unix)) return "unknown date";
-  return new Intl.DateTimeFormat(locale, {
-    timeZone,
-    dateStyle: "medium",
-  }).format(new Date(unix * 1000));
+  return new Intl.DateTimeFormat(locale, { timeZone, dateStyle: "medium" }).format(new Date(unix * 1000));
 }
 
 function formatDateTime(unix, locale, timeZone) {
