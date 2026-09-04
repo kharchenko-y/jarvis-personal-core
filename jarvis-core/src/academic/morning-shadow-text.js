@@ -6,38 +6,16 @@ export function renderAcademicMorningShadowText(model, {
 
   const lines = [];
   lines.push(`Jarvis Morning Shadow - ${formatDateOnly(model.generatedAtUnix, locale, timeZone)}`);
-  lines.push(`Health: ${model.health} | Freshness: ${model.freshness}${model.freshnessPolicyId ? ` (${model.freshnessPolicyId})` : ""}`);
+  lines.push(`Academic: ${model.academicHealth || model.health} | Freshness: ${model.freshness}${model.freshnessPolicyId ? ` (${model.freshnessPolicyId})` : ""}`);
+  lines.push(calendarHealthLine(model));
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
 
   if (model.schedule) {
-    lines.push("");
-    lines.push("Schedule:");
-    if ((model.schedule.timed || []).length === 0) {
-      lines.push("  No timed calendar occurrences in the current view.");
-    } else {
-      for (const item of model.schedule.timed) lines.push(`  - ${calendarTimedLine(item, locale, timeZone)}`);
-      if (model.schedule.totalTimed > model.schedule.timed.length) {
-        lines.push(`  ... ${model.schedule.totalTimed - model.schedule.timed.length} more timed occurrences not shown.`);
-      }
-    }
+    renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
+  }
 
-    if ((model.schedule.allDay || []).length > 0) {
-      lines.push("All-day:");
-      for (const item of model.schedule.allDay) lines.push(`  - ${calendarAllDayLine(item)}`);
-      if (model.schedule.totalAllDay > model.schedule.allDay.length) {
-        lines.push(`  ... ${model.schedule.totalAllDay - model.schedule.allDay.length} more all-day occurrences not shown.`);
-      }
-    }
-
-    if ((model.schedule.conflicts || []).length > 0) {
-      lines.push("Calendar conflicts:");
-      for (const conflict of model.schedule.conflicts) {
-        lines.push(`  ! ${formatDateTime(conflict.overlapStartUnix, locale, timeZone)}-${formatTimeOnly(conflict.overlapEndUnix, locale, timeZone)} | ${conflict.left?.summary || "Untitled"} ↔ ${conflict.right?.summary || "Untitled"}`);
-      }
-      if (model.schedule.totalConflicts > model.schedule.conflicts.length) {
-        lines.push(`  ... ${model.schedule.totalConflicts - model.schedule.conflicts.length} more calendar conflicts not shown.`);
-      }
-    }
+  if (model.referenceSchedule) {
+    renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
   }
 
   lines.push("");
@@ -96,6 +74,45 @@ export function renderAcademicMorningShadowText(model, {
   return `${lines.join("\n")}\n`;
 }
 
+function calendarHealthLine(model) {
+  if (!model.calendarFreshness) return "Calendar: not_connected";
+  const policy = model.calendarFreshness.policyId ? ` (${model.calendarFreshness.policyId})` : "";
+  return `Calendar: ${model.calendarHealth || "limited"} | Freshness: ${model.calendarFreshness.state}${policy}`;
+}
+
+function renderSchedule(lines, heading, schedule, locale, timeZone, referenceOnly) {
+  lines.push("");
+  lines.push(heading);
+  if ((schedule.timed || []).length === 0) {
+    lines.push(referenceOnly
+      ? "  No timed reference occurrences in the current view."
+      : "  No timed calendar occurrences in the current view.");
+  } else {
+    for (const item of schedule.timed) lines.push(`  - ${calendarTimedLine(item, locale, timeZone, referenceOnly)}`);
+    if (schedule.totalTimed > schedule.timed.length) {
+      lines.push(`  ... ${schedule.totalTimed - schedule.timed.length} more timed occurrences not shown.`);
+    }
+  }
+
+  if ((schedule.allDay || []).length > 0) {
+    lines.push(referenceOnly ? "Reference all-day:" : "All-day:");
+    for (const item of schedule.allDay) lines.push(`  - ${calendarAllDayLine(item, referenceOnly)}`);
+    if (schedule.totalAllDay > schedule.allDay.length) {
+      lines.push(`  ... ${schedule.totalAllDay - schedule.allDay.length} more all-day occurrences not shown.`);
+    }
+  }
+
+  if (!referenceOnly && (schedule.conflicts || []).length > 0) {
+    lines.push("Calendar conflicts:");
+    for (const conflict of schedule.conflicts) {
+      lines.push(`  ! ${formatDateTime(conflict.overlapStartUnix, locale, timeZone)}-${formatTimeOnly(conflict.overlapEndUnix, locale, timeZone)} | ${conflict.left?.summary || "Untitled"} ↔ ${conflict.right?.summary || "Untitled"}`);
+    }
+    if (schedule.totalConflicts > schedule.conflicts.length) {
+      lines.push(`  ... ${schedule.totalConflicts - schedule.conflicts.length} more calendar conflicts not shown.`);
+    }
+  }
+}
+
 function actionLine(item, locale, timeZone) {
   const label = item.kind === "quiz" ? "QUIZ" : "ASSIGNMENT";
   const when = Number.isInteger(item.timestampUnix)
@@ -104,19 +121,25 @@ function actionLine(item, locale, timeZone) {
   return `${when} | ${label} | ${item.courseName || "Unknown course"}: ${item.name || "Untitled"}`;
 }
 
-function calendarTimedLine(item, locale, timeZone) {
+function calendarTimedLine(item, locale, timeZone, referenceOnly = false) {
   const start = Number.isInteger(item.startsUnix) ? formatDateTime(item.startsUnix, locale, timeZone) : "unknown start";
-  const end = Number.isInteger(item.endsUnix) ? formatTimeOnly(item.endsUnix, locale, timeZone) : "unknown end";
+  const pointInTime = item.pointInTime === true
+    || (Number.isInteger(item.startsUnix) && Number.isInteger(item.endsUnix) && item.startsUnix === item.endsUnix);
+  const timePart = pointInTime
+    ? `${start} | POINT`
+    : `${start}-${Number.isInteger(item.endsUnix) ? formatTimeOnly(item.endsUnix, locale, timeZone) : "unknown end"}`;
   const location = item.location ? ` | ${item.location}` : "";
-  const attendance = item.selfResponseStatus ? ` | ${item.selfResponseStatus}` : "";
-  return `${start}-${end} | ${item.summary || "Untitled"}${location}${attendance}`;
+  const attendance = !referenceOnly && item.selfResponseStatus ? ` | ${item.selfResponseStatus}` : "";
+  const calendar = referenceOnly && item.calendarName ? ` | [${item.calendarName}]` : "";
+  return `${timePart} | ${item.summary || "Untitled"}${location}${calendar}${attendance}`;
 }
 
-function calendarAllDayLine(item) {
+function calendarAllDayLine(item, referenceOnly = false) {
   const range = item.endDateExclusive && item.endDateExclusive !== nextDate(item.startDate)
     ? `${item.startDate}..${item.endDateExclusive} (end exclusive)`
     : item.startDate || "unknown date";
-  return `${range} | ${item.summary || "Untitled"}`;
+  const calendar = referenceOnly && item.calendarName ? ` | [${item.calendarName}]` : "";
+  return `${range} | ${item.summary || "Untitled"}${calendar}`;
 }
 
 function nextDate(value) {
