@@ -16,6 +16,8 @@
     "backup": "npm run backup --workspace jarvis-core --",
     "replay:verify": "npm run replay:verify --workspace jarvis-core",
     "replay:rebuild": "npm run replay:rebuild --workspace jarvis-core",
+    "ingest:calendar:registry": "npm run ingest:calendar:registry --workspace jarvis-core",
+    "ingest:calendar:occurrences": "npm run ingest:calendar:occurrences --workspace jarvis-core --",
     "ingest:moodle:completion": "npm run ingest:moodle:completion --workspace jarvis-core",
     "ingest:moodle:announcements": "npm run ingest:moodle:announcements --workspace jarvis-core",
     "ingest:moodle:course-updates": "npm run ingest:moodle:course-updates --workspace jarvis-core",
