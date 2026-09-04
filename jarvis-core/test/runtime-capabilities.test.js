@@ -101,7 +101,7 @@ test("capabilities without a mapped source scope remain untracked", () => {
   });
   assert.equal(runtime.status, "untracked");
   assert.equal(runtime.scope, null);
-  assert.equal(effectiveCapabilityStatus("available", untried), "advertised");
+  assert.equal(effectiveCapabilityStatus("available", runtime), "advertised");
 });
 
 test("shared effective capability view preserves advertised and runtime facts side by side", () => {
