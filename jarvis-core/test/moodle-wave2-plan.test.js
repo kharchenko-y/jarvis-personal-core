@@ -15,21 +15,23 @@ function snapshot() {
   };
 }
 
-test("wave 2 authorizes only H5P discovery at the first provider gate", () => {
+test("wave 2 authorizes only H5P and SCORM at the second provider gate", () => {
   const plan = buildMoodleWave2IntegrationPlan(snapshot());
   assert.equal(plan.networkUsed, false);
   assert.equal(plan.externalWriteAuthorized, false);
   assert.equal(plan.discoveryAvailable, true);
   assert.equal(plan.summary.surfaces, 5);
   assert.equal(plan.summary.contractReady, 5);
-  assert.equal(plan.summary.providerProbeAuthorized, 1);
-  assert.equal(plan.summary.blockedOnAuthorization, 4);
+  assert.equal(plan.summary.providerProbeAuthorized, 2);
+  assert.equal(plan.summary.blockedOnAuthorization, 3);
 
-  const h5p = plan.surfaces.find((surface) => surface.surfaceId === "h5p_activities");
-  assert.equal(h5p.connectorAuthorization, "allowlisted");
-  assert.equal(h5p.providerProbeAuthorized, true);
+  for (const surfaceId of ["h5p_activities", "scorm_packages"]) {
+    const surface = plan.surfaces.find((item) => item.surfaceId === surfaceId);
+    assert.equal(surface.connectorAuthorization, "allowlisted", surfaceId);
+    assert.equal(surface.providerProbeAuthorized, true, surfaceId);
+  }
 
-  for (const surface of plan.surfaces.filter((item) => item.surfaceId !== "h5p_activities")) {
+  for (const surface of plan.surfaces.filter((item) => !["h5p_activities", "scorm_packages"].includes(item.surfaceId))) {
     assert.equal(surface.connectorAuthorization, "not_allowlisted", surface.surfaceId);
     assert.equal(surface.providerProbeAuthorized, false, surface.surfaceId);
   }
