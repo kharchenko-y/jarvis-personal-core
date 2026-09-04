@@ -49,12 +49,28 @@ test("detail warnings never leak arbitrary warning messages", () => {
   assert.equal(JSON.stringify(result).includes("secret provider text"), false);
 });
 
+test("warning without a usable code stays limited instead of becoming authoritative", () => {
+  const result = classifyMoodleWave2StructureResponse({
+    surfaceId: "databases",
+    response: {
+      fields: [],
+      warnings: [{ message: "provider supplied no code" }],
+    },
+  });
+  assert.equal(result.status, "limited");
+  assert.equal(result.authoritativeStructure, false);
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.warningCodes, ["provider_warning"]);
+  assert.equal(JSON.stringify(result).includes("provider supplied no code"), false);
+});
+
 test("known permission and availability errors become structure unavailable", () => {
-  for (const code of ["nopermissions", "noaccess", "notavailable", "notopenyet", "expired"]) {
+  for (const code of ["nopermissions", "noaccess", "notavailable", "notopenyet", "expired", "NOPERMISSION"]) {
     const result = classifyMoodleWave2StructureError({ code });
+    const expected = code.toLowerCase();
     assert.equal(result.status, "unavailable", code);
     assert.equal(result.authoritativeStructure, false, code);
-    assert.deepEqual(result.warningCodes, [code], code);
+    assert.deepEqual(result.warningCodes, [expected], code);
   }
 });
 
