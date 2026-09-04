@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildLocalCalendarReadModel } from "../src/academic/calendar-read-model.js";
 
-function makeStore({ registryStatus = "verified", occurrenceStatus = "verified", verifiedAt = "2026-09-04T08:00:00.000Z", occurrences = [] } = {}) {
+function makeStore({
+  registryStatus = "verified",
+  occurrenceStatus = "verified",
+  verifiedAt = "2026-09-04T08:00:00.000Z",
+  calendars = [{ id: "primary", name: "Main", timeZone: "Europe/Vilnius", primary: true }],
+  occurrences = [],
+} = {}) {
   return {
     getProjectionScope({ scope }) {
       const status = scope === "calendar_registry" ? registryStatus : occurrenceStatus;
@@ -16,7 +22,7 @@ function makeStore({ registryStatus = "verified", occurrenceStatus = "verified",
     },
     getCurrentEntities({ scope, entityType }) {
       if (scope === "calendar_registry" && entityType === "calendar_source") {
-        return [{ payload: { id: "primary", name: "Main", timeZone: "Europe/Vilnius" } }];
+        return calendars.map((payload) => ({ payload }));
       }
       if (scope === "calendar_occurrences" && entityType === "calendar_occurrence") {
         return occurrences.map((payload) => ({ payload }));
@@ -45,23 +51,92 @@ function timedOccurrence(overrides = {}) {
 test("verified calendar projections produce a fresh local schedule", () => {
   const model = buildLocalCalendarReadModel({
     store: makeStore({ occurrences: [timedOccurrence()] }),
-    account: "student@example.com",
+    account: "default",
     nowUnix: 1_788_510_600,
     horizonDays: 14,
   });
 
   assert.equal(model.freshness.policyId, "calendar-v1");
   assert.equal(model.freshness.state, "fresh");
+  assert.equal(model.calendarRolePolicyId, "calendar-role-v1");
   assert.equal(model.calendars.length, 1);
   assert.equal(model.occurrences.length, 1);
+  assert.equal(model.occurrences[0].calendarRole, "schedule");
   assert.equal(model.schedule.summary.timedVisible, 1);
+  assert.equal(model.schedule.summary.blockingTimedVisible, 1);
   assert.deepEqual(model.limitations, []);
+});
+
+test("deadline-like calendar remains visible but does not become synthetic busy time", () => {
+  const calendars = [
+    { id: "primary", name: "Main", primary: true, timeZone: "Europe/Vilnius" },
+    { id: "deadlines", name: "VU Moodle Deadlines", primary: false, timeZone: "Europe/Vilnius" },
+  ];
+  const model = buildLocalCalendarReadModel({
+    store: makeStore({
+      calendars,
+      occurrences: [
+        timedOccurrence(),
+        timedOccurrence({
+          providerKey: "deadlines:participation:single",
+          calendarId: "deadlines",
+          eventId: "participation",
+          summary: "Participation",
+          startsUnix: 1_788_516_600,
+          endsUnix: 1_788_519_000,
+        }),
+      ],
+    }),
+    account: "default",
+    nowUnix: 1_788_510_600,
+  });
+
+  assert.equal(model.schedule.summary.timedVisible, 2);
+  assert.equal(model.schedule.summary.blockingTimedVisible, 1);
+  assert.equal(model.schedule.summary.timedConflicts, 0);
+  const deadlineRole = model.calendarRoles.find((item) => item.calendarId === "deadlines");
+  assert.equal(deadlineRole.role, "reference");
+  assert.equal(deadlineRole.reason, "deadline_calendar_name");
+  const participation = model.schedule.timed.find((item) => item.eventId === "participation");
+  assert.equal(participation.blocking, false);
+});
+
+test("unknown secondary calendar is reference-only until explicitly classified", () => {
+  const model = buildLocalCalendarReadModel({
+    store: makeStore({
+      calendars: [{ id: "secondary", name: "Side calendar", primary: false }],
+      occurrences: [timedOccurrence({
+        providerKey: "secondary:event-1:single",
+        calendarId: "secondary",
+      })],
+    }),
+    account: "default",
+    nowUnix: 1_788_510_600,
+  });
+
+  assert.equal(model.schedule.summary.blockingTimedVisible, 0);
+  assert.equal(model.limitations.some((item) => item.code === "calendar_role_unclassified"), true);
+
+  const overridden = buildLocalCalendarReadModel({
+    store: makeStore({
+      calendars: [{ id: "secondary", name: "Side calendar", primary: false }],
+      occurrences: [timedOccurrence({
+        providerKey: "secondary:event-1:single",
+        calendarId: "secondary",
+      })],
+    }),
+    account: "default",
+    nowUnix: 1_788_510_600,
+    roleOverrides: { secondary: "schedule" },
+  });
+  assert.equal(overridden.schedule.summary.blockingTimedVisible, 1);
+  assert.equal(overridden.limitations.some((item) => item.code === "calendar_role_unclassified"), false);
 });
 
 test("uninitialized occurrence projection never becomes verified empty schedule", () => {
   const model = buildLocalCalendarReadModel({
     store: makeStore({ occurrenceStatus: "uninitialized", occurrences: [] }),
-    account: "student@example.com",
+    account: "default",
     nowUnix: 1_788_510_600,
   });
 
@@ -76,7 +151,7 @@ test("expired occurrence facts remain visible but carry an explicit limitation",
       verifiedAt: "2026-09-04T06:00:00.000Z",
       occurrences: [timedOccurrence()],
     }),
-    account: "student@example.com",
+    account: "default",
     nowUnix: 1_788_516_000,
   });
 
@@ -89,7 +164,7 @@ test("expired occurrence facts remain visible but carry an explicit limitation",
 test("stale occurrence projection preserves last-known schedule without claiming freshness", () => {
   const model = buildLocalCalendarReadModel({
     store: makeStore({ occurrenceStatus: "stale", occurrences: [timedOccurrence()] }),
-    account: "student@example.com",
+    account: "default",
     nowUnix: 1_788_510_600,
   });
 
