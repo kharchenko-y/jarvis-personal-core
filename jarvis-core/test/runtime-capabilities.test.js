@@ -93,6 +93,16 @@ test("SCORM maximum-context evidence uses the course_scorm_packages scope", () =
   assert.equal(runtime.scope, "course_scorm_packages");
 });
 
+test("Feedback maximum-context evidence uses the course_feedback_forms scope", () => {
+  const runtime = getRuntimeCapabilityEvidence({
+    store: storeWithRun(null),
+    sourceAccount: "emokymai.vu.lt",
+    capability: "feedback_forms",
+  });
+  assert.equal(runtime.status, "unproven");
+  assert.equal(runtime.scope, "course_feedback_forms");
+});
+
 test("capabilities without a mapped source scope remain untracked", () => {
   const runtime = getRuntimeCapabilityEvidence({
     store: storeWithRun(null),
