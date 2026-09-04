@@ -7,6 +7,11 @@ export const CAPABILITY_RUNTIME_SCOPES = Object.freeze({
   activity_completion: "activity_completion_states",
   announcements: "recent_announcements",
   course_updates: "recent_course_updates",
+  resource_files: "course_resources",
+  pages: "course_pages",
+  urls: "course_urls",
+  labels: "course_labels",
+  books: "course_books",
 });
 
 const DETERMINISTIC_DENIAL_CODES = new Set(["nopermissions"]);
