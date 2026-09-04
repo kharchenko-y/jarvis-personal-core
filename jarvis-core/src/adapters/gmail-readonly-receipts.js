@@ -5,20 +5,26 @@ import {
 } from "../academic/gmail-readonly-acquisition.js";
 import { buildGmailAcquisitionHeartbeat } from "../academic/gmail-readonly-health.js";
 import { DEFAULT_GMAIL_LIVE_QUERY_FAMILIES } from "../academic/gmail-readonly-live-dry-run.js";
+import { buildGmailReadonlyQueryContract } from "../academic/gmail-readonly-query-contract.js";
 import {
   buildGmailReceiptEvidence,
   normalizeGmailDeliveryReceipt,
 } from "../academic/gmail-readonly-receipts.js";
 
-const CURSOR_VERSION = "gmail-readonly-receipts-cursor-v1";
+const CURSOR_VERSION = "gmail-readonly-receipts-cursor-v2";
 const SOURCE_TYPE = "gmail";
 const RECEIPT_ENTITY_TYPE = "gmail_delivery_receipt";
 const HEALTH_ENTITY_TYPE = "gmail_acquisition_health";
 const HEALTH_ENTITY_KEY = "gmail-readonly-health";
 const DEFAULT_BOOTSTRAP_LOOKBACK_SECONDS = 7 * 86_400;
+const DEFAULT_OVERLAP_SECONDS = 300;
 const DEFAULT_MAX_PAGES_PER_FAMILY = 3;
 const DEFAULT_PAGE_SIZE = 25;
 const DEFAULT_MAX_MESSAGES_PER_POLL = 50;
+const DEFAULT_MAX_RAW_MESSAGE_BYTES = 256 * 1024;
+const DEFAULT_MAX_BODY_CHARS = 64 * 1024;
+const DEFAULT_MAX_MIME_PARTS = 64;
+const DEFAULT_MAX_MIME_DEPTH = 8;
 const DEFAULT_MAX_DURABLE_RECEIPTS = 2_000;
 
 export class GmailReadonlyReceiptsAdapterError extends Error {
@@ -36,9 +42,14 @@ export function createGmailReadonlyReceiptsAdapter({
   queryFamilies = DEFAULT_GMAIL_LIVE_QUERY_FAMILIES,
   now = Date.now,
   bootstrapLookbackSeconds = DEFAULT_BOOTSTRAP_LOOKBACK_SECONDS,
+  overlapSeconds = DEFAULT_OVERLAP_SECONDS,
   maxPagesPerFamily = DEFAULT_MAX_PAGES_PER_FAMILY,
   pageSize = DEFAULT_PAGE_SIZE,
   maxMessagesPerPoll = DEFAULT_MAX_MESSAGES_PER_POLL,
+  maxRawMessageBytes = DEFAULT_MAX_RAW_MESSAGE_BYTES,
+  maxBodyChars = DEFAULT_MAX_BODY_CHARS,
+  maxMimeParts = DEFAULT_MAX_MIME_PARTS,
+  maxMimeDepth = DEFAULT_MAX_MIME_DEPTH,
   maxDurableReceipts = DEFAULT_MAX_DURABLE_RECEIPTS,
 } = {}) {
   if (!client || typeof client.listMessages !== "function" || typeof client.getMessage !== "function") {
@@ -51,6 +62,19 @@ export function createGmailReadonlyReceiptsAdapter({
     throw new RangeError("maxDurableReceipts must be between 1 and 10000");
   }
 
+  const queryContract = buildGmailReadonlyQueryContract({
+    queryFamilies,
+    bootstrapLookbackSeconds,
+    overlapSeconds,
+    maxPagesPerFamily,
+    pageSize,
+    maxMessagesPerPoll,
+    maxRawMessageBytes,
+    maxBodyChars,
+    maxMimeParts,
+    maxMimeDepth,
+  });
+
   return Object.freeze({
     sourceType: SOURCE_TYPE,
     sourceAccount: account,
@@ -59,16 +83,22 @@ export function createGmailReadonlyReceiptsAdapter({
       if (!scope || typeof scope !== "string") {
         throw new GmailReadonlyReceiptsAdapterError("Gmail receipt scope is required", "configuration_error");
       }
-      const previousCheckpointUnix = parseCheckpoint(checkpoint);
+      const checkpointState = parseCheckpoint(checkpoint, queryContract.queryContractFingerprint);
+      const previousCheckpointUnix = checkpointState.previousCheckpointUnix;
       const pollStartedUnix = unixNow(now);
       const plan = buildGmailReadonlyQueryPlan({
         pollStartedUnix,
         previousCheckpointUnix,
-        queryFamilies,
+        queryFamilies: queryContract.queryFamilies,
         bootstrapLookbackSeconds,
+        overlapSeconds,
         maxPagesPerFamily,
         pageSize,
         maxMessagesPerPoll,
+        maxRawMessageBytes,
+        maxBodyChars,
+        maxMimeParts,
+        maxMimeDepth,
       });
       const poll = await executeGmailReadonlyPoll({ client, plan });
       const health = buildGmailAcquisitionHeartbeat({
@@ -159,12 +189,16 @@ export function createGmailReadonlyReceiptsAdapter({
         },
       });
 
+      const bootstrapWindowStartUnix = checkpointState.bootstrapWindowStartUnix ?? plan.windowStartUnix;
+      const bootstrapWindowEndUnix = checkpointState.bootstrapWindowEndUnix ?? plan.windowEndUnix;
       return {
         complete: true,
         cursor: {
           version: CURSOR_VERSION,
           gmail_checkpoint_unix: poll.nextCheckpointUnix,
-          query_plan_fingerprint: plan.planFingerprint,
+          query_contract_fingerprint: queryContract.queryContractFingerprint,
+          bootstrap_window_start_unix: bootstrapWindowStartUnix,
+          bootstrap_window_end_unix: bootstrapWindowEndUnix,
           coverage_claim: "gmail_query_scope_only",
           absence_claim_allowed: false,
           teams_absence_claim_allowed: false,
@@ -175,16 +209,45 @@ export function createGmailReadonlyReceiptsAdapter({
   });
 }
 
-function parseCheckpoint(checkpoint) {
-  if (checkpoint === null || checkpoint === undefined) return null;
+function parseCheckpoint(checkpoint, expectedQueryContractFingerprint) {
+  if (checkpoint === null || checkpoint === undefined) {
+    return {
+      previousCheckpointUnix: null,
+      bootstrapWindowStartUnix: null,
+      bootstrapWindowEndUnix: null,
+    };
+  }
   if (!checkpoint || typeof checkpoint !== "object" || checkpoint.version !== CURSOR_VERSION) {
-    throw new GmailReadonlyReceiptsAdapterError("Unsupported Gmail durable checkpoint contract", "configuration_error");
+    throw new GmailReadonlyReceiptsAdapterError(
+      "Unsupported Gmail durable checkpoint contract; explicit rebootstrap is required",
+      "gmail_checkpoint_contract_migration_required",
+    );
   }
   const value = checkpoint.gmail_checkpoint_unix;
   if (!Number.isInteger(value) || value < 0) {
     throw new GmailReadonlyReceiptsAdapterError("Gmail durable checkpoint is invalid", "configuration_error");
   }
-  return value;
+  if (checkpoint.query_contract_fingerprint !== expectedQueryContractFingerprint) {
+    throw new GmailReadonlyReceiptsAdapterError(
+      "Gmail bounded query contract changed; checkpoint reuse is forbidden",
+      "gmail_query_contract_changed",
+    );
+  }
+  if (!Number.isInteger(checkpoint.bootstrap_window_start_unix)
+    || !Number.isInteger(checkpoint.bootstrap_window_end_unix)
+    || checkpoint.bootstrap_window_start_unix < 0
+    || checkpoint.bootstrap_window_end_unix < checkpoint.bootstrap_window_start_unix
+    || checkpoint.bootstrap_window_end_unix > value
+    || checkpoint.coverage_claim !== "gmail_query_scope_only"
+    || checkpoint.absence_claim_allowed !== false
+    || checkpoint.teams_absence_claim_allowed !== false) {
+    throw new GmailReadonlyReceiptsAdapterError("Gmail durable checkpoint provenance is invalid", "configuration_error");
+  }
+  return {
+    previousCheckpointUnix: value,
+    bootstrapWindowStartUnix: checkpoint.bootstrap_window_start_unix,
+    bootstrapWindowEndUnix: checkpoint.bootstrap_window_end_unix,
+  };
 }
 
 function unixNow(now) {
