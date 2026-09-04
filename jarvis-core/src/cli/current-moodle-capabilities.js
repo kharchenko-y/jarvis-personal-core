@@ -1,4 +1,5 @@
 import { loadConfig } from "../config.js";
+import { buildMoodleMaximumContextInventory } from "../academic/moodle-maximum-context-inventory.js";
 import { buildEffectiveCapabilityView } from "../runtime-capabilities.js";
 import { openStore } from "../store.js";
 
@@ -20,6 +21,7 @@ try {
     sourceType: identity.sourceType,
     sourceAccount: identity.sourceAccount,
   });
+  const maximumContextInventory = buildMoodleMaximumContextInventory(snapshot?.payload || null);
 
   process.stdout.write(`${JSON.stringify({
     instanceId: config.instanceId,
@@ -33,6 +35,7 @@ try {
       verificationStatus: snapshot.verificationStatus,
     } : null,
     effectiveCapabilities,
+    maximumContextInventory,
   }, null, 2)}\n`);
 } catch (error) {
   process.stderr.write(`${JSON.stringify({
