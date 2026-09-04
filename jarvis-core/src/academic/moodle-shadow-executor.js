@@ -12,6 +12,7 @@ const SOURCE_SCRIPTS = Object.freeze({
   announcements: new URL("../cli/ingest-moodle-announcements.js", import.meta.url),
   courseUpdates: new URL("../cli/ingest-moodle-course-updates.js", import.meta.url),
 });
+const INGESTION_STAT_FIELDS = Object.freeze(["inserted", "duplicates", "changed", "restored", "removed"]);
 
 export function createMoodleShadowSourceExecutor({
   env = process.env,
@@ -28,6 +29,7 @@ export function createMoodleShadowSourceExecutor({
         status: "failed",
         errorCode: "shadow_source_not_implemented",
         runId: null,
+        stats: null,
       });
     }
 
@@ -93,7 +95,7 @@ function normalizeCommandResult(result, source) {
     throw new MoodleShadowExecutorError(`Source ${source} returned no command result`, "invalid_shadow_command_result");
   }
   if (result.outputTooLarge) {
-    return Object.freeze({ status: "failed", errorCode: "shadow_source_output_too_large", runId: null });
+    return Object.freeze({ status: "failed", errorCode: "shadow_source_output_too_large", runId: null, stats: null });
   }
 
   const stdoutObjects = parseJsonLines(result.stdout);
@@ -104,17 +106,37 @@ function normalizeCommandResult(result, source) {
   const runId = ingestion?.runId || logRun?.run_id || logRun?.runId || null;
 
   if (result.exitCode === 0 && ingestion?.status === "verified") {
-    return Object.freeze({ status: "verified", runId: ingestion.runId, errorCode: null });
+    return Object.freeze({
+      status: "verified",
+      runId: ingestion.runId,
+      errorCode: null,
+      stats: normalizeVerifiedStats(ingestion, source),
+    });
   }
   if (result.exitCode === 0 && ingestion?.status === "blocked") {
-    return Object.freeze({ status: "failed", runId, errorCode: "shadow_source_unexpectedly_blocked" });
+    return Object.freeze({ status: "failed", runId, errorCode: "shadow_source_unexpectedly_blocked", stats: null });
   }
 
   const errorCode = diagnostic?.error_code
     || diagnostic?.errorCode
     || ingestion?.errorCode
     || (result.signal ? "shadow_source_process_terminated" : "shadow_source_process_failed");
-  return Object.freeze({ status: "failed", runId, errorCode: String(errorCode) });
+  return Object.freeze({ status: "failed", runId, errorCode: String(errorCode), stats: null });
+}
+
+function normalizeVerifiedStats(ingestion, source) {
+  const stats = {};
+  for (const field of INGESTION_STAT_FIELDS) {
+    const value = ingestion[field];
+    if (!Number.isInteger(value) || value < 0) {
+      throw new MoodleShadowExecutorError(
+        `Verified source ${source} omitted valid ingestion stat ${field}`,
+        "invalid_shadow_source_stats",
+      );
+    }
+    stats[field] = value;
+  }
+  return Object.freeze(stats);
 }
 
 function parseJsonLines(value) {
