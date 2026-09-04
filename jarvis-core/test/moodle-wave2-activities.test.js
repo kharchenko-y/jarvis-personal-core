@@ -95,13 +95,31 @@ test("SCORM structure preserves tree references but drops launch and arbitrary e
 test("Feedback structure keeps question shape without any response payload", async () => {
   const result = await read("feedback_forms", {
     async listFeedbacks() {
-      return { feedbacks: [{ id: 9, course: 1204, name: "Course feedback", timeopen: 100, timeclose: 200 }], warnings: [] };
+      return {
+        feedbacks: [{
+          id: 9,
+          course: 1204,
+          name: "Course feedback",
+          timeopen: 100,
+          timeclose: 200,
+          anonymous: 2,
+          multiple_submit: 1,
+        }],
+        warnings: [],
+      };
     },
     async getFeedbackItems(id, courseId) {
       assert.equal(id, 9);
       assert.equal(courseId, 1204);
       return {
-        items: [{ id: 91, typ: "textfield", name: "What worked?", required: 1, response: "private answer" }],
+        items: [{
+          id: 91,
+          typ: "textfield",
+          name: "What worked?",
+          label: "",
+          required: 1,
+          response: "private answer",
+        }],
         warnings: [],
       };
     },
@@ -113,7 +131,29 @@ test("Feedback structure keeps question shape without any response payload", asy
   assert.equal(item.type, "textfield");
   assert.equal(item.labelPreview, "What worked?");
   assert.equal(item.required, true);
+  assert.equal(payload.configuration.anonymous, false);
+  assert.equal(payload.configuration.multipleSubmit, true);
   assert.equal("response" in item, false);
+});
+
+test("Feedback anonymous enum decodes Moodle 1=yes and 2=no and rejects unknown values", async () => {
+  const yes = await read("feedback_forms", {
+    async listFeedbacks() {
+      return { feedbacks: [{ id: 16, course: 1204, name: "Anonymous", anonymous: 1 }], warnings: [] };
+    },
+    async getFeedbackItems() { return { items: [], warnings: [] }; },
+  });
+  assert.equal(yes.items[0].payload.configuration.anonymous, true);
+
+  await assert.rejects(
+    () => read("feedback_forms", {
+      async listFeedbacks() {
+        return { feedbacks: [{ id: 17, course: 1204, name: "Bad enum", anonymous: 3 }], warnings: [] };
+      },
+      async getFeedbackItems() { return { items: [], warnings: [] }; },
+    }),
+    (error) => error.code === "invalid_wave2_item",
+  );
 });
 
 test("Database activity stores field schema without database entries", async () => {
@@ -124,7 +164,15 @@ test("Database activity stores field schema without database entries", async () 
     async getDatabaseFields(id) {
       assert.equal(id, 10);
       return {
-        fields: [{ id: 101, name: "URL", type: "url", description: "<p>Reference link</p>", entries: [{ userid: 1 }] }],
+        fields: [{
+          id: 101,
+          dataid: 10,
+          name: "URL",
+          type: "url",
+          description: "<p>Reference link</p>",
+          required: 1,
+          entries: [{ userid: 1 }],
+        }],
         warnings: [],
       };
     },
@@ -136,6 +184,7 @@ test("Database activity stores field schema without database entries", async () 
   assert.equal(field.name, "URL");
   assert.equal(field.type, "url");
   assert.equal(field.descriptionPreview, "Reference link");
+  assert.equal(field.required, true);
   assert.equal("entries" in field, false);
 });
 
