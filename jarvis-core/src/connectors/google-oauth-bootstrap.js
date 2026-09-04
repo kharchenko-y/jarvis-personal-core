@@ -3,6 +3,7 @@ import fs from "node:fs";
 
 export const GOOGLE_CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_DESKTOP_CLIENT_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/auth";
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
 
@@ -32,10 +33,11 @@ export function readGoogleDesktopClientCredentials(filePath) {
   const clientSecret = requireSafeString(client.client_secret, "client_secret");
   const authUri = client.auth_uri || GOOGLE_AUTH_ENDPOINT;
   const tokenUri = client.token_uri || GOOGLE_TOKEN_ENDPOINT;
-  if (authUri !== GOOGLE_AUTH_ENDPOINT || tokenUri !== GOOGLE_TOKEN_ENDPOINT) {
+  const supportedAuthUris = new Set([GOOGLE_AUTH_ENDPOINT, GOOGLE_DESKTOP_CLIENT_AUTH_ENDPOINT]);
+  if (!supportedAuthUris.has(authUri) || tokenUri !== GOOGLE_TOKEN_ENDPOINT) {
     throw new GoogleOAuthBootstrapError("OAuth client JSON points outside supported Google endpoints", "invalid_client_file");
   }
-  return Object.freeze({ clientId, clientSecret, authUri, tokenUri });
+  return Object.freeze({ clientId, clientSecret, authUri: GOOGLE_AUTH_ENDPOINT, tokenUri });
 }
 
 export function createPkcePair() {
