@@ -10,7 +10,26 @@ export function resolveGoogleCalendarConnectionId(env = process.env) {
   return value;
 }
 
+export function hasGoogleCalendarCredentialSet(env = process.env) {
+  const accessToken = nonEmpty(env.GOOGLE_CALENDAR_ACCESS_TOKEN);
+  if (accessToken) return true;
+  return Boolean(
+    nonEmpty(env.GOOGLE_OAUTH_CLIENT_ID)
+    && nonEmpty(env.GOOGLE_OAUTH_CLIENT_SECRET)
+    && nonEmpty(env.GOOGLE_CALENDAR_REFRESH_TOKEN),
+  );
+}
+
+export function assertGoogleCalendarCredentialSet(env = process.env) {
+  if (!hasGoogleCalendarCredentialSet(env)) {
+    throw new ConfigurationError(
+      "Google Calendar read-only credentials are not configured; run the OAuth bootstrap or provide a short-lived access token",
+    );
+  }
+}
+
 export function createGoogleCalendarClientFromEnv(env = process.env, options = {}) {
+  assertGoogleCalendarCredentialSet(env);
   const getAccessToken = createGoogleOAuthAccessTokenProviderFromEnv(env, options.oauth || {});
   return new GoogleCalendarClient({
     getAccessToken,
@@ -24,4 +43,8 @@ export function googleCalendarSecretValues(env = process.env) {
     env.GOOGLE_OAUTH_CLIENT_SECRET,
     env.GOOGLE_CALENDAR_REFRESH_TOKEN,
   ].filter((value) => typeof value === "string" && value.length > 0);
+}
+
+function nonEmpty(value) {
+  return typeof value === "string" && value.length >= 8 ? value : null;
 }
