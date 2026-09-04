@@ -101,6 +101,7 @@ try {
       summary: execution.summary,
       outcomes: execution.outcomes,
     },
+    changes: record.changes,
     after: {
       freshness: after.model.brief.freshness,
       semanticFingerprint: after.evidence.semanticFingerprint,
