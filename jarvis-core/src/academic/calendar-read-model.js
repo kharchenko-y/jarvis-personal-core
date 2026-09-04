@@ -4,12 +4,14 @@ import {
   calendarFreshnessLimitations,
   evaluateCalendarFreshness,
 } from "./calendar-freshness.js";
+import { buildCalendarRoleView } from "./calendar-roles.js";
 
 export function buildLocalCalendarReadModel({
   store,
   account,
   nowUnix,
   horizonDays = 14,
+  roleOverrides = {},
 } = {}) {
   if (!store) throw new TypeError("store is required");
   if (!account || typeof account !== "string") throw new TypeError("calendar account identifier is required");
@@ -32,11 +34,12 @@ export function buildLocalCalendarReadModel({
   });
   const freshness = evaluateCalendarFreshness({ projections, checkpoints, nowUnix });
   const calendars = payloads(store, identities.registry, "calendar_source");
-  const occurrences = payloads(store, identities.occurrences, "calendar_occurrence");
+  const rawOccurrences = payloads(store, identities.occurrences, "calendar_occurrence");
+  const roleView = buildCalendarRoleView({ calendars, occurrences: rawOccurrences, overrides: roleOverrides });
   const schedule = projections.occurrences.status === "uninitialized"
     ? null
     : buildCalendarSchedule({
-        occurrences,
+        occurrences: roleView.occurrences,
         nowUnix,
         horizonSeconds: horizonDays * 86_400,
       });
@@ -47,10 +50,15 @@ export function buildLocalCalendarReadModel({
     projections,
     checkpoints,
     freshness,
+    calendarRolePolicyId: roleView.policyId,
+    calendarRoles: roleView.roles,
     calendars: Object.freeze(calendars),
-    occurrences: Object.freeze(occurrences),
+    occurrences: roleView.occurrences,
     schedule,
-    limitations: calendarFreshnessLimitations(freshness),
+    limitations: Object.freeze([
+      ...calendarFreshnessLimitations(freshness),
+      ...roleView.limitations,
+    ]),
   });
 }
 
