@@ -83,6 +83,16 @@ test("announcements use the recent-announcements runtime scope", () => {
   assert.equal(effectiveCapabilityStatus("available", runtime), "advertised");
 });
 
+test("SCORM maximum-context evidence uses the course_scorm_packages scope", () => {
+  const runtime = getRuntimeCapabilityEvidence({
+    store: storeWithRun(null),
+    sourceAccount: "emokymai.vu.lt",
+    capability: "scorm_packages",
+  });
+  assert.equal(runtime.status, "unproven");
+  assert.equal(runtime.scope, "course_scorm_packages");
+});
+
 test("capabilities without a mapped source scope remain untracked", () => {
   const runtime = getRuntimeCapabilityEvidence({
     store: storeWithRun(null),
@@ -91,7 +101,7 @@ test("capabilities without a mapped source scope remain untracked", () => {
   });
   assert.equal(runtime.status, "untracked");
   assert.equal(runtime.scope, null);
-  assert.equal(effectiveCapabilityStatus("available", runtime), "advertised");
+  assert.equal(effectiveCapabilityStatus("available", untried), "advertised");
 });
 
 test("shared effective capability view preserves advertised and runtime facts side by side", () => {
