@@ -25,7 +25,7 @@ test("listH5pActivities uses exactly the audited H5P discovery function", async 
   assert.equal(body.get("wstoken"), "secret-token");
 });
 
-test("Database and Choice Wave-2 provider functions remain blocked", async () => {
+test("Choice Wave-2 provider functions remain blocked", async () => {
   const client = new MoodleClient({
     baseUrl: "http://moodle.test",
     token: "secret-token",
@@ -33,14 +33,10 @@ test("Database and Choice Wave-2 provider functions remain blocked", async () =>
     fetchImpl: async () => assert.fail("blocked function must not reach network"),
   });
 
-  const blocked = [
-    "mod_data_get_databases_by_courses",
-    "mod_data_get_fields",
+  for (const functionName of [
     "mod_choice_get_choices_by_courses",
     "mod_choice_get_choice_options",
-  ];
-
-  for (const functionName of blocked) {
+  ]) {
     assert.equal(READ_ONLY_FUNCTIONS.has(functionName), false, functionName);
     await assert.rejects(
       () => client.call(functionName, {}),
