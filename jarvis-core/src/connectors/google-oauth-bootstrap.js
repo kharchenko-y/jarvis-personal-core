@@ -56,7 +56,6 @@ export function buildGoogleCalendarAuthorizationUrl({ clientId, redirectUri, sta
   url.searchParams.set("scope", GOOGLE_CALENDAR_READONLY_SCOPE);
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
-  url.searchParams.set("include_granted_scopes", "true");
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
@@ -117,14 +116,26 @@ export async function exchangeGoogleAuthorizationCode({
   if (typeof accessToken !== "string" || accessToken.length < 8) {
     throw new GoogleOAuthBootstrapError("Google OAuth returned no usable access token", "invalid_response");
   }
-  if (typeof payload?.scope === "string" && !payload.scope.split(/\s+/).includes(GOOGLE_CALENDAR_READONLY_SCOPE)) {
+  if (payload?.token_type && String(payload.token_type).toLowerCase() !== "bearer") {
+    throw new GoogleOAuthBootstrapError("Google OAuth returned an unsupported token type", "invalid_response");
+  }
+
+  const returnedScopes = typeof payload?.scope === "string"
+    ? payload.scope.split(/\s+/).filter(Boolean)
+    : [GOOGLE_CALENDAR_READONLY_SCOPE];
+  if (!returnedScopes.includes(GOOGLE_CALENDAR_READONLY_SCOPE)) {
     throw new GoogleOAuthBootstrapError("Google OAuth response does not include calendar.readonly scope", "scope_not_granted");
   }
+  const unexpectedScopes = returnedScopes.filter((scope) => scope !== GOOGLE_CALENDAR_READONLY_SCOPE);
+  if (unexpectedScopes.length > 0) {
+    throw new GoogleOAuthBootstrapError("Google OAuth returned scopes broader than calendar.readonly", "scope_not_read_only");
+  }
+
   return Object.freeze({
     refreshToken,
     accessToken,
     expiresIn: Number.isFinite(Number(payload.expires_in)) ? Number(payload.expires_in) : null,
-    scope: typeof payload.scope === "string" ? payload.scope : GOOGLE_CALENDAR_READONLY_SCOPE,
+    scope: GOOGLE_CALENDAR_READONLY_SCOPE,
   });
 }
 
@@ -143,13 +154,13 @@ export function writeGoogleCalendarEnvFile({
     throw new GoogleOAuthBootstrapError("connectionId has an invalid format", "configuration_error");
   }
   for (const value of [clientId, clientSecret, refreshToken]) {
-    if (/\r|\n/.test(value)) throw new GoogleOAuthBootstrapError("OAuth credentials contain unsupported newline characters", "invalid_credential_value");
+    if (/\r|\n|\0/.test(value)) throw new GoogleOAuthBootstrapError("OAuth credentials contain unsupported control characters", "invalid_credential_value");
   }
   const content = [
     `GOOGLE_CALENDAR_CONNECTION_ID=${connectionId}`,
-    `GOOGLE_OAUTH_CLIENT_ID=${clientId}`,
-    `GOOGLE_OAUTH_CLIENT_SECRET=${clientSecret}`,
-    `GOOGLE_CALENDAR_REFRESH_TOKEN=${refreshToken}`,
+    `GOOGLE_OAUTH_CLIENT_ID=${envQuote(clientId)}`,
+    `GOOGLE_OAUTH_CLIENT_SECRET=${envQuote(clientSecret)}`,
+    `GOOGLE_CALENDAR_REFRESH_TOKEN=${envQuote(refreshToken)}`,
     "",
   ].join("\n");
   fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -210,6 +221,10 @@ function requireSafeString(value, label) {
     throw new GoogleOAuthBootstrapError(`${label} is missing or too short`, "configuration_error");
   }
   return value;
+}
+
+function envQuote(value) {
+  return JSON.stringify(value);
 }
 
 function base64Url(value) {
