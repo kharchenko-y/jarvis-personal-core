@@ -62,13 +62,9 @@ test("verified manual source separates required and optional active commitments"
   const model = buildLocalManualCommitmentsReadModel({ store: storeFixture(), account: "instance", nowUnix });
   assert.equal(model.status, "verified");
   assert.equal(model.active.length, 2);
-  assert.deepEqual(model.required.map((item) => item.id), ["optional-event", "resit-atds"].filter(() => false));
-});
-
-test("required and optional arrays reflect obligation instead of event timing", () => {
-  const model = buildLocalManualCommitmentsReadModel({ store: storeFixture(), account: "instance", nowUnix });
   assert.deepEqual(model.required.map((item) => item.id), ["resit-atds"]);
   assert.deepEqual(model.optional.map((item) => item.id), ["optional-event"]);
+  assert.equal(model.unknownObligation.length, 0);
   assert.equal(model.limitations.length, 0);
 });
 
@@ -86,5 +82,7 @@ test("uninitialized manual source stays unknown rather than verified empty", () 
 test("stale manual source keeps last-known commitments with a limitation", () => {
   const model = buildLocalManualCommitmentsReadModel({ store: storeFixture({ status: "stale" }), account: "instance", nowUnix });
   assert.equal(model.active.length, 2);
+  assert.equal(model.required.length, 1);
+  assert.equal(model.optional.length, 1);
   assert.equal(model.limitations.some((item) => item.code === "manual_commitments_stale"), true);
 });
