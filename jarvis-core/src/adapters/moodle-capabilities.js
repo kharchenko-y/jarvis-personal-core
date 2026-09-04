@@ -1,4 +1,5 @@
 import { summarizeCapabilities } from "../../../vu-moodle-connector/src/capabilities.js";
+import { discoverCandidateReadSurfaces } from "../../../vu-moodle-connector/src/candidate-surfaces.js";
 
 export function createMoodleCapabilitiesAdapter({ client, account, now = Date.now }) {
   if (!client || typeof client.getSiteInfo !== "function") {
@@ -14,6 +15,7 @@ export function createMoodleCapabilitiesAdapter({ client, account, now = Date.no
       const observedUnix = Math.floor(now() / 1000);
       const site = await client.getSiteInfo();
       const readiness = summarizeCapabilities(site);
+      const candidateReadSurfaces = discoverCandidateReadSurfaces(site);
       return {
         complete: true,
         cursor: { observed_unix: observedUnix },
@@ -30,12 +32,14 @@ export function createMoodleCapabilitiesAdapter({ client, account, now = Date.no
             supportedFunctions: readiness.supported_functions,
             unavailableFunctions: readiness.unavailable_functions,
             capabilities: readiness.capabilities,
+            candidateReadSurfaces,
             note: readiness.note || null,
           },
           evidence: {
             connector: "vu-moodle-connector",
             connectorVersion: "0.1.12",
             moodleFunction: "core_webservice_get_site_info",
+            candidateDiscoveryOnly: true,
           },
         }],
       };
