@@ -1,4 +1,8 @@
 import { sha256 } from "../canonical.js";
+import {
+  classifyMoodleWave2StructureError,
+  classifyMoodleWave2StructureResponse,
+} from "../academic/moodle-wave2-structure-policy.js";
 
 const MAX_COURSES = 30;
 const MAX_INSTANCES = 500;
@@ -23,7 +27,6 @@ export const MOODLE_WAVE2_SURFACES = Object.freeze({
     responseKey: "scorms",
     moodleFunctions: Object.freeze(["mod_scorm_get_scorms_by_courses", "mod_scorm_get_scorm_scoes"]),
     detailMethod: "getScormScoes",
-    detailResponseKey: "scoes",
   }),
   feedback_forms: Object.freeze({
     scope: "course_feedback_forms",
@@ -32,7 +35,6 @@ export const MOODLE_WAVE2_SURFACES = Object.freeze({
     responseKey: "feedbacks",
     moodleFunctions: Object.freeze(["mod_feedback_get_feedbacks_by_courses", "mod_feedback_get_items"]),
     detailMethod: "getFeedbackItems",
-    detailResponseKey: "items",
   }),
   databases: Object.freeze({
     scope: "course_databases",
@@ -41,7 +43,6 @@ export const MOODLE_WAVE2_SURFACES = Object.freeze({
     responseKey: "databases",
     moodleFunctions: Object.freeze(["mod_data_get_databases_by_courses", "mod_data_get_fields"]),
     detailMethod: "getDatabaseFields",
-    detailResponseKey: "fields",
   }),
   choices: Object.freeze({
     scope: "course_choices",
@@ -50,7 +51,6 @@ export const MOODLE_WAVE2_SURFACES = Object.freeze({
     responseKey: "choices",
     moodleFunctions: Object.freeze(["mod_choice_get_choices_by_courses", "mod_choice_get_choice_options"]),
     detailMethod: "getChoiceOptions",
-    detailResponseKey: "options",
   }),
 });
 
@@ -95,7 +95,7 @@ export function createMoodleWave2ActivityAdapter({ client, account, courses, sur
 
       const provider = await client[spec.listMethod](courseIds);
       const inventory = requireProviderArray(provider, spec.responseKey, `${surfaceId} inventory`);
-      validateWarnings(provider?.warnings, `${surfaceId} inventory`);
+      validateInventoryWarnings(provider?.warnings, `${surfaceId} inventory`);
       if (inventory.length > MAX_INSTANCES) {
         throw new MoodleWave2ActivityError(`Wave-2 inventory exceeds ${MAX_INSTANCES} instances`, "wave2_scope_too_large");
       }
@@ -105,7 +105,7 @@ export function createMoodleWave2ActivityAdapter({ client, account, courses, sur
             raw,
             detail: await readDetail({ client, spec, raw, surfaceId, courseById }),
           }))
-        : inventory.map((raw) => ({ raw, detail: null }));
+        : inventory.map((raw) => ({ raw, detail: notApplicableStructure() }));
 
       const byKey = new Map();
       for (const entry of enriched) {
@@ -139,18 +139,23 @@ async function readDetail({ client, spec, raw, surfaceId, courseById }) {
   }
 
   let response;
-  if (surfaceId === "feedback_forms") response = await client[spec.detailMethod](id, courseId);
-  else response = await client[spec.detailMethod](id);
+  try {
+    if (surfaceId === "feedback_forms") response = await client[spec.detailMethod](id, courseId);
+    else response = await client[spec.detailMethod](id);
+  } catch (error) {
+    const classified = classifyMoodleWave2StructureError(error);
+    if (classified) return classified;
+    throw error;
+  }
 
-  const children = requireProviderArray(response, spec.detailResponseKey, `${surfaceId} detail`);
-  validateWarnings(response?.warnings, `${surfaceId} detail`);
-  if (children.length > MAX_CHILDREN_PER_INSTANCE) {
+  const classified = classifyMoodleWave2StructureResponse({ surfaceId, response });
+  if (classified.items.length > MAX_CHILDREN_PER_INSTANCE) {
     throw new MoodleWave2ActivityError(
       `${surfaceId} detail exceeds ${MAX_CHILDREN_PER_INSTANCE} child records`,
       "wave2_detail_too_large",
     );
   }
-  return children;
+  return classified;
 }
 
 function normalizeActivity({ raw, detail, spec, surfaceId, courseById }) {
@@ -178,7 +183,8 @@ function normalizeActivity({ raw, detail, spec, surfaceId, courseById }) {
     modifiedUnix: optionalNonNegativeInteger(raw.timemodified, "timemodified"),
     opensUnix: optionalNonNegativeInteger(raw.timeopen ?? raw.open, "open time"),
     closesUnix: optionalNonNegativeInteger(raw.timeclose ?? raw.close, "close time"),
-    structure: normalizeStructure(surfaceId, detail),
+    structureCoverage: normalizeStructureCoverage(surfaceId, detail),
+    structure: normalizeStructure(surfaceId, detail?.items),
     configuration: normalizeConfiguration(surfaceId, raw),
   };
 
@@ -194,6 +200,30 @@ function normalizeActivity({ raw, detail, spec, surfaceId, courseById }) {
       courseId,
       activityId: id,
     }),
+  });
+}
+
+function normalizeStructureCoverage(surfaceId, detail) {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) {
+    throw new MoodleWave2ActivityError("Wave-2 detail coverage is malformed", "invalid_wave2_detail");
+  }
+  const allowed = new Set(["not_applicable", "verified", "limited", "unavailable"]);
+  if (!allowed.has(detail.status)) {
+    throw new MoodleWave2ActivityError("Wave-2 detail coverage status is invalid", "invalid_wave2_detail");
+  }
+  if (surfaceId === "h5p_activities" && detail.status !== "not_applicable") {
+    throw new MoodleWave2ActivityError("H5P discovery must not invent nested structure coverage", "invalid_wave2_detail");
+  }
+  if (surfaceId !== "h5p_activities" && detail.status === "not_applicable") {
+    throw new MoodleWave2ActivityError("Wave-2 structured activity cannot use not-applicable coverage", "invalid_wave2_detail");
+  }
+  if (!Array.isArray(detail.warningCodes)) {
+    throw new MoodleWave2ActivityError("Wave-2 detail warning codes are malformed", "invalid_wave2_detail");
+  }
+  return Object.freeze({
+    status: detail.status,
+    authoritativeStructure: detail.authoritativeStructure === true,
+    warningCodes: Object.freeze([...detail.warningCodes]),
   });
 }
 
@@ -255,15 +285,17 @@ function normalizeConfiguration(surfaceId, raw) {
     return Object.freeze({
       trackingEnabled: optionalBoolean(raw.enabletracking),
       gradeMethod: optionalNonNegativeInteger(raw.grademethod, "H5P grade method"),
-      reviewMode: optionalNonNegativeInteger(raw.reviewmode, "H5P review mode"),
-      attemptsLimited: optionalBoolean(raw.attemptslimited),
-      maxAttempts: optionalNonNegativeInteger(raw.maxattempts, "H5P max attempts"),
+      maxGrade: optionalNonNegativeInteger(raw.grade, "H5P max grade"),
+      displayOptions: optionalNonNegativeInteger(raw.displayoptions, "H5P display options"),
+      contentHash: boundedText(raw.contenthash, 80, false, "H5P content hash"),
     });
   }
   if (surfaceId === "scorm_packages") {
     return Object.freeze({
       version: boundedText(raw.version, 100, false, "SCORM version"),
       maxAttempts: optionalNonNegativeInteger(raw.maxattempt, "SCORM max attempts"),
+      maxGrade: optionalNonNegativeInteger(raw.maxgrade, "SCORM max grade"),
+      gradeMethod: optionalNonNegativeInteger(raw.grademethod, "SCORM grade method"),
     });
   }
   if (surfaceId === "feedback_forms") {
@@ -297,7 +329,7 @@ function completeResult({ observedUnix, courseIds, surfaceId, spec, items }) {
       source_scope: "active_courses",
       surface_id: surfaceId,
       moodle_functions: [...spec.moodleFunctions],
-      semantics: "complete_visible_wave2_structure_for_verified_active_courses",
+      semantics: "complete_visible_wave2_activity_inventory_with_per_activity_structure_coverage",
     },
     items,
   };
@@ -310,15 +342,24 @@ function requireProviderArray(provider, key, label) {
   return provider[key];
 }
 
-function validateWarnings(warnings, label) {
+function validateInventoryWarnings(warnings, label) {
   if (warnings === undefined || warnings === null) return;
   if (!Array.isArray(warnings)) throw new MoodleWave2ActivityError(`${label} warnings are malformed`, "invalid_wave2_warnings");
   if (warnings.length > 0) {
     throw new MoodleWave2ActivityError(
-      `${label} contains provider warnings; authoritative completeness is not proven`,
+      `${label} contains provider warnings; authoritative inventory completeness is not proven`,
       "wave2_provider_warning",
     );
   }
+}
+
+function notApplicableStructure() {
+  return Object.freeze({
+    status: "not_applicable",
+    items: Object.freeze([]),
+    warningCodes: Object.freeze([]),
+    authoritativeStructure: true,
+  });
 }
 
 function normalizeCourse(course) {
