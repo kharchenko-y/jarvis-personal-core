@@ -68,6 +68,40 @@ test("all-day timing uses the local commitment date instead of UTC date", () => 
   assert.equal(commitmentTimingState(item, localHalfPastMidnight), "current");
 });
 
+test("active commitments sort chronologically across all-day and timed representations", () => {
+  const allDayTomorrow = normalizeManualCommitment(base({
+    id: "all-day-tomorrow",
+    title: "All-day tomorrow",
+    kind: "event",
+    startsAt: undefined,
+    endsAt: undefined,
+    startDate: "2026-09-05",
+    endDateExclusive: "2026-09-06",
+    timeZone: "Europe/Vilnius",
+  }));
+  const timedSameDay = normalizeManualCommitment(base({
+    id: "timed-same-day",
+    title: "Timed same day",
+    startsAt: "2026-09-05T08:00:00+03:00",
+    endsAt: "2026-09-05T09:00:00+03:00",
+  }));
+  const laterResit = normalizeManualCommitment(base());
+  const undated = normalizeManualCommitment(base({
+    id: "undated",
+    title: "Undated",
+    startsAt: undefined,
+    endsAt: undefined,
+  }));
+
+  const active = activeManualCommitments([laterResit, undated, timedSameDay, allDayTomorrow], nowUnix);
+  assert.deepEqual(active.map((item) => item.id), [
+    "all-day-tomorrow",
+    "timed-same-day",
+    "resit-atds",
+    "undated",
+  ]);
+});
+
 test("invalid manual timezone fails closed", () => {
   assert.throws(() => normalizeManualCommitment(base({ timeZone: "Mars/Olympus" })),
     (error) => error.code === "invalid_manual_commitment_timezone");
