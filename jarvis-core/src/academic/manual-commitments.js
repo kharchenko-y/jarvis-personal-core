@@ -68,12 +68,15 @@ export function commitmentTimingState(commitment, nowUnix, {
   return "upcoming";
 }
 
-export function activeManualCommitments(commitments, nowUnix, options = {}) {
+export function activeManualCommitments(commitments, nowUnix, {
+  defaultTimeZone = DEFAULT_TIME_ZONE,
+} = {}) {
   if (!Array.isArray(commitments)) throw new TypeError("commitments must be an array");
+  if (!isValidTimeZone(defaultTimeZone)) throw new TypeError("defaultTimeZone is invalid");
   return Object.freeze(commitments
-    .map((item) => Object.freeze({ ...item, timing: commitmentTimingState(item, nowUnix, options) }))
+    .map((item) => Object.freeze({ ...item, timing: commitmentTimingState(item, nowUnix, { defaultTimeZone }) }))
     .filter((item) => !["cancelled", "completed", "ended"].includes(item.timing))
-    .sort(compareCommitments));
+    .sort((left, right) => compareCommitments(left, right, defaultTimeZone)));
 }
 
 export class ManualCommitmentError extends Error {
@@ -133,14 +136,30 @@ function normalizeTiming(value) {
   };
 }
 
-function compareCommitments(left, right) {
+function compareCommitments(left, right, defaultTimeZone) {
+  const leftDate = commitmentSortDate(left, defaultTimeZone);
+  const rightDate = commitmentSortDate(right, defaultTimeZone);
+  if (leftDate !== rightDate) return leftDate.localeCompare(rightDate);
+
+  const leftUndated = leftDate === "9999-12-31";
+  const rightUndated = rightDate === "9999-12-31";
+  if (leftUndated !== rightUndated) return leftUndated ? 1 : -1;
+  if (leftUndated && rightUndated) return left.id.localeCompare(right.id);
+
+  if (left.allDay !== right.allDay) return left.allDay ? -1 : 1;
   const leftTime = Number.isInteger(left.startsUnix) ? left.startsUnix : Number.MAX_SAFE_INTEGER;
   const rightTime = Number.isInteger(right.startsUnix) ? right.startsUnix : Number.MAX_SAFE_INTEGER;
   if (leftTime !== rightTime) return leftTime - rightTime;
-  const leftDate = left.startDate || "9999-12-31";
-  const rightDate = right.startDate || "9999-12-31";
-  if (leftDate !== rightDate) return leftDate.localeCompare(rightDate);
   return left.id.localeCompare(right.id);
+}
+
+function commitmentSortDate(commitment, defaultTimeZone) {
+  if (isValidDateOnly(commitment.startDate)) return commitment.startDate;
+  if (Number.isInteger(commitment.startsUnix)) {
+    const timeZone = isValidTimeZone(commitment.timeZone) ? commitment.timeZone : defaultTimeZone;
+    return dateOnlyInTimeZone(commitment.startsUnix, timeZone);
+  }
+  return "9999-12-31";
 }
 
 function safeId(value) {
