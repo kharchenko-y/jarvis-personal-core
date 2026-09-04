@@ -22,6 +22,7 @@ export const READ_ONLY_FUNCTIONS = new Set([
   "mod_url_get_urls_by_courses",
   "mod_label_get_labels_by_courses",
   "mod_book_get_books_by_courses",
+  "mod_h5pactivity_get_h5pactivities_by_courses",
 ]);
 
 export class MoodleError extends Error {
@@ -191,6 +192,9 @@ export class MoodleClient {
   async listUrls(courseIds = []) { return this.call("mod_url_get_urls_by_courses", { courseids: courseIds }); }
   async listLabels(courseIds = []) { return this.call("mod_label_get_labels_by_courses", { courseids: courseIds }); }
   async listBooks(courseIds = []) { return this.call("mod_book_get_books_by_courses", { courseids: courseIds }); }
+  async listH5pActivities(courseIds = []) {
+    return this.call("mod_h5pactivity_get_h5pactivities_by_courses", { courseids: courseIds });
+  }
 
   async downloadFile(fileUrl) {
     const url = this.#validateFileUrl(fileUrl);
