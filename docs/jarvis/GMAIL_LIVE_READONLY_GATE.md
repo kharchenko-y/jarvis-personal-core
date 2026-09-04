@@ -1,12 +1,12 @@
 # Gmail Live Read-Only Gate v1
 
-Status: **implementation prepared offline; no live Gmail OAuth/provider proof recorded yet.**
+Status: **live OAuth/provider proof verified on the trusted local Windows host; authoritative Gmail ingestion is still not authorized.**
 
-This gate exists to cross the first Gmail provider boundary without silently turning the existing offline acquisition contract into production ingestion.
+This gate crosses the first Gmail provider boundary without silently turning the existing offline acquisition contract into production ingestion.
 
 ## Authority
 
-The only OAuth scope requested is:
+The only OAuth scope requested and granted is:
 
 `https://www.googleapis.com/auth/gmail.readonly`
 
@@ -36,15 +36,20 @@ On success, credentials are written by default to:
 
 The bootstrap never stores the short-lived access token and never prints client secret, refresh token, access token, authorization code, or PKCE verifier.
 
-## Bootstrap command
+## Verified local OAuth bootstrap
 
-Run only on the trusted local machine, never in hosted/self-hosted GitHub Actions:
+Trusted local proof recorded 2026-09-04:
 
-```powershell
-node jarvis-core/src/cli/bootstrap-gmail-readonly-oauth.js --client-json "C:\path\to\google-desktop-client.json"
-```
+- platform: Windows / local interactive PowerShell;
+- connection id: `default`;
+- granted scope: exact `gmail.readonly`;
+- callback: loopback `127.0.0.1` on an ephemeral port;
+- refresh token stored locally: yes;
+- access token persisted: no;
+- credential file: `data/credentials/gmail-readonly.env`;
+- secret values printed by bootstrap: no.
 
-The process opens the Google consent page when possible and also prints the safe authorization URL for manual opening. The consent screen must show Gmail read-only access only.
+The Google consent screen showed read-only Gmail access only. No broader write-capable scope was accepted.
 
 ## Connectivity proof command
 
@@ -64,23 +69,66 @@ finally {
 
 The probe requests at most one recent non-spam/non-trash message reference. If one exists, it performs exactly one `format=full` get to prove body-capable read authority, then discards provider content. The result reports only bounded booleans/status; it does not return or persist provider message IDs, thread IDs, sender, subject, body, headers, attachment names, URLs, or tokens.
 
-Possible states:
+## Verified local provider proof
 
-- `verified_body_read`: bounded list and one full get both succeeded;
-- `verified_list_only`: list succeeded but the bounded lookback contained no message, so body-get authority remains unproven;
-- `unavailable`: authentication/permission failed;
-- `degraded`: provider/network/malformed-response failure.
+Trusted local proof recorded 2026-09-04:
 
-Even `verified_body_read` does **not** authorize ingestion or an absence claim. `absenceClaimAllowed=false` and `teamsAbsenceClaimAllowed=false` remain hard-coded.
+- result state: `verified_body_read`;
+- lookback: 7 days / 604800 seconds;
+- `users.messages.list`: proven;
+- one bounded `users.messages.get?format=full`: proven;
+- zero-message case: false;
+- provider returned a next-page token: yes, which is expected because this connectivity probe intentionally requests only one reference and does not claim bounded-query completeness;
+- provider content returned to the operator: no;
+- provider content persisted: no;
+- provider content logged: no;
+- external write authority: false;
+- Gmail absence claim allowed: false;
+- Teams absence claim allowed: false;
+- secret values printed: false;
+- process exit code: 0;
+- parent shell restored to `JARVIS_OPERATION_MODE=halt` and `JARVIS_ALLOW_NETWORK=false`.
+
+This proves real body-capable read authority for the exact credential/scope/path combination. It does **not** prove production query completeness, forwarding completeness, semantic extraction, or authoritative World State ingestion.
+
+## Bounded acquisition dry-run stage
+
+The next gate is intentionally still non-authoritative. It uses only conservative routing hints:
+
+- `vu_academic` -> `from:vu.lt`;
+- `teams_missed_activity` -> `subject:(Microsoft Teams)`.
+
+These are acquisition hints only, never semantic classifications.
+
+The dry-run:
+
+- uses the existing bounded 1-14 day planner;
+- excludes Spam/Trash;
+- caps pages, page size and unique messages;
+- fetches `format=full` only through the read-only client;
+- parses MIME only in memory;
+- does not download attachments;
+- may perform downstream Teams missed-activity recognition in memory;
+- emits counts/status only;
+- does not print or persist provider message ids, thread ids, sender addresses, subjects, bodies, HTML, URLs, attachment names or OAuth material;
+- never persists a checkpoint;
+- keeps `absenceClaimAllowed=false` and `teamsAbsenceClaimAllowed=false`.
 
 ## Promotion rule
 
-A successful connectivity proof is only a provider-access gate. Before Gmail data enters authoritative World State, a later integration must separately prove:
+The live connectivity proof is only a provider-access gate. Before Gmail data enters authoritative World State, the integration must still separately prove:
 
 1. bounded academic query-family selection;
-2. transient untrusted MIME handling;
+2. transient untrusted MIME handling on real bounded queries;
 3. durable normalization that excludes raw body/HTML/tracking/link secrets;
-4. checkpoint advancement only after complete bounded enumeration;
-5. replay match and no semantic corruption;
+4. checkpoint persistence only after complete bounded enumeration;
+5. replay match and no semantic corruption after the first authoritative refresh;
 6. no external-write authority;
 7. no claim that Gmail forwarding provides complete Teams or VU Outlook coverage.
+
+Current promotion state:
+
+- provider OAuth/body-read authority: **passed**;
+- bounded live acquisition dry-run: **prepared, awaiting trusted local proof**;
+- authoritative World State Gmail ingestion: **blocked**;
+- production automation changes: **blocked**.
