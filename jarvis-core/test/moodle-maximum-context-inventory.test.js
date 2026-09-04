@@ -16,16 +16,28 @@ test("old capability snapshot is unknown for discovery but keeps current local a
   assert.equal(model.summary.candidateSurfaces >= 15, true);
   assert.equal(model.summary.unknown, model.summary.candidateSurfaces);
   assert.equal(model.limitation.code, "capability_snapshot_predates_maximum_context_discovery");
-  assert.equal(model.summary.auditedSafeRead, 12);
-  assert.equal(model.summary.rejectedSemanticWriteRisk, 2);
-  assert.equal(model.summary.allowlisted, 5);
+
+  const expectedAuditedSafe = MOODLE_CANDIDATE_READ_SURFACES
+    .filter((surface) => surface.auditStatus === "audited_safe_read").length;
+  const expectedRejected = MOODLE_CANDIDATE_READ_SURFACES
+    .filter((surface) => surface.auditStatus === "rejected_semantic_write_risk").length;
+  const expectedAllowlisted = MOODLE_CANDIDATE_READ_SURFACES
+    .filter((surface) => surface.connectorAuthorization === "allowlisted").length;
+
+  assert.equal(model.summary.auditedSafeRead, expectedAuditedSafe);
+  assert.equal(model.summary.rejectedSemanticWriteRisk, expectedRejected);
+  assert.equal(model.summary.allowlisted, expectedAllowlisted);
   assert.equal(model.summary.runtimeVerified, 0);
 
   const replies = model.candidates.find((item) => item.id === "forum_replies");
+  const wiki = model.candidates.find((item) => item.id === "wikis");
   const resources = model.candidates.find((item) => item.id === "resource_files");
   assert.equal(replies.discoveryStatus, "snapshot_predates_discovery");
   assert.equal(replies.auditStatus, "rejected_semantic_write_risk");
   assert.equal(replies.connectorAuthorization, "not_allowlisted");
+  assert.equal(wiki.discoveryStatus, "snapshot_predates_discovery");
+  assert.equal(wiki.auditStatus, "rejected_semantic_write_risk");
+  assert.equal(wiki.connectorAuthorization, "not_allowlisted");
   assert.equal(resources.discoveryStatus, "snapshot_predates_discovery");
   assert.equal(resources.auditStatus, "audited_safe_read");
   assert.equal(resources.connectorAuthorization, "allowlisted");
