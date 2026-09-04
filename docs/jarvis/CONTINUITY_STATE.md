@@ -3,8 +3,8 @@
 ```yaml
 project: Jarvis
 updated_at: 2026-09-04
-phase: Phase 3 academic shadow operation
-status: moodle_shadow_verified_google_calendar_read_only_in_progress
+phase: Phase 3 academic shadow operation / maximum-context expansion
+status: maximum_context_baseline_verified_moodle_teams_audit_starting
 
 verified_environment:
   repository: MarilynMonroe11/jarvis-personal-core
@@ -15,10 +15,10 @@ verified_environment:
   connector: VU Moodle 0.1.12 audited read-only
 
 verified_state:
-  checkpoint_commit: 0625021171e88068ae357c9f27f2a56455776fb9
-  tests_total: 269
+  checkpoint_commit: e701f7f7af9607fe5b0ffc1a3e6bd06acd9e1765
+  tests_total: 354
   connector_tests: 48
-  core_tests: 221
+  core_tests: 306
   schema_version: 3
   integrity: ok
   runs: 21
@@ -68,64 +68,64 @@ completed:
   - Shadow evidence snapshot is Windows-verified with replayMatched=true.
   - Morning Shadow text view is Windows-verified; actionRequired remains 35 and limitations are explicit.
   - Shadow evaluator, semantic/evidence fingerprints, delivery gate and shadow run-record contracts are fixture-verified.
-  - Academic email commitment normalizer is fixture-verified with source evidence validation and body non-retention; no live Gmail read has been performed.
+  - Academic email commitment normalizer is fixture-verified with source evidence validation and body non-retention.
   - Assignment refresh is local-first and no longer rereads Moodle courses during the assignment source step.
   - Assignment refresh capability-gates assignments and submission refresh capability-gates assignment_status.
-  - The first explicit read-only Moodle shadow runner execution is Windows-verified at commit acf2273: 6 source refreshes verified, 2 fresh sources skipped, 1 replan after assignments, 0 failures/blocks, evaluator hard-pass, no external write authorization, final freshness=fresh, replayMatched=true.
+  - The first explicit read-only Moodle shadow runner execution is Windows-verified: 6 source refreshes verified, 2 fresh sources skipped, 1 replan after assignments, 0 failures/blocks, evaluator hard-pass, no external write authorization, final freshness=fresh, replayMatched=true.
   - The first live Moodle shadow run changed the World State digest from 43fa99... to 4d959c... because provider facts actually changed; replay rebuilt the new 8-scope / 231-entity state exactly.
-  - Shadow change counters, local audit support and the offline source-run inspector are Windows-verified at 269/269.
+  - Shadow change counters, local audit support and the offline source-run inspector are Windows-verified.
   - Offline inspection proved the first live shadow run had exactly 2 changed assignments + 4 new course-update facts, while submissions/completion were duplicate-only and quizzes/announcements remained verified empty; this exactly explains +6 observation events and +4 current entities.
-  - PHASE_2_STATUS.md records the state foundation as accepted for Phase 3 shadow entry with roadmap deferrals explicit.
+  - Google Calendar contracts, GET-only transport, exact calendar.readonly OAuth bootstrap, token refresh single-flight, registry/occurrence ingestion, calendar-v1 freshness, calendar-role-v1, race-guarded Calendar shadow planning and cross-source Morning Shadow v3 are Windows-verified on fixtures/offline at e701f7f.
+  - Calendar remains not_connected in real Jarvis World State; offline plan correctly reports two uninitialized sources and performs no network access or DB mutation.
+  - Local manual commitments source, read model and Morning Shadow sections are Windows-verified; real manual source remains uninitialized rather than fabricated empty.
+  - email-notice-v1 is Windows-verified on fixtures; email content is untrusted data with no instruction authority.
+  - Cross-source Morning Shadow v3 keeps Moodle workload, Calendar schedule/reference and manual commitments semantically independent.
+  - The e701f7f Windows checkpoint passed 48 Connector + 306 Core = 354/354 tests; replay digest remained byte-identical before/after all offline views, database counters were unchanged, Core remained halt/network=false and Git was clean.
+  - CONTEXT_FUSION.md establishes the project direction: maximize useful read-only context, preserve provenance/freshness/uncertainty, correlate deeply, and keep writes narrow.
+  - TEAMS_INTEGRATION.md and TEAMS_RELIABILITY.md define a multipath Teams strategy with fail-loud source health rather than assuming any one fallback is complete.
 
 current_work:
-  goal: Add Google Calendar as a separate read-only schedule/reference source without changing Moodle workload authority or existing automations.
-  google_calendar_provider_reality_checks:
-    - Bounded read-only checks were performed through the connected assistant Calendar integration only to validate provider shape; they are not Jarvis World State ingestion.
-    - The account exposes primary, holiday, VU timetable and Moodle-deadline calendar categories.
-    - VU timetable data contains ordinary timed class occurrences with locations.
-    - The existing Moodle-deadline calendar is heterogeneous and must not be treated as blanket busy time or as a replacement assignment authority.
-    - A real deadline occurrence had start == end, so zero-duration timed events are valid point-in-time facts.
+  goal: Expand from narrow source integrations into a maximum-context World Model, beginning with a systematic Moodle capability inventory, Teams maximum-context source design, and first cross-source correlation graph contracts.
+  principles:
+    - Read broadly, correlate deeply, write narrowly.
+    - Every source receives an explicit capability inventory rather than a single narrow adapter.
+    - Provider facts remain separate from derived relationships and conflicts.
+    - Unknown is never converted to empty; degraded coverage must be visible.
+    - Critical changes such as earlier exams, moved deadlines, cancellations and room changes must fail loud when evidence conflicts or source coverage is incomplete.
+  google_calendar_state:
+    - Full Calendar package is now Windows-verified offline.
+    - No Jarvis-local Google OAuth/bootstrap or Calendar World State ingestion has been performed yet.
+    - Separate bounded provider-reality reads through the assistant established primary, holiday, VU timetable and Moodle-deadline calendar categories, including real zero-duration deadline points.
     - No Google Calendar write occurred.
-  new_unverified_code_since_269_checkpoint:
-    - Privacy-preserving Calendar connection alias; no account email is used as sourceAccount.
-    - calendar_registry and calendar_occurrences authoritative scopes.
-    - calendar-v1 freshness: registry 24h and occurrences 1h, independent from academic-v1 workload freshness.
-    - Local Calendar read model with uninitialized != verified-empty, stale/expired last-known schedule and explicit limitations.
-    - GET-only Google Calendar transport with bounded pagination/body size and transient-only retry.
-    - Calendar transport exposes no create/update/delete/respond API and rejects ambiguous credential sources.
-    - Refresh-token provider caches short-lived access tokens only in memory and now single-flights concurrent refreshes.
-    - Desktop OAuth bootstrap uses 127.0.0.1 loopback, state, PKCE and exact calendar.readonly scope; additional scopes fail closed.
-    - Bootstrap persists only client/refresh credentials to ignored data/credentials/google-calendar.env by default; access token is not persisted and secrets are not printed.
-    - Registry ingestion and local-first occurrence ingestion use ordinary Core runIngestion transactions and verified local registry prerequisites.
-    - Stable single event identity survives rescheduling; recurring identity is anchored to originalStartTime.
-    - Cancelled provider tombstones without ordinary start/end remain valid nonblocking facts when identity is sufficient.
-    - Zero-duration timed events are visible point-in-time facts but never busy/conflicting intervals.
-    - calendar-role-v1: primary/timetable-like calendars may block time; deadline/holiday calendars are reference-only; unknown secondary calendars are reference-only with explicit limitation; explicit local override is supported.
-    - Calendar role decisions are query-time derived and do not rewrite provider facts.
-    - Calendar fixture ingestion proves registry/occurrences are replayable and a single event can move then cancel while remaining one stable current entity.
-    - Calendar shadow planner, executor and race-guarded snapshot implement calendarRegistry -> replan -> calendarOccurrences.
-    - Explicit Calendar runner requires read_only + network=true + --apply-read-only and never authorizes external writes.
+  manual_state:
+    - Manual commitments implementation is verified.
+    - Real manual commitments have not yet been imported into the primary smoke DB; current status is uninitialized by design.
+  teams_state:
+    - Direct VU Teams/Outlook integration is constrained by tenant/admin policy.
+    - Target is multipath coverage: Teams UI shadow reader, Windows notifications, Teams missed-activity mail through the existing VU Outlook -> Gmail forwarding path, synchronized SharePoint/OneDrive files, and direct Graph/RSC only where tenant policy permits.
+    - No fallback channel may be treated as complete; each path must expose heartbeat/freshness/coverage.
   verification_policy:
-    - Keep all external writes disabled.
-    - Existing Moodle shadow runner remains unchanged by the Calendar package.
-    - Do not perform Jarvis-local Calendar OAuth/bootstrap until the new package passes a Windows offline verify checkpoint.
-    - Any live Calendar integration must be a separate explicit read-only gate and must return the parent PowerShell session to halt/network=false.
-    - Do not enable scheduling or replace existing automations during Calendar integration.
-    - Gmail live integration remains deferred until Calendar schedule reconciliation is proven.
+    - Keep all external writes disabled unless separately authorized.
+    - Existing Moodle shadow runner remains the verified provider execution path.
+    - New maximum-context code remains unverified until a later Windows checkpoint.
+    - Do not perform Jarvis-local Calendar OAuth/bootstrap until explicitly gated after current maximum-context audit work is structurally stable.
+    - Do not replace existing production automations during shadow development.
 
 next:
-  - Complete static review and fixture hardening of Google Calendar package.
-  - Windows-verify the full package offline; Calendar scopes must still be uninitialized and no DB/replay mutation may occur from plan/view commands.
-  - Then perform one explicit Google Desktop OAuth read-only bootstrap using a downloaded Desktop client JSON and store credentials only under ignored data/credentials.
-  - Run registry then occurrence ingestion through the explicit Calendar shadow runner.
-  - Confirm expected calendar roles and that the existing Moodle-deadline calendar does not create blanket busy conflicts.
-  - Confirm replay gains exactly two Calendar scopes and remains matched.
-  - Only after real Calendar proof, integrate verified schedule into Morning Shadow.
-  - Observe a later Moodle evening shadow run separately after TTL expiry.
+  - Build a Moodle Maximum-Capability Audit: inventory audited, advertised, runtime-verified, blocked and candidate read-only surfaces; identify highest-value additions such as course resources/files, forum discussions/replies, richer course structure and safe downloadable materials.
+  - Extend capability discovery/contracts before adding live provider calls; preserve advertised != runtime-permitted semantics.
+  - Build Teams maximum-context source contracts and source-health model covering UI, Windows notification, mail bridge, synced files and future Graph/RSC.
+  - Build first course-centric correlation graph contracts linking Moodle course/assignment/resource facts to Calendar, manual, email and future Teams facts without rewriting providers.
+  - Add critical cross-source conflict contracts for earlier exam/date, deadline change, cancellation and location change.
+  - After the new code is fixture-hardened, perform another offline Windows checkpoint.
+  - Separately bootstrap Google Calendar read-only and ingest registry/occurrences only after that checkpoint.
+  - Import manually confirmed ATDS/ISDB resits as local commitments through the explicit --apply-local gate.
+  - Observe a later Moodle shadow run after TTL expiry.
 
 blocked:
   - vu_moodle/upcoming: core_calendar_get_calendar_upcoming is not advertised.
   - vu_moodle/active_grade_items: real provider call returned nopermissions.
+  - VU Microsoft tenant may require admin approval for direct Teams/Outlook Graph access; maximum-context design must not depend on that single path.
 
 do_not_repeat:
   - No external writes without separate user approval.
@@ -139,5 +139,6 @@ do_not_repeat:
   - Do not destructively replay the primary DB before an isolated snapshot proof.
   - Do not treat assistant-side provider reality checks as Jarvis-local Calendar ingestion.
   - Do not treat the Moodle-deadline Google calendar as assignment authority or blanket busy time.
-  - Do not call live Gmail until its connector wiring has a separate verified read-only gate.
+  - Do not treat Teams notifications, mail summaries or UI scraping individually as complete Teams coverage.
+  - Do not silently choose one provider when critical cross-source facts disagree.
 ```
