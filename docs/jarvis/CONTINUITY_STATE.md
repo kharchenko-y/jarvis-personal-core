@@ -4,15 +4,16 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: autonomous_level3_oneshot_integrated_feedback_offline_authorized
+status: feedback_live_verified_empty_database_gate_in_progress
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  verified_code_baseline_commit: 7b1bdbf3fa6af39958715d56452e094880600450
+  verified_code_baseline_commit: de18faa05766a4a4b2f5590f2775fd8cb546baff
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
+    workflow_run_id: 33903674837
     ubuntu: pass
     windows: pass
     connector_tests: 83
@@ -26,27 +27,30 @@ verified_code_baseline:
     tracked_tree_mutation: false
 
 verified_world_state:
-  proof: self_hosted_windows_level2
+  proof: self_hosted_windows_level2_post_feedback
   workflow_run_id: 33898354899
+  workflow_attempt: 2
+  job_id: 101127810743
   runner: jarvis-windows-local
   machine: MARILYNMONROE
   database_file: smoke-fallback.sqlite
   schema_version: 3
   integrity: ok
-  runs: 30
+  runs: 32
   events: 343
-  checkpoints: 15
+  checkpoints: 16
   current_entities: 298
-  projection_scopes: 15
-  scope_commits: 22
+  projection_scopes: 16
+  scope_commits: 24
   stale_scopes: 0
   active_locks: 0
   replay_matched: true
-  replay_digest: b4bd6c914c882afe8042afb5875879221dcdffb6933b8531dd408515aef91d7b
+  replay_digest: 15cb8cb83304015d5f9b5f2412e45f1cd3db7450ad9358d6b29a194686e3bf7d
   semantic_mutation: false
   network_used: false
   external_write_authorized: false
   provider_secrets_present: []
+  note: workflow rerun checked out a4fdda91470e9ff856d74382e6ddd154697158b9 because GitHub reruns preserve the original workflow SHA; compare through de18faa shows no changes to the Level-2 gate or replay implementation, so the proof is valid for the post-Feedback World State.
 
 first_live_shadow:
   shadow_run_id: 7a12319b-8471-4ee5-b64f-b7ea11a5ace6
@@ -78,9 +82,20 @@ moodle:
     wave2:
       h5p_activities: live_verified_empty
       scorm_packages: live_verified_empty
-      feedback_forms: offline_authorized_hosted_verified_live_unproven
-      databases: blocked_pending_separate_gate
+      feedback_forms: live_verified_empty
+      databases: offline_gate_in_progress_not_authorized_live
       choices: blocked_pending_separate_gate
+    feedback_live_proof:
+      runs:
+        - 08d4f5bc-8dbd-45b0-a90d-ca39b3b95c80
+        - 238e4c15-9627-4105-a3bd-acd346c44404
+      status: verified_empty
+      inserted: 0
+      changed: 0
+      removed: 0
+      operation_mode_after_read: halt
+      network_after_read: false
+      token_after_read: removed
     feedback_boundary:
       allowed_functions:
         - mod_feedback_get_feedbacks_by_courses
@@ -144,8 +159,8 @@ correlation:
 
 autonomous_verification:
   level1_hosted_ci: verified
-  level2_self_hosted_world_state: verified_live_on_real_windows_and_real_sqlite
-  level2_execution: manual_dispatch_only
+  level2_self_hosted_world_state: verified_live_on_real_windows_and_real_sqlite_post_feedback
+  level2_execution: manual_dispatch_or_explicit_safe_rerun_only
   level3_local_verifier_agent:
     contract: integrated
     oneshot_boundary: hosted_verified
@@ -170,9 +185,9 @@ verification_policy:
   - Existing production automations remain untouched during shadow development.
 
 next:
-  - Obtain a trusted local live Feedback provider proof using the already-authorized narrow read surface.
-  - Verify replay and World State after the Feedback refresh before opening Database authorization.
-  - Keep Database and Choice blocked until their own gates and prior Wave-2 proof complete.
+  - Complete the separate Moodle Database authorization package for inventory plus field-schema reads only.
+  - After hosted verification, obtain a trusted local live Database proof and verify replay/World State before Choice authorization.
+  - Keep Choice blocked until its own gate and prior Wave-2 proof complete.
   - Prepare Gmail live read-only acquisition gate without placing provider credentials in hosted/self-hosted CI.
   - Bootstrap Google Calendar local read-only connection after a dedicated gate.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
