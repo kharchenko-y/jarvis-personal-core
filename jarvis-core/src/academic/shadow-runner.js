@@ -128,7 +128,7 @@ function validatePlan(plan) {
   if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps)) {
     throw new ShadowRunnerError("Shadow refresh plan is invalid", "invalid_shadow_refresh_plan");
   }
-  const sources = new Set();
+  const orderBySource = new Map();
   for (const [index, step] of plan.steps.entries()) {
     if (!step || typeof step !== "object" || !step.source || typeof step.source !== "string") {
       throw new ShadowRunnerError(`Shadow plan step ${index} has no source`, "invalid_shadow_refresh_plan");
@@ -136,10 +136,25 @@ function validatePlan(plan) {
     if (!Number.isInteger(step.order) || step.order < 1) {
       throw new ShadowRunnerError(`Shadow plan step ${step.source} has invalid order`, "invalid_shadow_refresh_plan");
     }
-    if (sources.has(step.source)) {
+    if (orderBySource.has(step.source)) {
       throw new ShadowRunnerError(`Shadow plan contains duplicate source ${step.source}`, "invalid_shadow_refresh_plan");
     }
-    sources.add(step.source);
+    orderBySource.set(step.source, step.order);
+  }
+
+  for (const step of plan.steps) {
+    if (step.dependencies !== undefined && !Array.isArray(step.dependencies)) {
+      throw new ShadowRunnerError(`Shadow plan dependencies are invalid for ${step.source}`, "invalid_shadow_refresh_plan");
+    }
+    for (const dependency of step.dependencies || []) {
+      const dependencyOrder = orderBySource.get(dependency);
+      if (!Number.isInteger(dependencyOrder)) {
+        throw new ShadowRunnerError(`Shadow plan dependency ${dependency} is missing for ${step.source}`, "invalid_shadow_refresh_plan");
+      }
+      if (dependencyOrder >= step.order) {
+        throw new ShadowRunnerError(`Shadow plan dependency ${dependency} must precede ${step.source}`, "invalid_shadow_refresh_plan");
+      }
+    }
   }
 }
 
