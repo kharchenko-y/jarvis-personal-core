@@ -11,7 +11,7 @@
   },
   "scripts": {
     "check": "npm run check --workspace vu-moodle-connector && npm run check --workspace jarvis-core",
-    "check:maximum-context": "node --check vu-moodle-connector/src/candidate-surfaces.js && node --check vu-moodle-connector/src/surface-audit.js && node --check jarvis-core/src/academic/moodle-maximum-context-inventory.js && node --check jarvis-core/src/academic/moodle-maximum-context-gate.js && node --check jarvis-core/src/adapters/moodle-course-materials.js && node --check jarvis-core/src/cli/ingest-moodle-course-materials.js && node --check jarvis-core/src/academic/teams-signals.js && node --check jarvis-core/src/academic/teams-coverage.js && node --check jarvis-core/src/academic/context-correlation.js && node --check jarvis-core/src/academic/critical-academic-conflicts.js",
+    "check:maximum-context": "node --check vu-moodle-connector/src/candidate-surfaces.js && node --check vu-moodle-connector/src/surface-audit.js && node --check jarvis-core/src/academic/moodle-maximum-context-inventory.js && node --check jarvis-core/src/academic/moodle-maximum-context-gate.js && node --check jarvis-core/src/academic/moodle-course-materials-read-model.js && node --check jarvis-core/src/adapters/moodle-course-materials.js && node --check jarvis-core/src/cli/ingest-moodle-course-materials.js && node --check jarvis-core/src/cli/current-moodle-course-materials.js && node --check jarvis-core/src/academic/teams-signals.js && node --check jarvis-core/src/academic/teams-coverage.js && node --check jarvis-core/src/academic/context-correlation.js && node --check jarvis-core/src/academic/critical-academic-conflicts.js",
     "test": "npm test --workspace vu-moodle-connector && npm test --workspace jarvis-core",
     "verify": "npm run check && npm run check:maximum-context && npm test",
     "backup": "npm run backup --workspace jarvis-core --",
@@ -36,6 +36,7 @@
     "ingest:moodle:quizzes": "npm run ingest:moodle:quizzes --workspace jarvis-core",
     "ingest:moodle:submissions": "npm run ingest:moodle:submissions --workspace jarvis-core",
     "ingest:moodle:materials": "npm run ingest:moodle:materials --workspace jarvis-core --",
+    "current:moodle:materials": "npm run current:moodle:materials --workspace jarvis-core",
     "current:moodle:completion": "npm run current:moodle:completion --workspace jarvis-core",
     "current:moodle:announcements": "npm run current:moodle:announcements --workspace jarvis-core",
     "current:moodle:course-updates": "npm run current:moodle:course-updates --workspace jarvis-core",
