@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-04
 phase: Phase 3 academic shadow operation
-status: first_live_shadow_run_verified_change_audit_pending_windows_verification
+status: moodle_shadow_verified_google_calendar_read_only_in_progress
 
 verified_environment:
   repository: MarilynMonroe11/jarvis-personal-core
@@ -15,10 +15,10 @@ verified_environment:
   connector: VU Moodle 0.1.12 audited read-only
 
 verified_state:
-  checkpoint_commit: acf227313023b56862bd37b67440bdbd0d4f5030
-  tests_total: 256
+  checkpoint_commit: 0625021171e88068ae357c9f27f2a56455776fb9
+  tests_total: 269
   connector_tests: 48
-  core_tests: 208
+  core_tests: 221
   schema_version: 3
   integrity: ok
   runs: 21
@@ -41,6 +41,10 @@ verified_state:
   first_live_shadow_evaluator_hard_pass: true
   first_live_shadow_after_freshness: fresh
   first_live_shadow_action_required: 35
+  first_live_shadow_material_changes: 6
+  first_live_shadow_new_entities: 4
+  first_live_shadow_changed_entities: 2
+  first_live_shadow_removed_entities: 0
 
 completed:
   - Phase 1 fail-closed Core boundary, redacted logs, run journal, locks and baseline tags.
@@ -60,43 +64,64 @@ completed:
   - Schema v3 deterministic replay/rebuild is proven on Windows and remains replay-consistent after live shadow ingestion.
   - academic-v1 freshness is proven offline with no World State mutation.
   - Freshness age comes from the last successful checkpoint, not a later failed-refresh timestamp.
-  - Phase 3 dry-run shadow refresh planner is Windows-verified.
+  - Phase 3 dry-run Moodle shadow refresh planner is Windows-verified.
   - Shadow evidence snapshot is Windows-verified with replayMatched=true.
   - Morning Shadow text view is Windows-verified; actionRequired remains 35 and limitations are explicit.
   - Shadow evaluator, semantic/evidence fingerprints, delivery gate and shadow run-record contracts are fixture-verified.
-  - Google Calendar registry/occurrence/schedule contracts are fixture-verified, including recurrence identity, privacy minimization, overlap detection and Europe/Vilnius DST semantics; no live Google Calendar read has been performed.
-  - Academic email commitment normalizer is fixture-verified with source-evidence validation and body non-retention; no live Gmail read has been performed.
-  - Assignment refresh is now local-first and no longer rereads Moodle courses during the assignment source step.
+  - Academic email commitment normalizer is fixture-verified with source evidence validation and body non-retention; no live Gmail read has been performed.
+  - Assignment refresh is local-first and no longer rereads Moodle courses during the assignment source step.
   - Assignment refresh capability-gates assignments and submission refresh capability-gates assignment_status.
   - The first explicit read-only Moodle shadow runner execution is Windows-verified at commit acf2273: 6 source refreshes verified, 2 fresh sources skipped, 1 replan after assignments, 0 failures/blocks, evaluator hard-pass, no external write authorization, final freshness=fresh, replayMatched=true.
-  - The first live shadow runner returned real Core run IDs for assignments, submissions, quizzes, activity completion, announcements and course updates.
-  - The first live shadow run changed the World State digest from 43fa99... to 4d959c... because provider facts actually changed; replay rebuilt the new 8-scope / 231-entity state exactly.
+  - The first live Moodle shadow run changed the World State digest from 43fa99... to 4d959c... because provider facts actually changed; replay rebuilt the new 8-scope / 231-entity state exactly.
+  - Shadow change counters, local audit support and the offline source-run inspector are Windows-verified at 269/269.
+  - Offline inspection proved the first live shadow run had exactly 2 changed assignments + 4 new course-update facts, while submissions/completion were duplicate-only and quizzes/announcements remained verified empty; this exactly explains +6 observation events and +4 current entities.
   - PHASE_2_STATUS.md records the state foundation as accepted for Phase 3 shadow entry with roadmap deferrals explicit.
 
 current_work:
-  goal: Turn verified shadow execution into an explainable, auditable change report before adding new live sources or scheduling.
-  new_unverified_code_since_256_checkpoint:
-    - Moodle shadow source executor now requires and preserves exact ingestion counters for every verified child run.
-    - Shadow runner carries per-source inserted/duplicates/changed/restored/removed counters through its outcomes.
-    - shadow-change-summary-v1 derives mutually exclusive new/changed/restored/removed counts and rejects impossible counter combinations.
-    - Shadow run record includes deterministic aggregate and per-source material-change summaries.
-    - Completed future shadow runs atomically persist a privacy-minimal local audit JSON under the DB-adjacent shadow-runs/ directory; this is a local audit write, not an external write.
-    - Audit artifacts are idempotent by shadowRunId + audit fingerprint and refuse conflicting overwrite.
-    - Offline shadow source-run inspector reconstructs change summaries from automation_run.stats_json.
-    - current:moodle:shadow-run-changes CLI can inspect the six Core run IDs from the first live shadow run without network or World State mutation.
+  goal: Add Google Calendar as a separate read-only schedule/reference source without changing Moodle workload authority or existing automations.
+  google_calendar_provider_reality_checks:
+    - Bounded read-only checks were performed through the connected assistant Calendar integration only to validate provider shape; they are not Jarvis World State ingestion.
+    - The account exposes primary, holiday, VU timetable and Moodle-deadline calendar categories.
+    - VU timetable data contains ordinary timed class occurrences with locations.
+    - The existing Moodle-deadline calendar is heterogeneous and must not be treated as blanket busy time or as a replacement assignment authority.
+    - A real deadline occurrence had start == end, so zero-duration timed events are valid point-in-time facts.
+    - No Google Calendar write occurred.
+  new_unverified_code_since_269_checkpoint:
+    - Privacy-preserving Calendar connection alias; no account email is used as sourceAccount.
+    - calendar_registry and calendar_occurrences authoritative scopes.
+    - calendar-v1 freshness: registry 24h and occurrences 1h, independent from academic-v1 workload freshness.
+    - Local Calendar read model with uninitialized != verified-empty, stale/expired last-known schedule and explicit limitations.
+    - GET-only Google Calendar transport with bounded pagination/body size and transient-only retry.
+    - Calendar transport exposes no create/update/delete/respond API and rejects ambiguous credential sources.
+    - Refresh-token provider caches short-lived access tokens only in memory and now single-flights concurrent refreshes.
+    - Desktop OAuth bootstrap uses 127.0.0.1 loopback, state, PKCE and exact calendar.readonly scope; additional scopes fail closed.
+    - Bootstrap persists only client/refresh credentials to ignored data/credentials/google-calendar.env by default; access token is not persisted and secrets are not printed.
+    - Registry ingestion and local-first occurrence ingestion use ordinary Core runIngestion transactions and verified local registry prerequisites.
+    - Stable single event identity survives rescheduling; recurring identity is anchored to originalStartTime.
+    - Cancelled provider tombstones without ordinary start/end remain valid nonblocking facts when identity is sufficient.
+    - Zero-duration timed events are visible point-in-time facts but never busy/conflicting intervals.
+    - calendar-role-v1: primary/timetable-like calendars may block time; deadline/holiday calendars are reference-only; unknown secondary calendars are reference-only with explicit limitation; explicit local override is supported.
+    - Calendar role decisions are query-time derived and do not rewrite provider facts.
+    - Calendar fixture ingestion proves registry/occurrences are replayable and a single event can move then cancel while remaining one stable current entity.
+    - Calendar shadow planner, executor and race-guarded snapshot implement calendarRegistry -> replan -> calendarOccurrences.
+    - Explicit Calendar runner requires read_only + network=true + --apply-read-only and never authorizes external writes.
   verification_policy:
-    - Keep external writes disabled.
-    - Preserve the explicit --apply-read-only gate for any live shadow refresh.
-    - Next checkpoint is offline only: full verify plus first-run source stats recovery. Do not rerun Moodle while all sources are still fresh.
-    - Do not enable scheduling or replace existing automations until at least one real morning and one real evening observation are accepted.
-    - Any new Google Calendar/Gmail live integration must have its own read-only gate and privacy review.
+    - Keep all external writes disabled.
+    - Existing Moodle shadow runner remains unchanged by the Calendar package.
+    - Do not perform Jarvis-local Calendar OAuth/bootstrap until the new package passes a Windows offline verify checkpoint.
+    - Any live Calendar integration must be a separate explicit read-only gate and must return the parent PowerShell session to halt/network=false.
+    - Do not enable scheduling or replace existing automations during Calendar integration.
+    - Gmail live integration remains deferred until Calendar schedule reconciliation is proven.
 
 next:
-  - Windows-verify the change-summary/audit/inspector package.
-  - Recover exact material changes of first live shadow run from its six existing source run IDs.
-  - On a later TTL-expired run, verify the new live transcript counters and creation of one local audit artifact.
-  - Observe one real evening shadow execution after source TTL expiry.
-  - Only then begin live Google Calendar read integration; Gmail live integration follows after Calendar schedule reconciliation is proven.
+  - Complete static review and fixture hardening of Google Calendar package.
+  - Windows-verify the full package offline; Calendar scopes must still be uninitialized and no DB/replay mutation may occur from plan/view commands.
+  - Then perform one explicit Google Desktop OAuth read-only bootstrap using a downloaded Desktop client JSON and store credentials only under ignored data/credentials.
+  - Run registry then occurrence ingestion through the explicit Calendar shadow runner.
+  - Confirm expected calendar roles and that the existing Moodle-deadline calendar does not create blanket busy conflicts.
+  - Confirm replay gains exactly two Calendar scopes and remains matched.
+  - Only after real Calendar proof, integrate verified schedule into Morning Shadow.
+  - Observe a later Moodle evening shadow run separately after TTL expiry.
 
 blocked:
   - vu_moodle/upcoming: core_calendar_get_calendar_upcoming is not advertised.
@@ -112,5 +137,7 @@ do_not_repeat:
   - Do not conflate freshness expiration with provider-failure stale state.
   - Do not mutate World State merely because a TTL elapsed.
   - Do not destructively replay the primary DB before an isolated snapshot proof.
-  - Do not call live Google Calendar or Gmail until their connector wiring has a separate verified read-only gate.
+  - Do not treat assistant-side provider reality checks as Jarvis-local Calendar ingestion.
+  - Do not treat the Moodle-deadline Google calendar as assignment authority or blanket busy time.
+  - Do not call live Gmail until its connector wiring has a separate verified read-only gate.
 ```
