@@ -1,11 +1,13 @@
 import { buildLocalCalendarReadModel } from "./calendar-read-model.js";
 import { buildLocalAcademicReadModel } from "./local-read-model.js";
+import { buildLocalManualCommitmentsReadModel } from "./manual-commitments-read-model.js";
 import { buildAcademicMorningShadowBrief } from "./morning-shadow-brief.js";
 
 export function buildLocalMorningShadowReadModel({
   store,
   moodleAccount,
   calendarAccount = null,
+  manualAccount = null,
   nowUnix,
   horizonDays = 14,
   calendarRoleOverrides = {},
@@ -14,6 +16,9 @@ export function buildLocalMorningShadowReadModel({
   if (!moodleAccount || typeof moodleAccount !== "string") throw new TypeError("moodleAccount is required");
   if (calendarAccount !== null && (typeof calendarAccount !== "string" || calendarAccount.length === 0)) {
     throw new TypeError("calendarAccount must be a non-empty string or null");
+  }
+  if (manualAccount !== null && (typeof manualAccount !== "string" || manualAccount.length === 0)) {
+    throw new TypeError("manualAccount must be a non-empty string or null");
   }
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
   if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) {
@@ -35,6 +40,13 @@ export function buildLocalMorningShadowReadModel({
         horizonDays,
         roleOverrides: calendarRoleOverrides,
       });
+  const manual = manualAccount === null
+    ? null
+    : buildLocalManualCommitmentsReadModel({
+        store,
+        account: manualAccount,
+        nowUnix,
+      });
 
   const morning = buildAcademicMorningShadowBrief({
     academicBrief: academic.brief,
@@ -44,16 +56,19 @@ export function buildLocalMorningShadowReadModel({
     calendarLimitations: calendar?.limitations || [],
     calendarRolePolicyId: calendar?.calendarRolePolicyId || null,
     calendarRoles: calendar?.calendarRoles || [],
+    manualCommitmentView: manual,
   });
 
   return Object.freeze({
-    version: "morning-shadow-read-model-v1",
+    version: "morning-shadow-read-model-v2",
     generatedAtUnix: nowUnix,
     horizonDays,
     moodleAccount,
     calendarAccount,
+    manualAccount,
     academic,
     calendar,
+    manual,
     morning,
   });
 }
