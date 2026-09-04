@@ -4,6 +4,7 @@ import { openStore } from "../store.js";
 import { runIngestion } from "../ingest.js";
 import { createLogger } from "../logger.js";
 import { createGmailReadonlyReceiptsAdapter } from "../adapters/gmail-readonly-receipts.js";
+import { deriveGmailCredentialSourceAccount } from "../academic/gmail-credential-source-binding.js";
 import {
   createGmailReadonlyClientFromEnv,
   gmailReadonlySecretValues,
@@ -28,6 +29,12 @@ try {
   const credentialEnv = loadGmailReadonlyEnvFile(path.resolve(args.envFile));
   const mergedEnv = Object.freeze({ ...process.env, ...credentialEnv });
   const connectionId = resolveGmailReadonlyConnectionId(mergedEnv);
+  const sourceBinding = deriveGmailCredentialSourceAccount({
+    connectionId,
+    clientId: mergedEnv.GMAIL_OAUTH_CLIENT_ID,
+    refreshToken: mergedEnv.GMAIL_READONLY_REFRESH_TOKEN,
+  });
+  const sourceAccount = sourceBinding.sourceAccount;
   const client = createGmailReadonlyClientFromEnv(mergedEnv);
   const logger = createLogger({
     level: config.logLevel,
@@ -36,7 +43,7 @@ try {
   store = openStore(config.dbPath);
   const adapter = createGmailReadonlyReceiptsAdapter({
     client,
-    account: connectionId,
+    account: sourceAccount,
     store,
     bootstrapLookbackSeconds: args.lookbackDays * 86_400,
   });
@@ -51,17 +58,17 @@ try {
   });
   const current = store.getCurrentEntities({
     sourceType: "gmail",
-    sourceAccount: connectionId,
+    sourceAccount,
     scope: SCOPE,
   });
   const checkpoint = store.getCheckpoint({
     sourceType: "gmail",
-    sourceAccount: connectionId,
+    sourceAccount,
     scope: SCOPE,
   });
   const projection = store.getProjectionScope({
     sourceType: "gmail",
-    sourceAccount: connectionId,
+    sourceAccount,
     scope: SCOPE,
   });
   const health = current.find((item) => item.entityType === "gmail_acquisition_health")?.payload || null;
@@ -73,6 +80,9 @@ try {
     status: result.status,
     runId: result.runId,
     scope: SCOPE,
+    sourceAccount,
+    credentialInstanceBound: true,
+    providerMailboxIdentityVerified: false,
     inserted: result.inserted || 0,
     duplicates: result.duplicates || 0,
     changed: result.changed || 0,
@@ -145,5 +155,8 @@ function safeErrorMessage(error) {
   if (error?.code === "pagination_limit_reached") return "Gmail read-only pagination limit was reached";
   if (error?.code === "gmail_receipt_limit_reached") return "Gmail durable receipt bound was reached";
   if (error?.code === "gmail_receipt_identity_conflict") return "Gmail durable delivery identity conflict requires review";
+  if (error?.code === "invalid_connection_id" || error?.code === "invalid_credential_binding_material") {
+    return "Gmail World State credential binding is invalid";
+  }
   return "Gmail read-only World State ingestion failed";
 }
