@@ -67,6 +67,8 @@ export function normalizeEmailNotice({ account, message, candidate } = {}) {
     sourceBodyHash: sha256(body),
     sourceUrls: Object.freeze(sourceUrls),
     extractionReason: boundedText(normalizeText(candidate.extractionReason), 120, "extractionReason", false),
+    contentTrust: "untrusted",
+    instructionAuthority: "none",
     reviewState: "needs_review",
     obligation: candidate.noticeClass === "optional_event" ? "optional" : "unknown",
     taskCreated: false,
