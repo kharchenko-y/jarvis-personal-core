@@ -23,18 +23,45 @@ Hosted CI proves repository behavior and Windows compatibility on a clean Window
 
 Interactive pasted PowerShell can continue after a thrown statement when subsequent pasted commands are already queued. That can produce misleading later `PASS` output. Repository-owned Node gates run as one process and exit non-zero on the first failed invariant.
 
-## Level 2: self-hosted Windows runner
+## Level 2: self-hosted Windows World State verifier
 
-A later checkpoint may attach a tightly scoped self-hosted GitHub Actions runner to Yaroslav's Windows machine. That runner can verify the real local Jarvis database, replay digest, filesystem/path behavior, and approved read-only provider gates without requiring pasted PowerShell.
+Level 2 is implemented as an intentionally narrow preparation package:
 
-The self-hosted design must preserve these boundaries:
+- `.github/workflows/local-windows-world-state.yml`
+- `scripts/gates/local-world-state.mjs`
 
-- no arbitrary remote shell interface exposed to Jarvis
-- repository-controlled allowlisted gate entry points only
-- external provider writes remain disabled by default
-- OAuth scope expansion, destructive migration, and provider writes require explicit human approval
-- secrets stay local and are never uploaded as workflow artifacts or logs
-- live read-only provider gates must remain narrow, bounded, auditable, and separately authorized
+The workflow is **manual-dispatch only** in v1 and may run only from `main` on a runner carrying the labels `self-hosted`, `windows`, `x64`, and `jarvis-local`. This prevents an unreviewed pull request or integration branch from automatically executing on Yaroslav's machine.
+
+The self-hosted runner must inherit one local-only variable:
+
+`JARVIS_LOCAL_DB_PATH=<absolute path to the real Jarvis SQLite World State>`
+
+The path is never emitted in the machine-readable report; only a one-way path hash and the database filename are retained for local identity diagnostics.
+
+The Level-2 gate:
+
+- requires Windows and a self-hosted runner when executed under GitHub Actions
+- requires `main`
+- requires Node.js >= 22.16.0
+- requires `JARVIS_OPERATION_MODE=halt`
+- requires `JARVIS_ALLOW_NETWORK=false`
+- refuses to run when provider credentials are present
+- refuses external-write authorization flags
+- requires the real database to live outside the disposable Actions checkout
+- opens SQLite read-only first and requires the expected schema before invoking any Jarvis code, so a schema mismatch fails without an automatic migration
+- requires `PRAGMA integrity_check = ok`
+- refuses to verify while an ingestion lock is active
+- runs replay verification with provider credentials stripped from the child environment
+- compares semantic World State before and after and fails if verification changed it
+- uploads only bounded counters, replay digest, safety state, commit/platform evidence, and a privacy-minimal local DB identity
+
+It deliberately does **not** perform Moodle, Gmail, Calendar, Teams, Graph, OAuth, or other provider reads.
+
+### Self-hosted threat boundary
+
+A GitHub Actions self-hosted runner executes workflow code on the host account. V1 therefore stays manual-dispatch-only and should run under a dedicated, non-administrator Windows account with the minimum filesystem permissions needed. Do not expose unrelated personal files or reusable provider credentials to that account.
+
+After the local gate proves stable, the preferred next hardening step is Level 3 rather than simply enabling arbitrary automatic shell execution: place the real database and credentials behind a small local allowlisted verifier service and let GitHub request named verification operations instead of receiving general shell authority.
 
 ## Level 3: local verifier agent
 

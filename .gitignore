@@ -11,4 +11,4 @@ logs/
 *.sqlite-wal
 *.db
 coverage/
-
+.artifacts/

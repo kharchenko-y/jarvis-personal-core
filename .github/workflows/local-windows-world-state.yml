@@ -1,0 +1,43 @@
+name: Jarvis Local Windows World State
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-local-world-state
+  cancel-in-progress: false
+
+jobs:
+  verify-local-world-state:
+    name: local world state / trusted Windows
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, windows, x64, jarvis-local]
+    timeout-minutes: 10
+
+    env:
+      CI: "true"
+      JARVIS_OPERATION_MODE: halt
+      JARVIS_ALLOW_NETWORK: "false"
+
+    steps:
+      - name: Checkout trusted main without push credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          clean: true
+          fetch-depth: 1
+
+      - name: Run bounded local World State verifier
+        run: node scripts/gates/local-world-state.mjs
+
+      - name: Upload privacy-minimal local verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-local-world-state-${{ github.run_attempt }}
+          path: .artifacts/local-world-state-report.json
+          if-no-files-found: warn
+          retention-days: 7
