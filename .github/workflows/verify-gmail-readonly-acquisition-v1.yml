@@ -1,0 +1,35 @@
+name: Verify Gmail Read-Only Acquisition v1
+
+on:
+  push:
+    branches:
+      - verification/gmail-readonly-acquisition-v1-linux
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.16.0
+          cache: npm
+      - name: Versions
+        run: |
+          node --version
+          npm --version
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Full repository verify
+        env:
+          JARVIS_OPERATION_MODE: halt
+          JARVIS_ALLOW_NETWORK: "false"
+        run: npm run verify
+      - name: Explicit Gmail package syntax checks
+        run: |
+          node --check jarvis-core/src/academic/gmail-readonly-acquisition.js
+          node --check jarvis-core/src/academic/gmail-readonly-health.js
+          node --check jarvis-core/src/connectors/gmail-readonly-client.js
