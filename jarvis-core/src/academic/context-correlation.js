@@ -1,0 +1,217 @@
+const SOURCE_TYPES = new Set(["teams", "calendar", "email", "manual", "local_file", "moodle"]);
+
+export function buildCourseCorrelationGraph({
+  moodleCourses,
+  externalRefs = [],
+  explicitAliases = [],
+} = {}) {
+  if (!Array.isArray(moodleCourses)) throw new TypeError("moodleCourses must be an array");
+  if (!Array.isArray(externalRefs)) throw new TypeError("externalRefs must be an array");
+  if (!Array.isArray(explicitAliases)) throw new TypeError("explicitAliases must be an array");
+
+  const courses = normalizeCourses(moodleCourses);
+  const refs = externalRefs.map(normalizeExternalRef);
+  const aliases = normalizeAliases(explicitAliases, courses, refs);
+  const courseNames = buildCourseNameIndex(courses);
+  const aliasByRef = new Map(aliases.map((alias) => [alias.refKey, alias]));
+  const edges = [];
+  const unlinked = [];
+
+  for (const ref of refs) {
+    const alias = aliasByRef.get(ref.refKey);
+    if (alias) {
+      edges.push(Object.freeze({
+        edgeKey: `course:${alias.courseId}<-${ref.refKey}`,
+        courseId: alias.courseId,
+        refKey: ref.refKey,
+        sourceType: ref.sourceType,
+        relation: "same_course",
+        strength: "manual_confirmed",
+        evidence: Object.freeze({ aliasId: alias.aliasId, confirmedBy: alias.confirmedBy }),
+      }));
+      continue;
+    }
+
+    if (!ref.courseName) {
+      unlinked.push(Object.freeze({ ...ref, reason: "no_course_hint" }));
+      continue;
+    }
+    const normalized = normalizeCourseName(ref.courseName);
+    const matches = courseNames.get(normalized) || [];
+    if (matches.length === 1) {
+      edges.push(Object.freeze({
+        edgeKey: `course:${matches[0]}<-${ref.refKey}`,
+        courseId: matches[0],
+        refKey: ref.refKey,
+        sourceType: ref.sourceType,
+        relation: "same_course",
+        strength: "exact_normalized_name",
+        evidence: Object.freeze({ normalizedName: normalized }),
+      }));
+    } else if (matches.length > 1) {
+      unlinked.push(Object.freeze({ ...ref, reason: "ambiguous_exact_name", candidateCourseIds: Object.freeze([...matches]) }));
+    } else {
+      unlinked.push(Object.freeze({ ...ref, reason: "no_exact_course_match" }));
+    }
+  }
+
+  return Object.freeze({
+    version: "course-correlation-graph-v1",
+    courses: Object.freeze(courses),
+    externalRefs: Object.freeze(refs),
+    edges: Object.freeze(edges.sort(compareEdges)),
+    unlinked: Object.freeze(unlinked.sort((a, b) => a.refKey.localeCompare(b.refKey))),
+    summary: Object.freeze({
+      courses: courses.length,
+      externalRefs: refs.length,
+      linked: edges.length,
+      unlinked: unlinked.length,
+      manualConfirmed: edges.filter((edge) => edge.strength === "manual_confirmed").length,
+      exactNormalizedName: edges.filter((edge) => edge.strength === "exact_normalized_name").length,
+    }),
+  });
+}
+
+export function createCourseExternalRefs({
+  teamsSignals = [],
+  manualCommitments = [],
+  emailCommitments = [],
+} = {}) {
+  if (!Array.isArray(teamsSignals) || !Array.isArray(manualCommitments) || !Array.isArray(emailCommitments)) {
+    throw new TypeError("source collections must be arrays");
+  }
+  const refs = [];
+  for (const signal of teamsSignals) {
+    refs.push({
+      refKey: `teams:${requiredKey(signal.signalKey, "Teams signalKey")}`,
+      sourceType: "teams",
+      sourceId: signal.signalKey,
+      courseName: textOrNull(signal.teamName),
+      label: textOrNull(signal.title) || textOrNull(signal.textPreview),
+    });
+  }
+  for (const item of manualCommitments) {
+    refs.push({
+      refKey: `manual:${requiredKey(item.id, "manual commitment id")}`,
+      sourceType: "manual",
+      sourceId: item.id,
+      courseName: textOrNull(item.courseName),
+      label: textOrNull(item.title),
+    });
+  }
+  for (const item of emailCommitments) {
+    const key = item.candidateKey || item.noticeKey;
+    refs.push({
+      refKey: `email:${requiredKey(key, "email candidate key")}`,
+      sourceType: "email",
+      sourceId: key,
+      courseName: textOrNull(item.courseHint),
+      label: textOrNull(item.title),
+    });
+  }
+  return Object.freeze(refs.map(normalizeExternalRef));
+}
+
+export function normalizeCourseName(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .normalize("NFKC")
+    .toLocaleLowerCase("en-US")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeCourses(values) {
+  const ids = new Set();
+  return values.map((course) => {
+    if (!course || typeof course !== "object") throw new CorrelationError("Moodle course is invalid", "invalid_course_correlation_input");
+    if (!Number.isInteger(course.id) || course.id <= 0) throw new CorrelationError("Moodle course id is invalid", "invalid_course_correlation_input");
+    if (ids.has(course.id)) throw new CorrelationError("Duplicate Moodle course id", "duplicate_course_correlation_input");
+    ids.add(course.id);
+    const name = textOrNull(course.name);
+    const shortName = textOrNull(course.shortName ?? course.short_name);
+    if (!name && !shortName) throw new CorrelationError("Moodle course requires a name", "invalid_course_correlation_input");
+    return Object.freeze({ id: course.id, name, shortName });
+  }).sort((a, b) => a.id - b.id);
+}
+
+function normalizeExternalRef(value) {
+  if (!value || typeof value !== "object") throw new CorrelationError("External course ref is invalid", "invalid_course_correlation_input");
+  const refKey = requiredKey(value.refKey, "external refKey");
+  if (!SOURCE_TYPES.has(value.sourceType) || value.sourceType === "moodle") {
+    throw new CorrelationError("External sourceType is invalid", "invalid_course_correlation_input");
+  }
+  return Object.freeze({
+    refKey,
+    sourceType: value.sourceType,
+    sourceId: textOrNull(value.sourceId),
+    courseName: textOrNull(value.courseName),
+    label: textOrNull(value.label),
+  });
+}
+
+function normalizeAliases(values, courses, refs) {
+  const courseIds = new Set(courses.map((course) => course.id));
+  const refKeys = new Set(refs.map((ref) => ref.refKey));
+  const seenRefs = new Set();
+  return values.map((value, index) => {
+    if (!value || typeof value !== "object") throw new CorrelationError("Course alias is invalid", "invalid_course_alias");
+    const refKey = requiredKey(value.refKey, "alias refKey");
+    if (!refKeys.has(refKey)) throw new CorrelationError("Course alias points to unknown external ref", "invalid_course_alias");
+    if (seenRefs.has(refKey)) throw new CorrelationError("Multiple aliases target one external ref", "duplicate_course_alias");
+    seenRefs.add(refKey);
+    if (!Number.isInteger(value.courseId) || !courseIds.has(value.courseId)) {
+      throw new CorrelationError("Course alias points to unknown Moodle course", "invalid_course_alias");
+    }
+    const confirmedBy = textOrNull(value.confirmedBy);
+    if (!confirmedBy) throw new CorrelationError("Course alias requires confirmation provenance", "invalid_course_alias");
+    return Object.freeze({
+      aliasId: textOrNull(value.aliasId) || `alias-${index + 1}`,
+      refKey,
+      courseId: value.courseId,
+      confirmedBy,
+    });
+  });
+}
+
+function buildCourseNameIndex(courses) {
+  const index = new Map();
+  for (const course of courses) {
+    for (const raw of [course.name, course.shortName]) {
+      const key = normalizeCourseName(raw);
+      if (!key) continue;
+      const ids = index.get(key) || [];
+      if (!ids.includes(course.id)) ids.push(course.id);
+      index.set(key, ids.sort((a, b) => a - b));
+    }
+  }
+  return index;
+}
+
+function compareEdges(a, b) {
+  if (a.courseId !== b.courseId) return a.courseId - b.courseId;
+  return a.refKey.localeCompare(b.refKey);
+}
+
+function requiredKey(value, label) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 500) {
+    throw new CorrelationError(`${label} is invalid`, "invalid_course_correlation_input");
+  }
+  return value;
+}
+
+function textOrNull(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.normalize("NFKC").replace(/\s+/g, " ").trim();
+  return normalized || null;
+}
+
+export class CorrelationError extends Error {
+  constructor(message, code = "correlation_error") {
+    super(message);
+    this.name = "CorrelationError";
+    this.code = code;
+  }
+}
