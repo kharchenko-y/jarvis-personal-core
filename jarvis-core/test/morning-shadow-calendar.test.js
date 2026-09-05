@@ -75,12 +75,60 @@ function calendarSchedule() {
   };
 }
 
+function crossSourceConflict() {
+  const known = Math.floor(Date.parse("2026-09-11T09:00:00Z") / 1000);
+  const candidate = Math.floor(Date.parse("2026-09-09T09:00:00Z") / 1000);
+  return {
+    version: "calendar-academic-correlation-v1",
+    matchPolicy: "explicit_or_exact_normalized_unique_title_only",
+    summary: {
+      knownFacts: 1,
+      calendarOccurrences: 1,
+      linkedOccurrences: 1,
+      unlinkedOccurrences: 0,
+      derivedChangeCandidates: 1,
+      agreements: 0,
+      conflicts: 1,
+      critical: 1,
+      high: 0,
+      unresolvedChangeCandidates: 0,
+      explicitConfirmedLinks: 0,
+      exactNormalizedUniqueTitleLinks: 1,
+    },
+    conflicts: [{
+      conflictKey: "manual:secret<->calendar:provider-secret:time",
+      candidateKey: "calendar:provider-secret:time",
+      factKey: "manual:secret",
+      factSourceType: "manual",
+      candidateSourceType: "calendar",
+      kind: "resit",
+      courseName: "ATDS",
+      title: "ATDS resit",
+      changeType: "time_change",
+      field: "startsUnix",
+      knownValue: known,
+      candidateValue: candidate,
+      direction: "earlier",
+      severity: "critical",
+      reviewRequired: true,
+      autoResolveAuthorized: false,
+      externalWriteAuthorized: false,
+    }],
+    unresolved: [],
+    limitations: [{ source: "google_calendar", code: "calendar_correlation_uses_retained_state", message: "Retained evidence." }],
+    absenceClaimAllowed: false,
+    autoResolveAuthorized: false,
+    externalWriteAuthorized: false,
+  };
+}
+
 test("calendar schedule does not change academic action count or action queue", () => {
   const model = buildAcademicMorningShadowBrief({
     academicBrief: academicBrief(),
     calendarSchedule: calendarSchedule(),
   });
 
+  assert.equal(model.version, "morning-shadow-v5");
   assert.equal(model.summary.actionRequired, 35);
   assert.deepEqual(model.nextActions.map((item) => item.id), [10]);
   assert.equal(model.summary.calendarTimedVisible, 2);
@@ -123,4 +171,48 @@ test("calendar display limit does not undercount total calendar occurrences", ()
   assert.equal(model.schedule.timed.length, 1);
   assert.equal(model.schedule.totalTimed, 9);
   assert.equal(model.summary.calendarTimedVisible, 9);
+});
+
+test("cross-source conflicts are compacted without provider keys and rendered before next actions", () => {
+  const model = buildAcademicMorningShadowBrief({
+    academicBrief: academicBrief(),
+    crossSourceAcademic: crossSourceConflict(),
+  });
+
+  assert.equal(model.summary.crossSourceLinkedOccurrences, 1);
+  assert.equal(model.summary.crossSourceConflicts, 1);
+  assert.equal(model.summary.crossSourceCritical, 1);
+  assert.equal(model.crossSourceAcademic.conflicts.length, 1);
+  assert.equal(model.crossSourceAcademic.conflicts[0].severity, "critical");
+  assert.deepEqual(model.crossSourceAcademic.limitationCodes, ["calendar_correlation_uses_retained_state"]);
+  assert.equal(model.crossSourceAcademic.absenceClaimAllowed, false);
+  assert.equal(model.crossSourceAcademic.autoResolveAuthorized, false);
+
+  const serialized = JSON.stringify(model.crossSourceAcademic);
+  assert.equal(serialized.includes("provider-secret"), false);
+  assert.equal(serialized.includes("candidateKey"), false);
+  assert.equal(serialized.includes("factKey"), false);
+
+  const text = renderAcademicMorningShadowText(model, {
+    locale: "en-GB",
+    timeZone: "Europe/Vilnius",
+  });
+  assert.match(text, /Cross-source academic conflicts:/);
+  assert.match(text, /\[CRITICAL\] ATDS: ATDS resit/);
+  assert.match(text, /manual ↔ calendar/);
+  assert.match(text, /review required/);
+  assert.equal(text.indexOf("Cross-source academic conflicts:") < text.indexOf("Next actions:"), true);
+});
+
+test("zero cross-source conflicts does not render a false verified-none statement", () => {
+  const view = crossSourceConflict();
+  view.summary.conflicts = 0;
+  view.summary.critical = 0;
+  view.summary.derivedChangeCandidates = 0;
+  view.summary.agreements = 0;
+  view.conflicts = [];
+  const model = buildAcademicMorningShadowBrief({ academicBrief: academicBrief(), crossSourceAcademic: view });
+  const text = renderAcademicMorningShadowText(model);
+  assert.equal(text.includes("Cross-source academic conflicts:"), false);
+  assert.equal(text.includes("No cross-source conflicts"), false);
 });
