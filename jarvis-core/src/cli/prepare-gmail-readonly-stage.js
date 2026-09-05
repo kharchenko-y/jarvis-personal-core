@@ -1,13 +1,11 @@
-import {
-  assertGmailReadonlyStagePreparationBoundary,
-  prepareGmailReadonlyStage,
-} from "../academic/gmail-readonly-stage.js";
+import { assertGmailReadonlyStagePreparationBoundary } from "../academic/gmail-readonly-stage-boundary.js";
 
 const VERSION = "gmail-readonly-stage-preflight-v2";
 
 try {
   assertGmailReadonlyStagePreparationBoundary(process.env);
   const args = parseArgs(process.argv.slice(2));
+  const { prepareGmailReadonlyStage } = await import("../academic/gmail-readonly-stage.js");
   const result = await prepareGmailReadonlyStage({
     sourcePath: args.sourcePath,
     stagePath: args.stagePath,
