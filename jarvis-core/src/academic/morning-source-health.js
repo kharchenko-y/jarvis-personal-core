@@ -86,7 +86,9 @@ export function deriveMorningSourceHealth({ sourceId, nowUnix, input } = {}) {
   }
 
   const sourceAbsenceAllowed = input.absenceClaimAllowed === true;
-  const absenceClaimAllowed = sourceId === "gmail" ? false : sourceAbsenceAllowed;
+  const absenceClaimAllowed = sourceId === "gmail" || status !== "fresh_verified"
+    ? false
+    : sourceAbsenceAllowed;
   const teamsAbsenceClaimAllowed = false;
 
   return freezeRecord({
