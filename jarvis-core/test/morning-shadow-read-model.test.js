@@ -106,7 +106,7 @@ function storeFixture() {
   };
 }
 
-test("cross-source morning model keeps Moodle Calendar and manual semantics independent", () => {
+test("cross-source morning model keeps source semantics independent and exposes bounded health", () => {
   const model = buildLocalMorningShadowReadModel({
     store: storeFixture(),
     moodleAccount: "emokymai.vu.lt",
@@ -116,7 +116,8 @@ test("cross-source morning model keeps Moodle Calendar and manual semantics inde
     horizonDays: 14,
   });
 
-  assert.equal(model.version, "morning-shadow-read-model-v2");
+  assert.equal(model.version, "morning-shadow-read-model-v3");
+  assert.equal(model.morning.version, "morning-shadow-v4");
   assert.equal(model.academic.brief.summary.actionRequired, 1);
   assert.equal(model.calendar.freshness.state, "fresh");
   assert.equal(model.manual.status, "verified");
@@ -129,6 +130,14 @@ test("cross-source morning model keeps Moodle Calendar and manual semantics inde
   assert.equal(model.morning.calendarRolePolicyId, "calendar-role-v1");
   assert.equal(model.morning.summary.manualRequired, 1);
   assert.deepEqual(model.morning.manualCommitments.required.map((item) => item.id), ["resit-atds"]);
+  assert.equal(model.sourceHealth.overallHealth, "healthy");
+  assert.equal(model.morning.overallHealth, "healthy");
+  assert.equal(model.morning.sourceHealth.moodle.status, "fresh_verified");
+  assert.equal(model.morning.sourceHealth.calendar.status, "fresh_verified");
+  assert.equal(model.morning.sourceHealth.manual.status, "fresh_verified");
+  assert.equal(model.morning.sourceHealth.gmail.status, "not_connected");
+  assert.equal(model.morning.sourceHealth.moodle.lastVerifiedAtUnix, nowUnix - 60);
+  assert.equal(model.morning.sourceHealth.moodle.absenceClaimAllowed, false);
 });
 
 test("optional sources may be omitted without fabricating empty verified state", () => {
@@ -147,5 +156,8 @@ test("optional sources may be omitted without fabricating empty verified state",
   assert.equal(model.morning.manualCommitments, null);
   assert.equal(model.morning.calendarHealth, "not_connected");
   assert.equal(model.morning.manualHealth, "not_connected");
+  assert.equal(model.morning.sourceHealth.calendar.status, "not_connected");
+  assert.equal(model.morning.sourceHealth.manual.status, "not_connected");
+  assert.equal(model.morning.sourceHealth.gmail.status, "not_connected");
   assert.equal(model.morning.summary.actionRequired, 1);
 });
