@@ -205,7 +205,8 @@ function expectedScopeFromCommit(db, commit) {
       );
     }
     const event = db.prepare(`
-      SELECT source_type, source_account, scope, entity_type, entity_key, content_hash, operation
+      SELECT source_type, source_account, scope, entity_type, entity_key, content_hash,
+             operation, run_id, observed_at, evidence_json
       FROM observation_event WHERE id = ?
     `).get(member.last_event_id);
     if (!event
@@ -221,6 +222,31 @@ function expectedScopeFromCommit(db, commit) {
         "invalid_scope_commit_member",
       );
     }
+
+    let lastVerifiedAt = commit.committed_at;
+    let lastRunId = commit.run_id;
+    if (event.operation === "verified") {
+      lastVerifiedAt = event.observed_at;
+      lastRunId = event.run_id;
+    } else if (event.operation === "carried") {
+      const preservation = parseVerificationPreservation(event.evidence_json, commit.id);
+      const preservedRun = db.prepare("SELECT status FROM automation_run WHERE id = ?").get(preservation.preservedLastRunId);
+      if (!preservedRun || preservedRun.status !== "verified") {
+        throw new ReplayError(
+          `Scope commit ${commit.id} carries verification from a non-verified run`,
+          "invalid_verification_preservation",
+        );
+      }
+      if (Date.parse(preservation.preservedLastVerifiedAt) > Date.parse(commit.committed_at)) {
+        throw new ReplayError(
+          `Scope commit ${commit.id} carries verification from the future`,
+          "invalid_verification_preservation",
+        );
+      }
+      lastVerifiedAt = preservation.preservedLastVerifiedAt;
+      lastRunId = preservation.preservedLastRunId;
+    }
+
     return {
       entityType: member.entity_type,
       entityKey: member.entity_key,
@@ -228,9 +254,9 @@ function expectedScopeFromCommit(db, commit) {
       payload: JSON.parse(member.payload_json),
       evidence: JSON.parse(member.evidence_json),
       firstObservedAt: member.first_observed_at,
-      lastVerifiedAt: commit.committed_at,
+      lastVerifiedAt,
       lastEventId: Number(member.last_event_id),
-      lastRunId: commit.run_id,
+      lastRunId,
       verificationStatus: "verified",
     };
   });
@@ -272,6 +298,30 @@ function expectedScopeFromCommit(db, commit) {
     },
     entities,
   };
+}
+
+function parseVerificationPreservation(evidenceJson, commitId) {
+  let evidence;
+  try {
+    evidence = JSON.parse(evidenceJson);
+  } catch {
+    throw new ReplayError(
+      `Scope commit ${commitId} has malformed verification preservation evidence`,
+      "invalid_verification_preservation",
+    );
+  }
+  if (!evidence
+    || evidence.journal !== "verification-preservation-v1"
+    || typeof evidence.preservedLastVerifiedAt !== "string"
+    || !Number.isFinite(Date.parse(evidence.preservedLastVerifiedAt))
+    || typeof evidence.preservedLastRunId !== "string"
+    || evidence.preservedLastRunId.length === 0) {
+    throw new ReplayError(
+      `Scope commit ${commitId} has invalid verification preservation evidence`,
+      "invalid_verification_preservation",
+    );
+  }
+  return evidence;
 }
 
 function readCurrentWorldState(db, identities) {
