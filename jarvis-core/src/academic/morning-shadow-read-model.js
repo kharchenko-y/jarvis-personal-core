@@ -2,6 +2,12 @@ import { buildLocalCalendarReadModel } from "./calendar-read-model.js";
 import { buildLocalAcademicReadModel } from "./local-read-model.js";
 import { buildLocalManualCommitmentsReadModel } from "./manual-commitments-read-model.js";
 import { buildAcademicMorningShadowBrief } from "./morning-shadow-brief.js";
+import { buildMorningSourceHealth } from "./morning-source-health.js";
+import {
+  sourceHealthInputFromAcademicReadModel,
+  sourceHealthInputFromCalendarReadModel,
+  sourceHealthInputFromManualReadModel,
+} from "./morning-source-health-inputs.js";
 
 export function buildLocalMorningShadowReadModel({
   store,
@@ -48,6 +54,14 @@ export function buildLocalMorningShadowReadModel({
         nowUnix,
       });
 
+  const sourceHealth = buildMorningSourceHealth({
+    nowUnix,
+    moodle: sourceHealthInputFromAcademicReadModel(academic),
+    gmail: null,
+    calendar: sourceHealthInputFromCalendarReadModel(calendar),
+    manual: sourceHealthInputFromManualReadModel(manual, nowUnix),
+  });
+
   const morning = buildAcademicMorningShadowBrief({
     academicBrief: academic.brief,
     calendarSchedule: calendar?.schedule || null,
@@ -57,10 +71,11 @@ export function buildLocalMorningShadowReadModel({
     calendarRolePolicyId: calendar?.calendarRolePolicyId || null,
     calendarRoles: calendar?.calendarRoles || [],
     manualCommitmentView: manual,
+    sourceHealth,
   });
 
   return Object.freeze({
-    version: "morning-shadow-read-model-v2",
+    version: "morning-shadow-read-model-v3",
     generatedAtUnix: nowUnix,
     horizonDays,
     moodleAccount,
@@ -69,6 +84,7 @@ export function buildLocalMorningShadowReadModel({
     academic,
     calendar,
     manual,
+    sourceHealth,
     morning,
   });
 }
