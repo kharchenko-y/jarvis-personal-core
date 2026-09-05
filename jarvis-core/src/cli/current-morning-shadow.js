@@ -4,6 +4,8 @@ import { ConfigurationError, loadConfig } from "../config.js";
 import { resolveGoogleCalendarConnectionId } from "../connectors/google-calendar-runtime.js";
 import { openStore } from "../store.js";
 
+const ACCOUNT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
 let store;
 try {
   const config = loadConfig();
@@ -11,7 +13,7 @@ try {
     throw new ConfigurationError("Cross-source Morning Shadow requires JARVIS_OPERATION_MODE=halt and JARVIS_ALLOW_NETWORK=false");
   }
 
-  const { horizonDays, format } = parseArgs(process.argv.slice(2));
+  const { horizonDays, format, gmailAccount: requestedGmailAccount } = parseArgs(process.argv.slice(2));
   const moodleAccount = new URL(config.moodleBaseUrl).host;
   const candidateCalendarAccount = resolveGoogleCalendarConnectionId(process.env);
   const nowUnix = Math.floor(Date.now() / 1000);
@@ -22,9 +24,11 @@ try {
   const manualAccount = hasManualWorldState(store, config.instanceId)
     ? config.instanceId
     : null;
+  const gmailAccount = resolveRequestedGmailAccount(store, requestedGmailAccount);
   const model = buildLocalMorningShadowReadModel({
     store,
     moodleAccount,
+    gmailAccount,
     calendarAccount,
     manualAccount,
     nowUnix,
@@ -45,6 +49,15 @@ try {
       horizonDays,
       sources: {
         moodle: { account: moodleAccount, freshness: model.academic.freshness.workloadFreshness || model.academic.brief.freshness },
+        gmail: model.gmail ? {
+          account: gmailAccount,
+          freshness: model.gmail.freshness.state,
+          freshnessPolicyId: model.gmail.freshness.policyId,
+          coverageClaim: model.gmail.coverageClaim,
+          semanticContentAvailable: false,
+          absenceClaimAllowed: false,
+          teamsAbsenceClaimAllowed: false,
+        } : null,
         calendar: model.calendar ? {
           account: calendarAccount,
           freshness: model.calendar.freshness.state,
@@ -58,6 +71,7 @@ try {
       },
       health: {
         academic: model.morning.academicHealth,
+        gmail: model.morning.sourceHealth?.gmail?.status || "not_connected",
         calendar: model.morning.calendarHealth,
         manual: model.morning.manualHealth,
         overall: model.morning.overallHealth,
@@ -98,6 +112,24 @@ function hasCalendarWorldState(store, account) {
   return identities.some((identity) => store.getProjectionScope(identity).status !== "uninitialized");
 }
 
+function hasGmailWorldState(store, account) {
+  return store.getProjectionScope({
+    sourceType: "gmail",
+    sourceAccount: account,
+    scope: "academic_mail_receipts",
+  }).status !== "uninitialized";
+}
+
+function resolveRequestedGmailAccount(store, account) {
+  if (account === null) return null;
+  if (!hasGmailWorldState(store, account)) {
+    const error = new ConfigurationError("Requested Gmail World State account is uninitialized; refusing to present it as connected");
+    error.code = "gmail_world_state_uninitialized";
+    throw error;
+  }
+  return account;
+}
+
 function hasManualWorldState(store, account) {
   return store.getProjectionScope({
     sourceType: "manual_academic",
@@ -109,7 +141,9 @@ function hasManualWorldState(store, account) {
 function parseArgs(args) {
   let horizonDays = 14;
   let format = "json";
-  for (const arg of args) {
+  let gmailAccount = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
     if (arg === "--text") {
       format = "text";
       continue;
@@ -118,13 +152,22 @@ function parseArgs(args) {
       format = "json";
       continue;
     }
+    if (arg === "--gmail-account") {
+      if (gmailAccount !== null) throw new RangeError("--gmail-account may be specified only once");
+      const value = args[++index];
+      if (typeof value !== "string" || !ACCOUNT.test(value)) {
+        throw new RangeError("--gmail-account requires a bounded source account identifier");
+      }
+      gmailAccount = value;
+      continue;
+    }
     const parsed = Number(arg);
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 90) {
-      throw new RangeError("Morning Shadow horizon must be an integer between 1 and 90 days; format flags are --text or --json");
+      throw new RangeError("Morning Shadow horizon must be an integer between 1 and 90 days; flags are --text, --json, and --gmail-account <id>");
     }
     horizonDays = parsed;
   }
-  return { horizonDays, format };
+  return { horizonDays, format, gmailAccount };
 }
 
 function formatAction(item) {

@@ -151,7 +151,7 @@ test("verifier proves role, busy-time and academic-correlation boundaries withou
   assert.equal(result.version, "morning-shadow-calendar-production-verifier-v2");
   assert.equal(result.status, "verified_calendar_morning_shadow_integration");
   assert.equal(result.morningShadowVersion, "morning-shadow-v5");
-  assert.equal(result.morningShadowReadModelVersion, "morning-shadow-read-model-v4");
+  assert.equal(result.morningShadowReadModelVersion, "morning-shadow-read-model-v5");
   assert.equal(result.calendarWorldStateConsumed, true);
   assert.equal(result.registryProjectionStatus, "verified");
   assert.equal(result.occurrenceProjectionStatus, "verified");

@@ -1,9 +1,126 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { canonicalJson, sha256 } from "../src/canonical.js";
+import { buildGmailAcquisitionHeartbeat } from "../src/academic/gmail-readonly-health.js";
+import {
+  buildGmailReceiptEvidence,
+  normalizeGmailDeliveryReceipt,
+} from "../src/academic/gmail-readonly-receipts.js";
 import { buildLocalMorningShadowReadModel } from "../src/academic/morning-shadow-read-model.js";
 
 const nowUnix = 2_000_000_000;
 const freshIso = new Date((nowUnix - 60) * 1000).toISOString();
+const gmailRunId = "gmail-run-1";
+const gmailQueryPlanFingerprint = "a".repeat(64);
+const gmailQueryContractFingerprint = "c".repeat(64);
+
+function gmailFixture() {
+  const checkpointUnix = nowUnix - 60;
+  const bootstrapStart = checkpointUnix - 7 * 86_400;
+  const health = buildGmailAcquisitionHeartbeat({
+    checkedAtUnix: nowUnix - 30,
+    credentialsState: "present",
+    forwardingState: "unknown",
+    poll: {
+      version: "gmail-readonly-poll-v1",
+      pollSucceeded: true,
+      scopeComplete: true,
+      zeroMatchingMessages: false,
+      paginationTruncated: false,
+      responseTruncated: false,
+      bodyCoverageLimited: false,
+      pollStartedUnix: checkpointUnix,
+      previousCheckpointUnix: checkpointUnix - 86_400,
+      nextCheckpointUnix: checkpointUnix,
+      checkpointAdvanced: true,
+      matchedMessages: 2,
+      acquiredMessages: 2,
+      duplicateProviderIds: 0,
+      queryFamilyIds: ["academic"],
+      queryPlanFingerprint: gmailQueryPlanFingerprint,
+      errorCode: null,
+    },
+  });
+  const rows = [
+    durableGmailRow({
+      entityType: "gmail_acquisition_health",
+      entityKey: "gmail-readonly-health",
+      payload: health,
+      evidence: {
+        provider: "gmail",
+        contract: "gmail-readonly-health-v1",
+        queryPlanFingerprint: health.queryPlanFingerprint,
+        coverageClaim: "gmail_query_scope_only",
+        contentTrust: "untrusted",
+        instructionAuthority: "none",
+        externalWriteAuthorized: false,
+        absenceClaimAllowed: false,
+        teamsAbsenceClaimAllowed: false,
+      },
+    }),
+  ];
+  for (let index = 0; index < 2; index += 1) {
+    const envelope = {
+      version: "transient-email-envelope-v1",
+      provider: "gmail",
+      durability: "transient_only",
+      providerMessageId: `must-never-be-exposed-${index}`,
+      receivedUnix: checkpointUnix - 120 - index,
+      contentTrust: "untrusted",
+      instructionAuthority: "none",
+      externalWriteAuthorized: false,
+      recognitionAuthority: "none",
+    };
+    const payload = normalizeGmailDeliveryReceipt({ account: "default", envelope });
+    rows.push(durableGmailRow({
+      entityType: "gmail_delivery_receipt",
+      entityKey: `receipt:${payload.deliveryKey}`,
+      payload,
+      evidence: buildGmailReceiptEvidence({
+        envelope,
+        plan: {
+          planFingerprint: gmailQueryPlanFingerprint,
+          windowStartUnix: bootstrapStart,
+          windowEndUnix: checkpointUnix,
+        },
+      }),
+    }));
+  }
+  return {
+    projection: {
+      status: "verified",
+      updatedAt: freshIso,
+      lastCompleteRunId: gmailRunId,
+    },
+    checkpoint: {
+      updatedAt: freshIso,
+      lastCompleteRunId: gmailRunId,
+      cursor: {
+        version: "gmail-readonly-receipts-cursor-v2",
+        gmail_checkpoint_unix: checkpointUnix,
+        query_contract_fingerprint: gmailQueryContractFingerprint,
+        bootstrap_window_start_unix: bootstrapStart,
+        bootstrap_window_end_unix: checkpointUnix,
+        coverage_claim: "gmail_query_scope_only",
+        absence_claim_allowed: false,
+        teams_absence_claim_allowed: false,
+      },
+    },
+    rows,
+  };
+}
+
+function durableGmailRow({ entityType, entityKey, payload, evidence }) {
+  return {
+    entityType,
+    entityKey,
+    contentHash: sha256(canonicalJson(payload)),
+    payload,
+    evidence,
+    lastRunId: gmailRunId,
+    verificationStatus: "verified",
+  };
+}
 
 function storeFixture() {
   const academicPayloads = {
@@ -81,15 +198,21 @@ function storeFixture() {
     startDate: null,
     endDateExclusive: null,
   }];
+  const gmail = gmailFixture();
 
   return {
     getProjectionScope({ sourceType }) {
+      if (sourceType === "gmail") return gmail.projection;
       return { status: "verified", updatedAt: freshIso, sourceType };
     },
-    getCheckpoint() {
+    getCheckpoint({ sourceType } = {}) {
+      if (sourceType === "gmail") return gmail.checkpoint;
       return { updatedAt: freshIso };
     },
     getCurrentEntities({ sourceType, entityType }) {
+      if (sourceType === "gmail") {
+        return gmail.rows.filter((row) => entityType === undefined || entityType === null || row.entityType === entityType);
+      }
       let values = [];
       if (sourceType === "vu_moodle") values = academicPayloads[entityType] || [];
       if (sourceType === "google_calendar" && entityType === "calendar_source") values = calendars;
@@ -116,7 +239,7 @@ test("cross-source morning model keeps source semantics independent and exposes 
     horizonDays: 14,
   });
 
-  assert.equal(model.version, "morning-shadow-read-model-v4");
+  assert.equal(model.version, "morning-shadow-read-model-v5");
   assert.equal(model.morning.version, "morning-shadow-v5");
   assert.equal(model.academic.brief.summary.actionRequired, 1);
   assert.equal(model.calendar.freshness.state, "fresh");
@@ -150,15 +273,44 @@ test("cross-source morning model keeps source semantics independent and exposes 
   assert.equal(model.morning.sourceHealth.moodle.absenceClaimAllowed, false);
 });
 
-test("optional sources may be omitted without fabricating empty verified state", () => {
+test("verified Gmail World State enters Morning Shadow as health only, never semantic actions", () => {
   const model = buildLocalMorningShadowReadModel({
     store: storeFixture(),
     moodleAccount: "emokymai.vu.lt",
+    gmailAccount: "default",
     calendarAccount: null,
     manualAccount: null,
     nowUnix,
   });
 
+  assert.equal(model.gmail.version, "gmail-readonly-read-model-v1");
+  assert.equal(model.gmail.durableStateValid, true);
+  assert.equal(model.gmail.receiptCount, 2);
+  assert.equal(model.gmail.freshness.state, "fresh");
+  assert.equal(model.gmail.semanticContentAvailable, false);
+  assert.equal(model.gmail.semanticRecognitionAuthorized, false);
+  assert.equal(model.gmail.absenceClaimAllowed, false);
+  assert.equal(model.gmail.teamsAbsenceClaimAllowed, false);
+  assert.equal(model.morning.sourceHealth.gmail.status, "fresh_verified");
+  assert.equal(model.morning.sourceHealth.gmail.coverageClaim, "gmail_query_scope_only");
+  assert.equal(model.morning.sourceHealth.gmail.absenceClaimAllowed, false);
+  assert.equal(model.morning.sourceHealth.gmail.teamsAbsenceClaimAllowed, false);
+  assert.equal(model.morning.summary.actionRequired, 1);
+  assert.equal(model.morning.announcements.length, 0);
+  assert.equal(JSON.stringify(model).includes("must-never-be-exposed"), false);
+});
+
+test("optional sources may be omitted without fabricating empty verified state", () => {
+  const model = buildLocalMorningShadowReadModel({
+    store: storeFixture(),
+    moodleAccount: "emokymai.vu.lt",
+    gmailAccount: null,
+    calendarAccount: null,
+    manualAccount: null,
+    nowUnix,
+  });
+
+  assert.equal(model.gmail, null);
   assert.equal(model.calendar, null);
   assert.equal(model.manual, null);
   assert.equal(model.crossSourceAcademic, null);

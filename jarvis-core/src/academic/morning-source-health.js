@@ -41,15 +41,21 @@ export function deriveMorningSourceHealth({ sourceId, nowUnix, input } = {}) {
   if (!isObject(input)) throw new TypeError("source health input must be an object or null");
 
   const connected = input.connected !== false;
-  const initialized = input.initialized !== false && Number.isInteger(input.lastVerifiedAtUnix);
+  const hasVerifiedTimestamp = Number.isInteger(input.lastVerifiedAtUnix);
+  const initialized = input.initialized === false
+    ? false
+    : input.initialized === true || hasVerifiedTimestamp;
   const refreshAttempted = input.refreshAttempted === true;
   const refreshSucceeded = input.refreshSucceeded === true;
   const refreshUnavailable = input.refreshUnavailable === true;
   const refreshFailed = input.refreshFailed === true;
-  const freshnessState = normalizeFreshness(input.freshnessState, initialized);
-  const lastVerifiedAtUnix = initialized ? input.lastVerifiedAtUnix : null;
+  let freshnessState = normalizeFreshness(input.freshnessState, initialized);
+  const lastVerifiedAtUnix = hasVerifiedTimestamp ? input.lastVerifiedAtUnix : null;
   if (lastVerifiedAtUnix !== null && (lastVerifiedAtUnix < 0 || lastVerifiedAtUnix > nowUnix)) {
     throw new RangeError("lastVerifiedAtUnix must be between 0 and nowUnix");
+  }
+  if (initialized && lastVerifiedAtUnix === null && ["fresh", "stale", "expired"].includes(freshnessState)) {
+    freshnessState = "unknown";
   }
   if (refreshSucceeded && !refreshAttempted) {
     throw new TypeError("successful refresh requires refreshAttempted=true");
@@ -69,7 +75,7 @@ export function deriveMorningSourceHealth({ sourceId, nowUnix, input } = {}) {
   else if (refreshFailed || (refreshAttempted && !refreshSucceeded)) status = "refresh_failed";
   else if (freshnessState === "stale" || freshnessState === "expired") status = "stale_verified";
   else if (freshnessState === "incomplete" || input.scopeComplete === false) status = "incomplete";
-  else if (freshnessState === "fresh") status = "fresh_verified";
+  else if (freshnessState === "fresh" && lastVerifiedAtUnix !== null) status = "fresh_verified";
   else status = "incomplete";
 
   if (status === "refresh_unavailable" && !limitations.includes("current_refresh_unavailable")) {
