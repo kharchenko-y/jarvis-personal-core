@@ -15,6 +15,35 @@ const GMAIL_CREDENTIAL_NAMES = Object.freeze([
   "GOOGLE_GMAIL_REFRESH_TOKEN",
 ]);
 
+const CHILD_ENV_ALLOWLIST = new Set([
+  "ALL_PROXY",
+  "APPDATA",
+  "CI",
+  "COMSPEC",
+  "HOME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "JARVIS_LOG_LEVEL",
+  "LANG",
+  "LC_ALL",
+  "LOCALAPPDATA",
+  "NO_PROXY",
+  "PATH",
+  "PATHEXT",
+  "PROGRAMDATA",
+  "SSL_CERT_DIR",
+  "SSL_CERT_FILE",
+  "SYSTEMROOT",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "TZ",
+  "USERPROFILE",
+  "WINDIR",
+]);
+
 export class GmailReadonlyStageOperatorBoundaryError extends Error {
   constructor(message, code) {
     super(message);
@@ -51,9 +80,11 @@ export function assertGmailReadonlyStageOperatorBoundary(env = process.env) {
 }
 
 export function sanitizedGmailStageChildEnv(env = process.env, { live } = {}) {
-  const child = { ...env };
-  for (const name of [...GMAIL_CREDENTIAL_NAMES, ...WRITE_AUTHORITY_NAMES]) {
-    delete child[name];
+  const child = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (CHILD_ENV_ALLOWLIST.has(name.toUpperCase()) && typeof value === "string") {
+      child[name] = value;
+    }
   }
   child.JARVIS_OPERATION_MODE = live ? "read_only" : "halt";
   child.JARVIS_ALLOW_NETWORK = live ? "true" : "false";
