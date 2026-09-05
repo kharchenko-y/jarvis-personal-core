@@ -7,23 +7,27 @@ export function buildAcademicMorningShadowBrief({
   calendarRolePolicyId = null,
   calendarRoles = [],
   manualCommitmentView = null,
+  crossSourceAcademic = null,
   sourceHealth = null,
   maxActions = 3,
   maxAnnouncements = 3,
   maxCalendarItems = 6,
   maxManualItems = 8,
+  maxCrossSourceConflicts = 6,
 } = {}) {
   if (!academicBrief || typeof academicBrief !== "object") throw new TypeError("academicBrief is required");
   if (!Number.isInteger(maxActions) || maxActions < 1 || maxActions > 10) throw new RangeError("maxActions must be between 1 and 10");
   if (!Number.isInteger(maxAnnouncements) || maxAnnouncements < 0 || maxAnnouncements > 10) throw new RangeError("maxAnnouncements must be between 0 and 10");
   if (!Number.isInteger(maxCalendarItems) || maxCalendarItems < 0 || maxCalendarItems > 20) throw new RangeError("maxCalendarItems must be between 0 and 20");
   if (!Number.isInteger(maxManualItems) || maxManualItems < 0 || maxManualItems > 20) throw new RangeError("maxManualItems must be between 0 and 20");
+  if (!Number.isInteger(maxCrossSourceConflicts) || maxCrossSourceConflicts < 0 || maxCrossSourceConflicts > 20) throw new RangeError("maxCrossSourceConflicts must be between 0 and 20");
   if (calendarSchedule !== null && typeof calendarSchedule !== "object") throw new TypeError("calendarSchedule must be an object or null");
   if (calendarReferenceSchedule !== null && typeof calendarReferenceSchedule !== "object") throw new TypeError("calendarReferenceSchedule must be an object or null");
   if (calendarFreshness !== null && typeof calendarFreshness !== "object") throw new TypeError("calendarFreshness must be an object or null");
   if (!Array.isArray(calendarLimitations)) throw new TypeError("calendarLimitations must be an array");
   if (!Array.isArray(calendarRoles)) throw new TypeError("calendarRoles must be an array");
   if (manualCommitmentView !== null && typeof manualCommitmentView !== "object") throw new TypeError("manualCommitmentView must be an object or null");
+  if (crossSourceAcademic !== null && typeof crossSourceAcademic !== "object") throw new TypeError("crossSourceAcademic must be an object or null");
   if (sourceHealth !== null && typeof sourceHealth !== "object") throw new TypeError("sourceHealth must be an object or null");
 
   const dated = (academicBrief.nextItems || []).map((item) => ({ ...item, sourceQueue: "dated" }));
@@ -38,10 +42,12 @@ export function buildAcademicMorningShadowBrief({
   const academicHealth = deriveAcademicHealth(academicBrief);
   const calendarHealth = deriveCalendarHealth(calendarFreshness, calendarLimitations);
   const manualHealth = deriveManualHealth(manualCommitmentView);
+  const crossSourceView = compactCrossSourceAcademic(crossSourceAcademic, maxCrossSourceConflicts);
   const limitations = [
     ...(academicBrief.limitations || []),
     ...calendarLimitations,
     ...(manualCommitmentView?.limitations || []),
+    ...(crossSourceAcademic?.limitations || []),
   ];
   const announcements = (academicBrief.recentAnnouncements || []).slice(0, maxAnnouncements);
   const conflicts = [...(academicBrief.sourceConflicts || [])];
@@ -50,7 +56,7 @@ export function buildAcademicMorningShadowBrief({
   const manualCommitments = compactManualCommitments(manualCommitmentView, maxManualItems);
 
   return Object.freeze({
-    version: "morning-shadow-v4",
+    version: "morning-shadow-v5",
     generatedAtUnix: academicBrief.generatedAtUnix,
     horizonDays: academicBrief.horizonDays,
     freshness: academicBrief.freshness,
@@ -66,6 +72,7 @@ export function buildAcademicMorningShadowBrief({
     calendarRolePolicyId: calendarRolePolicyId || null,
     calendarRoles: Object.freeze([...calendarRoles]),
     manualCommitments,
+    crossSourceAcademic: crossSourceView,
     summary: Object.freeze({
       activeCourses: academicBrief.summary?.activeCourses ?? 0,
       actionRequired: academicBrief.summary?.actionRequired ?? 0,
@@ -84,6 +91,11 @@ export function buildAcademicMorningShadowBrief({
       manualRequired: manualCommitments?.totalRequired ?? null,
       manualOptional: manualCommitments?.totalOptional ?? null,
       manualUnknownObligation: manualCommitments?.totalUnknownObligation ?? null,
+      crossSourceLinkedOccurrences: crossSourceView?.summary?.linkedOccurrences ?? null,
+      crossSourceConflicts: crossSourceView?.summary?.conflicts ?? null,
+      crossSourceCritical: crossSourceView?.summary?.critical ?? null,
+      crossSourceHigh: crossSourceView?.summary?.high ?? null,
+      crossSourceUnresolved: crossSourceView?.summary?.unresolved ?? null,
     }),
     schedule,
     referenceSchedule,
@@ -152,6 +164,78 @@ function compactManualCommitments(view, maxItems) {
   });
 }
 
+function compactCrossSourceAcademic(value, maxConflicts) {
+  if (!value || typeof value !== "object") return null;
+  const conflicts = [...(value.conflicts || [])].slice(0, maxConflicts).map(compactCrossSourceConflict);
+  const unresolvedReasons = {};
+  for (const item of value.unresolved || []) {
+    const reason = safeCode(item?.reason) || "unknown";
+    unresolvedReasons[reason] = (unresolvedReasons[reason] || 0) + 1;
+  }
+  const rawSummary = value.summary || {};
+  return Object.freeze({
+    version: value.version || null,
+    matchPolicy: value.matchPolicy || null,
+    summary: Object.freeze({
+      knownFacts: integerOrZero(rawSummary.knownFacts),
+      calendarOccurrences: integerOrZero(rawSummary.calendarOccurrences),
+      linkedOccurrences: integerOrZero(rawSummary.linkedOccurrences),
+      unlinkedOccurrences: integerOrZero(rawSummary.unlinkedOccurrences),
+      derivedChangeCandidates: integerOrZero(rawSummary.derivedChangeCandidates),
+      agreements: integerOrZero(rawSummary.agreements),
+      conflicts: integerOrZero(rawSummary.conflicts),
+      critical: integerOrZero(rawSummary.critical),
+      high: integerOrZero(rawSummary.high),
+      unresolved: integerOrZero(rawSummary.unlinkedOccurrences) + integerOrZero(rawSummary.unresolvedChangeCandidates),
+      explicitConfirmedLinks: integerOrZero(rawSummary.explicitConfirmedLinks),
+      exactNormalizedUniqueTitleLinks: integerOrZero(rawSummary.exactNormalizedUniqueTitleLinks),
+    }),
+    conflicts: Object.freeze(conflicts),
+    totalConflicts: integerOrZero(rawSummary.conflicts),
+    unresolvedReasons: Object.freeze(unresolvedReasons),
+    limitationCodes: boundedLimitationCodes(value.limitations),
+    absenceClaimAllowed: value.absenceClaimAllowed === true,
+    autoResolveAuthorized: value.autoResolveAuthorized === true,
+    externalWriteAuthorized: value.externalWriteAuthorized === true,
+  });
+}
+
+function compactCrossSourceConflict(item) {
+  return Object.freeze({
+    factSourceType: safeCode(item?.factSourceType),
+    candidateSourceType: safeCode(item?.candidateSourceType),
+    kind: safeCode(item?.kind),
+    courseName: textOrNull(item?.courseName),
+    title: textOrNull(item?.title),
+    changeType: safeCode(item?.changeType),
+    field: safeCode(item?.field),
+    knownValue: compactConflictValue(item?.knownValue),
+    candidateValue: compactConflictValue(item?.candidateValue),
+    direction: safeCode(item?.direction),
+    severity: safeCode(item?.severity),
+    reviewRequired: item?.reviewRequired === true,
+    autoResolveAuthorized: item?.autoResolveAuthorized === true,
+    externalWriteAuthorized: item?.externalWriteAuthorized === true,
+  });
+}
+
+function compactConflictValue(value) {
+  if (Number.isInteger(value) && value >= 0) return value;
+  if (typeof value === "string") return textOrNull(value);
+  return null;
+}
+
+function boundedLimitationCodes(limitations) {
+  const output = [];
+  for (const item of limitations || []) {
+    const code = safeCode(typeof item === "string" ? item : item?.code);
+    if (!code || output.includes(code)) continue;
+    output.push(code);
+    if (output.length >= 20) break;
+  }
+  return Object.freeze(output);
+}
+
 function compactSchedule(calendarSchedule, maxCalendarItems) {
   if (!calendarSchedule) return null;
   return Object.freeze({
@@ -185,4 +269,18 @@ function compactCourseUpdates(value) {
     untimedSignals: value.untimedSignals ?? 0,
     coverageGaps: value.coverageGaps ?? 0,
   });
+}
+
+function safeCode(value) {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(value) ? value : null;
+}
+
+function textOrNull(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.normalize("NFKC").replace(/\s+/g, " ").trim();
+  return normalized || null;
+}
+
+function integerOrZero(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
 }
