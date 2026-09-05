@@ -9,6 +9,7 @@ export function renderAcademicMorningShadowText(model, {
   lines.push(`Academic: ${displayText(model.academicHealth || model.health, "unknown")} | Freshness: ${displayText(model.freshness, "unknown")}${model.freshnessPolicyId ? ` (${displayText(model.freshnessPolicyId)})` : ""}`);
   lines.push(calendarHealthLine(model));
   lines.push(`Manual: ${displayText(model.manualHealth || "not_connected")}`);
+  renderSourceHealth(lines, model, locale, timeZone);
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
 
   if (model.schedule) renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
@@ -72,6 +73,33 @@ export function renderAcademicMorningShadowText(model, {
   lines.push("");
   lines.push("Shadow mode: no external writes or automation replacement authorized.");
   return `${lines.join("\n")}\n`;
+}
+
+function renderSourceHealth(lines, model, locale, timeZone) {
+  const sources = model.sourceHealth;
+  if (!sources || typeof sources !== "object") return;
+  lines.push(`Sources: ${displayText(model.overallHealth, "unknown")}`);
+  for (const [key, label] of [["moodle", "Moodle"], ["gmail", "Gmail"], ["calendar", "Calendar"], ["manual", "Manual"]]) {
+    const source = sources[key];
+    if (!source || typeof source !== "object") continue;
+    const details = [];
+    if (Number.isInteger(source.lastVerifiedAtUnix)) {
+      details.push(`last verified ${formatDateTime(source.lastVerifiedAtUnix, locale, timeZone)}`);
+    }
+    if (Number.isInteger(source.ageSeconds)) details.push(`age ${formatAge(source.ageSeconds)}`);
+    if (Array.isArray(source.limitations) && source.limitations.length > 0) {
+      details.push(`${source.limitations.length} limitation${source.limitations.length === 1 ? "" : "s"}`);
+    }
+    lines.push(`  ${label}: ${displayText(source.status, "unknown")}${details.length > 0 ? ` | ${details.join(" | ")}` : ""}`);
+  }
+}
+
+function formatAge(seconds) {
+  if (!Number.isInteger(seconds) || seconds < 0) return "unknown";
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
+  return `${Math.floor(seconds / 86_400)}d`;
 }
 
 function calendarHealthLine(model) {
