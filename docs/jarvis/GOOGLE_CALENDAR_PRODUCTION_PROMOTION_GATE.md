@@ -50,8 +50,10 @@ It verifies:
 7. a fresh verified promotion candidate is created from the verified stage;
 8. backup replay exactly matches source replay;
 9. candidate replay exactly matches stage replay;
-10. no SQLite `-wal` or `-shm` sidecar is present on source/candidate;
+10. source/candidate have no non-empty SQLite WAL sidecar; a zero-byte `-wal` plus `-shm` created by a closed read-only WAL connection is treated as inert rather than as pending database state;
 11. an exclusive promotion manifest binds all paths and replay digests.
+
+A non-empty `-wal` remains fail-closed because it may contain committed pages that are not safely represented by a single-file rename.
 
 ### Non-Calendar invariant
 
@@ -73,12 +75,14 @@ Therefore a stage that changed Moodle, Gmail, manual commitments, or another non
 
 Before changing any canonical file, the apply step re-verifies source, stage, backup, candidate, and non-Calendar digests against the promotion manifest.
 
+Immediately before the file transition it re-checks the WAL condition and removes only inert zero-byte `-wal` / associated `-shm` files. Failure to inspect or remove them aborts before the canonical SQLite file is renamed.
+
 The file transition is recoverable:
 
 1. canonical production source is renamed to a unique pre-promotion archive;
 2. verified promotion candidate is renamed into the canonical production path;
 3. the new canonical production file is replay-verified and structurally inspected;
-4. if verification fails, the failed candidate is moved aside and the original production file is restored;
+4. if verification fails, inert sidecars from the failed candidate are removed, the failed candidate is moved aside, and the original production file is restored;
 5. rollback replay must match the original source digest.
 
 A successful promotion retains:
