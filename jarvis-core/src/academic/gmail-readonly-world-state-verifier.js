@@ -86,10 +86,12 @@ function readSnapshot(db, account) {
            oe.run_id AS last_event_run_id,
            oe.observed_at AS last_event_observed_at,
            oe.evidence_json AS last_event_evidence_json,
-           verification_run.status AS verification_run_status
+           verification_run.status AS verification_run_status,
+           event_run.status AS last_event_run_status
     FROM current_entity ce
     LEFT JOIN observation_event oe ON oe.id = ce.last_event_id
     LEFT JOIN automation_run verification_run ON verification_run.id = ce.last_run_id
+    LEFT JOIN automation_run event_run ON event_run.id = oe.run_id
     WHERE ce.source_type = ? AND ce.source_account = ? AND ce.scope = ?
     ORDER BY ce.entity_type, ce.entity_key
   `).all(...args).map(mapCurrentRow);
@@ -255,7 +257,11 @@ function validateVerificationLineage(snapshot, invalid) {
     const marker = row.lastEventEvidence;
     const carried = row.entityType === GMAIL_RECEIPT_TYPE
       && row.lastEventOperation === "carried"
-      && row.lastEventRunId === snapshot.commit.runId
+      && typeof row.lastEventRunId === "string"
+      && row.lastEventRunId.length > 0
+      && row.lastEventRunStatus === "verified"
+      && isTimestamp(row.lastEventObservedAt)
+      && Date.parse(row.lastEventObservedAt) <= Date.parse(snapshot.commit.committedAt)
       && isObject(marker)
       && marker.journal === VERIFICATION_PRESERVATION_JOURNAL
       && marker.preservedLastVerifiedAt === row.lastVerifiedAt
@@ -321,6 +327,7 @@ function mapCurrentRow(row) {
     lastEventObservedAt: row.last_event_observed_at,
     lastEventEvidence: parseJson(row.last_event_evidence_json),
     verificationRunStatus: row.verification_run_status,
+    lastEventRunStatus: row.last_event_run_status,
   };
 }
 
