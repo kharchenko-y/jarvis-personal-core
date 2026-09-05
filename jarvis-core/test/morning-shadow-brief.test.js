@@ -70,7 +70,7 @@ function manualView() {
 test("morning shadow selects at most three next actions without changing total work", () => {
   const model = buildAcademicMorningShadowBrief({ academicBrief: academicBrief() });
 
-  assert.equal(model.version, "morning-shadow-v3");
+  assert.equal(model.version, "morning-shadow-v4");
   assert.equal(model.summary.actionRequired, 35);
   assert.deepEqual(model.nextActions.map((item) => item.id), [1, 2, 3]);
   assert.equal(model.nextActions[0].sourceQueue, "dated");
@@ -79,6 +79,27 @@ test("morning shadow selects at most three next actions without changing total w
   assert.equal(model.academicHealth, "limited");
   assert.equal(model.calendarHealth, "not_connected");
   assert.equal(model.manualHealth, "not_connected");
+  assert.equal(model.overallHealth, null);
+  assert.equal(model.sourceHealth, null);
+});
+
+test("source-health envelope is additive and does not rewrite legacy health fields", () => {
+  const sourceHealth = Object.freeze({
+    version: "morning-source-health-v1",
+    overallHealth: "degraded",
+    sources: Object.freeze({
+      moodle: Object.freeze({ sourceId: "moodle", status: "refresh_unavailable", absenceClaimAllowed: false }),
+      gmail: Object.freeze({ sourceId: "gmail", status: "not_connected", absenceClaimAllowed: false }),
+      calendar: Object.freeze({ sourceId: "calendar", status: "not_connected", absenceClaimAllowed: false }),
+      manual: Object.freeze({ sourceId: "manual", status: "not_connected", absenceClaimAllowed: false }),
+    }),
+  });
+  const model = buildAcademicMorningShadowBrief({ academicBrief: academicBrief(), sourceHealth });
+  assert.equal(model.overallHealth, "degraded");
+  assert.equal(model.sourceHealthVersion, "morning-source-health-v1");
+  assert.equal(model.sourceHealth.moodle.status, "refresh_unavailable");
+  assert.equal(model.sourceHealth.moodle.absenceClaimAllowed, false);
+  assert.equal(model.academicHealth, "limited");
 });
 
 test("urgent queue is derived only from urgent timed states", () => {
