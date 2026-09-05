@@ -19,6 +19,7 @@ export { GMAIL_WORLD_STATE_SOURCE, GMAIL_WORLD_STATE_SCOPE };
 const EXPECTED_SCHEMA_VERSION = 3;
 const SHA256 = /^[a-f0-9]{64}$/;
 const ACCOUNT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const VERIFICATION_PRESERVATION_JOURNAL = "verification-preservation-v1";
 
 export class GmailWorldStateVerifierError extends Error {
   constructor(message, code = "gmail_world_state_verifier_error", cause) {
@@ -70,7 +71,7 @@ function readSnapshot(db, account) {
   }
   for (const table of [
     "current_entity", "projection_scope", "source_checkpoint", "scope_commit",
-    "scope_commit_member", "automation_run", "ingestion_lock",
+    "scope_commit_member", "observation_event", "automation_run", "ingestion_lock",
   ]) {
     if (!db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) {
       throw new GmailWorldStateVerifierError("Required World State table is unavailable", "database_schema_invalid");
@@ -79,11 +80,18 @@ function readSnapshot(db, account) {
 
   const args = [GMAIL_WORLD_STATE_SOURCE, account, GMAIL_WORLD_STATE_SCOPE];
   const rows = db.prepare(`
-    SELECT entity_type, entity_key, content_hash, payload_json, evidence_json,
-           last_event_id, last_run_id, verification_status
-    FROM current_entity
-    WHERE source_type = ? AND source_account = ? AND scope = ?
-    ORDER BY entity_type, entity_key
+    SELECT ce.entity_type, ce.entity_key, ce.content_hash, ce.payload_json, ce.evidence_json,
+           ce.last_verified_at, ce.last_event_id, ce.last_run_id, ce.verification_status,
+           oe.operation AS last_event_operation,
+           oe.run_id AS last_event_run_id,
+           oe.observed_at AS last_event_observed_at,
+           oe.evidence_json AS last_event_evidence_json,
+           verification_run.status AS verification_run_status
+    FROM current_entity ce
+    LEFT JOIN observation_event oe ON oe.id = ce.last_event_id
+    LEFT JOIN automation_run verification_run ON verification_run.id = ce.last_run_id
+    WHERE ce.source_type = ? AND ce.source_account = ? AND ce.scope = ?
+    ORDER BY ce.entity_type, ce.entity_key
   `).all(...args).map(mapCurrentRow);
 
   const projectionRow = db.prepare(`
@@ -170,7 +178,8 @@ function evaluateSnapshot(snapshot) {
     })) invalid.add(code);
   }
 
-  const replayEligible = validateReplayEligibility(snapshot, blocking);
+  const verificationLineageValid = validateVerificationLineage(snapshot, invalid);
+  const replayEligible = validateReplayEligibility(snapshot, blocking, verificationLineageValid);
   const healthPromotable = gmailHealthPromotable(health);
   if (health && !healthPromotable) blocking.add("health_not_promotable");
   if (!health) blocking.add("health_missing");
@@ -200,6 +209,7 @@ function evaluateSnapshot(snapshot) {
     projectionStatus: snapshot.projection?.status || "uninitialized",
     projectionValid,
     replayEligible,
+    verificationLineageValid,
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
     databaseReadOnly: true,
@@ -228,7 +238,39 @@ function validateProjection(projection, invalid, blocking) {
   return true;
 }
 
-function validateReplayEligibility(snapshot, blocking) {
+function validateVerificationLineage(snapshot, invalid) {
+  if (!snapshot.commit) return snapshot.rows.length === 0;
+  let valid = true;
+  for (const row of snapshot.rows) {
+    if (typeof row.lastRunId !== "string" || row.lastRunId.length === 0
+      || !isTimestamp(row.lastVerifiedAt)
+      || row.verificationRunStatus !== "verified") {
+      invalid.add("verification_freshness_lineage_invalid");
+      valid = false;
+      continue;
+    }
+
+    if (row.lastRunId === snapshot.commit.runId) continue;
+
+    const marker = row.lastEventEvidence;
+    const carried = row.entityType === GMAIL_RECEIPT_TYPE
+      && row.lastEventOperation === "carried"
+      && row.lastEventRunId === snapshot.commit.runId
+      && isObject(marker)
+      && marker.journal === VERIFICATION_PRESERVATION_JOURNAL
+      && marker.preservedLastVerifiedAt === row.lastVerifiedAt
+      && marker.preservedLastRunId === row.lastRunId
+      && isTimestamp(marker.preservedLastVerifiedAt)
+      && Date.parse(marker.preservedLastVerifiedAt) <= Date.parse(snapshot.commit.committedAt);
+    if (!carried) {
+      invalid.add("verification_freshness_lineage_invalid");
+      valid = false;
+    }
+  }
+  return valid;
+}
+
+function validateReplayEligibility(snapshot, blocking, verificationLineageValid) {
   if (snapshot.activeLocks !== 0) {
     blocking.add("replay_scope_locked");
     return false;
@@ -239,15 +281,15 @@ function validateReplayEligibility(snapshot, blocking) {
   }
   const current = snapshot.rows.map(replayComparable);
   const members = snapshot.members.map(replayComparable);
-  const eligible = snapshot.commit.runStatus === "verified"
+  const eligible = verificationLineageValid
+    && snapshot.commit.runStatus === "verified"
     && snapshot.commit.runId === snapshot.checkpoint.lastCompleteRunId
     && snapshot.commit.runId === snapshot.projection.lastCompleteRunId
     && snapshot.commit.committedAt === snapshot.checkpoint.updatedAt
     && snapshot.commit.entityCount === snapshot.rows.length
     && snapshot.members.length === snapshot.rows.length
     && canonicalJson(snapshot.commit.cursor) === canonicalJson(snapshot.checkpoint.cursor)
-    && canonicalJson(members) === canonicalJson(current)
-    && snapshot.rows.every((row) => row.lastRunId === snapshot.commit.runId);
+    && canonicalJson(members) === canonicalJson(current);
   if (!eligible) blocking.add("replay_ineligible");
   return eligible;
 }
@@ -270,9 +312,15 @@ function mapCurrentRow(row) {
     contentHash: row.content_hash,
     payload: parseJson(row.payload_json),
     evidence: parseJson(row.evidence_json),
+    lastVerifiedAt: row.last_verified_at,
     lastEventId: Number(row.last_event_id),
     lastRunId: row.last_run_id,
     verificationStatus: row.verification_status,
+    lastEventOperation: row.last_event_operation,
+    lastEventRunId: row.last_event_run_id,
+    lastEventObservedAt: row.last_event_observed_at,
+    lastEventEvidence: parseJson(row.last_event_evidence_json),
+    verificationRunStatus: row.verification_run_status,
   };
 }
 
@@ -293,4 +341,8 @@ function parseJson(text) {
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isTimestamp(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
