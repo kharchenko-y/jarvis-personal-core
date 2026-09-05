@@ -1,3 +1,4 @@
+import { buildCalendarAcademicCorrelation } from "./calendar-academic-correlation.js";
 import { buildLocalCalendarReadModel } from "./calendar-read-model.js";
 import { buildLocalAcademicReadModel } from "./local-read-model.js";
 import { buildLocalManualCommitmentsReadModel } from "./manual-commitments-read-model.js";
@@ -17,6 +18,7 @@ export function buildLocalMorningShadowReadModel({
   nowUnix,
   horizonDays = 14,
   calendarRoleOverrides = {},
+  calendarAcademicExplicitLinks = {},
 } = {}) {
   if (!store) throw new TypeError("store is required");
   if (!moodleAccount || typeof moodleAccount !== "string") throw new TypeError("moodleAccount is required");
@@ -29,6 +31,9 @@ export function buildLocalMorningShadowReadModel({
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
   if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) {
     throw new RangeError("horizonDays must be between 1 and 90");
+  }
+  if (!calendarAcademicExplicitLinks || typeof calendarAcademicExplicitLinks !== "object" || Array.isArray(calendarAcademicExplicitLinks)) {
+    throw new TypeError("calendarAcademicExplicitLinks must be an object");
   }
 
   const academic = buildLocalAcademicReadModel({
@@ -53,6 +58,15 @@ export function buildLocalMorningShadowReadModel({
         account: manualAccount,
         nowUnix,
       });
+  const crossSourceAcademic = calendar === null
+    ? null
+    : buildCalendarAcademicCorrelation({
+        academicBrief: academic.brief,
+        calendar,
+        manual,
+        nowUnix,
+        explicitLinks: calendarAcademicExplicitLinks,
+      });
 
   const sourceHealth = buildMorningSourceHealth({
     nowUnix,
@@ -71,11 +85,12 @@ export function buildLocalMorningShadowReadModel({
     calendarRolePolicyId: calendar?.calendarRolePolicyId || null,
     calendarRoles: calendar?.calendarRoles || [],
     manualCommitmentView: manual,
+    crossSourceAcademic,
     sourceHealth,
   });
 
   return Object.freeze({
-    version: "morning-shadow-read-model-v3",
+    version: "morning-shadow-read-model-v4",
     generatedAtUnix: nowUnix,
     horizonDays,
     moodleAccount,
@@ -84,6 +99,7 @@ export function buildLocalMorningShadowReadModel({
     academic,
     calendar,
     manual,
+    crossSourceAcademic,
     sourceHealth,
     morning,
   });

@@ -1,6 +1,6 @@
 import { buildLocalMorningShadowReadModel } from "./morning-shadow-read-model.js";
 
-export const MORNING_SHADOW_CALENDAR_PRODUCTION_VERIFIER_VERSION = "morning-shadow-calendar-production-verifier-v1";
+export const MORNING_SHADOW_CALENDAR_PRODUCTION_VERIFIER_VERSION = "morning-shadow-calendar-production-verifier-v2";
 
 const ACCOUNT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const CALENDAR_CREDENTIAL_NAMES = Object.freeze([
@@ -58,6 +58,7 @@ export function verifyMorningShadowCalendarProductionIntegration({
   nowUnix,
   horizonDays = 14,
   calendarRoleOverrides = {},
+  calendarAcademicExplicitLinks = {},
 } = {}) {
   if (!store) throw new TypeError("store is required");
   validateAccount(moodleAccount, "moodleAccount");
@@ -72,6 +73,9 @@ export function verifyMorningShadowCalendarProductionIntegration({
   if (!calendarRoleOverrides || typeof calendarRoleOverrides !== "object" || Array.isArray(calendarRoleOverrides)) {
     throw new TypeError("calendarRoleOverrides must be an object");
   }
+  if (!calendarAcademicExplicitLinks || typeof calendarAcademicExplicitLinks !== "object" || Array.isArray(calendarAcademicExplicitLinks)) {
+    throw new TypeError("calendarAcademicExplicitLinks must be an object");
+  }
 
   const model = buildLocalMorningShadowReadModel({
     store,
@@ -81,6 +85,7 @@ export function verifyMorningShadowCalendarProductionIntegration({
     nowUnix,
     horizonDays,
     calendarRoleOverrides,
+    calendarAcademicExplicitLinks,
   });
 
   if (!model.calendar) {
@@ -104,8 +109,13 @@ export function verifyMorningShadowCalendarProductionIntegration({
   const freshnessAligned = model.morning.calendarFreshness?.state === model.calendar.freshness?.state
     && model.morning.calendarFreshness?.policyId === model.calendar.freshness?.policyId;
   const scheduleAvailable = model.morning.schedule !== null && model.morning.referenceSchedule !== null;
+  const crossSource = model.morning.crossSourceAcademic || null;
+  const crossSourceSafetyBounded = crossSource !== null
+    && crossSource.absenceClaimAllowed === false
+    && crossSource.autoResolveAuthorized === false
+    && crossSource.externalWriteAuthorized === false;
   if (!morningCalendarHealth || morningCalendarHealth.status === "not_connected"
-    || !rolePolicyAligned || !freshnessAligned || !scheduleAvailable) {
+    || !rolePolicyAligned || !freshnessAligned || !scheduleAvailable || !crossSourceSafetyBounded) {
     throw new MorningShadowCalendarVerificationError(
       "Calendar World State and Morning Shadow contract are not aligned",
       "morning_shadow_calendar_contract_mismatch",
@@ -118,6 +128,7 @@ export function verifyMorningShadowCalendarProductionIntegration({
   const occurrenceRoleCounts = summarizeOccurrenceRoles(occurrences);
   const limitationCodes = boundedLimitationCodes(model.calendar.limitations);
   const sourceHealthLimitationCodes = boundedLimitationCodes(morningCalendarHealth.limitations);
+  const crossSourceLimitationCodes = boundedLimitationCodes(crossSource.limitationCodes);
   const busyTimeSemanticsBounded = occurrences.every((item) => (
     item.calendarBlocksTime === (item.calendarRole === "schedule")
   ));
@@ -165,6 +176,14 @@ export function verifyMorningShadowCalendarProductionIntegration({
     limitationCodes,
     sourceHealthLimitationCodes,
     overallSourceHealth: model.morning.overallHealth,
+    crossSourceCorrelationBuilt: true,
+    crossSourceCorrelationVersion: crossSource.version,
+    crossSourceMatchPolicy: crossSource.matchPolicy,
+    crossSourceSummary: compactCrossSourceSummary(crossSource.summary),
+    crossSourceLimitationCodes,
+    crossSourceAbsenceClaimAllowed: false,
+    crossSourceAutoResolveAuthorized: false,
+    crossSourceExternalWriteAuthorized: false,
     providerReadPerformed: false,
     networkUsed: false,
     providerClientInstantiated: false,
@@ -223,6 +242,23 @@ function compactScheduleCounts(schedule) {
   });
 }
 
+function compactCrossSourceSummary(summary) {
+  return Object.freeze({
+    knownFacts: integerOrZero(summary?.knownFacts),
+    calendarOccurrences: integerOrZero(summary?.calendarOccurrences),
+    linkedOccurrences: integerOrZero(summary?.linkedOccurrences),
+    unlinkedOccurrences: integerOrZero(summary?.unlinkedOccurrences),
+    derivedChangeCandidates: integerOrZero(summary?.derivedChangeCandidates),
+    agreements: integerOrZero(summary?.agreements),
+    conflicts: integerOrZero(summary?.conflicts),
+    critical: integerOrZero(summary?.critical),
+    high: integerOrZero(summary?.high),
+    unresolved: integerOrZero(summary?.unresolved),
+    explicitConfirmedLinks: integerOrZero(summary?.explicitConfirmedLinks),
+    exactNormalizedUniqueTitleLinks: integerOrZero(summary?.exactNormalizedUniqueTitleLinks),
+  });
+}
+
 function boundedLimitationCodes(limitations) {
   if (!Array.isArray(limitations)) return Object.freeze([]);
   const result = [];
@@ -239,6 +275,10 @@ function validateAccount(value, name) {
   if (typeof value !== "string" || !ACCOUNT.test(value)) {
     throw new TypeError(`${name} is invalid`);
   }
+}
+
+function integerOrZero(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
 function hasValue(value) {
