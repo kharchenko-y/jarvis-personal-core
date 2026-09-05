@@ -138,6 +138,7 @@ export function createGmailReadonlyReceiptsAdapter({
           entityKey: entity.entityKey,
           payload: entity.payload,
           evidence: entity.evidence,
+          preserveVerification: entity.entityType === RECEIPT_ENTITY_TYPE,
         });
       }
 
@@ -153,6 +154,11 @@ export function createGmailReadonlyReceiptsAdapter({
               "gmail_receipt_identity_conflict",
             );
           }
+          materialized.set(key, {
+            ...existingReceipt,
+            preserveVerification: false,
+            recordVerificationEvent: true,
+          });
           continue;
         }
         materialized.set(key, {
@@ -160,6 +166,7 @@ export function createGmailReadonlyReceiptsAdapter({
           entityKey,
           payload: receipt,
           evidence: buildGmailReceiptEvidence({ envelope, plan }),
+          recordVerificationEvent: true,
         });
       }
 
