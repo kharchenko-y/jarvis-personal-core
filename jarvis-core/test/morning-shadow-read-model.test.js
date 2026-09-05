@@ -116,8 +116,8 @@ test("cross-source morning model keeps source semantics independent and exposes 
     horizonDays: 14,
   });
 
-  assert.equal(model.version, "morning-shadow-read-model-v3");
-  assert.equal(model.morning.version, "morning-shadow-v4");
+  assert.equal(model.version, "morning-shadow-read-model-v4");
+  assert.equal(model.morning.version, "morning-shadow-v5");
   assert.equal(model.academic.brief.summary.actionRequired, 1);
   assert.equal(model.calendar.freshness.state, "fresh");
   assert.equal(model.manual.status, "verified");
@@ -130,6 +130,15 @@ test("cross-source morning model keeps source semantics independent and exposes 
   assert.equal(model.morning.calendarRolePolicyId, "calendar-role-v1");
   assert.equal(model.morning.summary.manualRequired, 1);
   assert.deepEqual(model.morning.manualCommitments.required.map((item) => item.id), ["resit-atds"]);
+  assert.equal(model.crossSourceAcademic.version, "calendar-academic-correlation-v1");
+  assert.equal(model.crossSourceAcademic.summary.knownFacts, 2);
+  assert.equal(model.crossSourceAcademic.summary.linkedOccurrences, 0);
+  assert.equal(model.morning.crossSourceAcademic.summary.unlinkedOccurrences, 2);
+  assert.equal(model.morning.summary.crossSourceConflicts, 0);
+  assert.equal(model.morning.summary.crossSourceUnresolved, 2);
+  assert.deepEqual(model.morning.crossSourceAcademic.unresolvedReasons, { no_exact_title_match: 2 });
+  assert.equal(model.morning.crossSourceAcademic.autoResolveAuthorized, false);
+  assert.equal(model.morning.crossSourceAcademic.externalWriteAuthorized, false);
   assert.equal(model.sourceHealth.overallHealth, "degraded");
   assert.equal(model.morning.overallHealth, "degraded");
   assert.equal(model.morning.sourceHealth.moodle.status, "fresh_verified");
@@ -152,13 +161,16 @@ test("optional sources may be omitted without fabricating empty verified state",
 
   assert.equal(model.calendar, null);
   assert.equal(model.manual, null);
+  assert.equal(model.crossSourceAcademic, null);
   assert.equal(model.morning.schedule, null);
   assert.equal(model.morning.referenceSchedule, null);
   assert.equal(model.morning.manualCommitments, null);
+  assert.equal(model.morning.crossSourceAcademic, null);
   assert.equal(model.morning.calendarHealth, "not_connected");
   assert.equal(model.morning.manualHealth, "not_connected");
   assert.equal(model.morning.sourceHealth.calendar.status, "not_connected");
   assert.equal(model.morning.sourceHealth.manual.status, "not_connected");
   assert.equal(model.morning.sourceHealth.gmail.status, "not_connected");
   assert.equal(model.morning.summary.actionRequired, 1);
+  assert.equal(model.morning.summary.crossSourceConflicts, null);
 });
