@@ -122,6 +122,8 @@ function safeErrorCode(error) {
     "invalid_stage_path",
     "network_error",
     "network_not_enabled",
+    "non_gmail_digest_failed",
+    "non_gmail_state_changed",
     "pagination_limit_reached",
     "permission_denied",
     "rate_limited",
