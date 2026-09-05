@@ -1,6 +1,6 @@
 # Morning Brief World State source-health contract v1
 
-Status: **design-ready; implementation not yet integrated**
+Status: **Phase A implemented on the research branch; integration pending hosted CI and review**
 
 ## Purpose
 
@@ -71,6 +71,8 @@ Allowed `status` values for v1:
 
 A source-health record must never contain raw provider bodies, HTML, addresses, URLs, attachment metadata, OAuth material, or provider instructions.
 
+The v1 source-health record is an aggregate presentation contract, not an exact source/scope proof. Therefore `absenceClaimAllowed=false` and `teamsAbsenceClaimAllowed=false` are mandatory at this layer for every source. Any legitimate `verified_empty` statement must remain attached to the lower-level bounded source/scope contract that proved it.
+
 ## Moodle behavior
 
 Morning brief should read Moodle facts from the existing World State read model, including assignments, submission states, quizzes, announcements, course updates, completion and available course/material context.
@@ -106,7 +108,7 @@ Requirements:
 - current health must remain bound to the approved query-contract fingerprint;
 - carried receipts are not treated as freshly provider-verified;
 - Gmail completeness never implies Teams completeness or complete VU Outlook forwarding coverage;
-- `absenceClaimAllowed` and `teamsAbsenceClaimAllowed` remain false unless a future separately audited contract explicitly proves otherwise.
+- source-health `absenceClaimAllowed` and `teamsAbsenceClaimAllowed` remain false; any future negative claim requires a separately audited exact-scope contract.
 
 The morning brief should not need raw email bodies from World State.
 
@@ -155,35 +157,31 @@ For every source/scope:
 - `stale` means previously verified data may be displayed with age/provenance, not silently dropped;
 - `refresh_unavailable` means changes since `lastVerifiedAtUnix` are unknown;
 - `refresh_failed` means the failed attempt must not advance verification timestamps/checkpoints;
-- `verified_empty` may only be emitted by the source-specific bounded contract that actually proved emptiness.
+- `verified_empty` may only be emitted by the source-specific bounded contract that actually proved emptiness;
+- aggregate source-health never grants negative-claim authority.
 
 ## Implementation plan
 
 ### Phase A — source-health read model
 
-Add an offline deterministic module, expected shape:
+Implemented on the research branch as:
 
 `jarvis-core/src/academic/morning-source-health.js`
 
-Inputs should be existing read-model/projection/checkpoint/health objects rather than provider clients.
+It is a pure offline deterministic module. It accepts bounded health/freshness inputs rather than provider clients and emits only an allowlisted privacy-minimal source-health shape.
 
-No network or credentials are allowed.
+Covered tests include:
 
-Tests must cover at minimum:
-
-- fresh verified Moodle;
-- Moodle current refresh unavailable with recent last verified state;
-- stale Moodle state;
-- uninitialized Moodle;
-- Calendar fresh/stale/unavailable distinctions;
-- manual verified/uninitialized;
-- Gmail healthy complete bounded scope;
-- Gmail degraded/incomplete health;
-- Gmail carried historical receipt does not imply fresh provider verification;
-- source unavailable never becomes verified empty;
-- stale source remains visible with age/provenance;
-- no false Teams absence claim;
-- no provider payload/privacy fields in source-health output.
+- fresh verified source state;
+- current refresh unavailable while preserving last-verified age/provenance;
+- failed refresh;
+- stale state;
+- incomplete state;
+- uninitialized vs not-connected;
+- Gmail false-absence boundary;
+- provider-payload/privacy-field stripping;
+- aggregate healthy/degraded/insufficient states;
+- contradictory refresh-state fail-closed behavior.
 
 ### Phase B — integrate into morning-shadow read model
 
