@@ -40,6 +40,26 @@ export function sourceHealthInputFromCalendarReadModel(calendar) {
   });
 }
 
+export function sourceHealthInputFromGmailReadModel(gmail) {
+  if (!gmail || typeof gmail !== "object") return null;
+  const lastVerifiedAtUnix = Number.isInteger(gmail.freshness?.lastVerifiedAtUnix)
+    ? gmail.freshness.lastVerifiedAtUnix
+    : null;
+  const freshnessState = normalizeGmailFreshness(gmail.freshness?.state);
+
+  return Object.freeze({
+    connected: true,
+    initialized: gmail.projection?.status !== "uninitialized" && Number.isInteger(lastVerifiedAtUnix),
+    refreshAttempted: false,
+    refreshSucceeded: false,
+    lastVerifiedAtUnix,
+    freshnessState,
+    scopeComplete: gmail.scopeComplete === true,
+    coverageClaim: gmail.coverageClaim === "gmail_query_scope_only" ? "gmail_query_scope_only" : null,
+    limitations: boundedLimitationCodes(gmail.healthLimitations),
+  });
+}
+
 export function sourceHealthInputFromManualReadModel(manual, nowUnix) {
   if (!manual || typeof manual !== "object") return null;
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new TypeError("nowUnix must be a non-negative integer");
@@ -75,6 +95,11 @@ function conservativeFreshnessState(observations, aggregateState) {
   if (states.includes("expired")) return "expired";
   if (states.length > 0 && states.every((state) => state === "fresh")) return "fresh";
   if (["fresh", "expired", "stale", "incomplete"].includes(aggregateState)) return aggregateState;
+  return "incomplete";
+}
+
+function normalizeGmailFreshness(value) {
+  if (["fresh", "expired", "stale", "incomplete", "unknown", "uninitialized"].includes(value)) return value;
   return "incomplete";
 }
 
