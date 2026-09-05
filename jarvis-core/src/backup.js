@@ -18,9 +18,9 @@ export async function createVerifiedSnapshot({ sourcePath, targetPath, replace =
   fs.mkdirSync(path.dirname(target), { recursive: true });
   if (replace && fs.existsSync(target)) fs.rmSync(target, { force: true });
 
-  const sourceDb = new DatabaseSync(source, { timeout: 5_000 });
+  const sourceDb = new DatabaseSync(source, { readOnly: true, timeout: 5_000 });
   try {
-    sourceDb.exec("PRAGMA foreign_keys = ON;");
+    sourceDb.exec("PRAGMA query_only = ON; PRAGMA foreign_keys = ON;");
     const before = readJarvisSnapshotStatus(sourceDb);
     assertHealthy(before, "source");
     if (before.activeLocks !== 0) throw new Error("Refusing backup while an ingestion lock is active");
@@ -30,9 +30,9 @@ export async function createVerifiedSnapshot({ sourcePath, targetPath, replace =
     assertHealthy(after, "source after backup");
     if (after.activeLocks !== 0) throw new Error("Source gained an ingestion lock during backup");
 
-    const backupDb = new DatabaseSync(target, { timeout: 5_000 });
+    const backupDb = new DatabaseSync(target, { readOnly: true, timeout: 5_000 });
     try {
-      backupDb.exec("PRAGMA foreign_keys = ON;");
+      backupDb.exec("PRAGMA query_only = ON; PRAGMA foreign_keys = ON;");
       const snapshot = readJarvisSnapshotStatus(backupDb);
       assertHealthy(snapshot, "backup");
       assertEquivalent(after, snapshot);
