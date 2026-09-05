@@ -76,6 +76,17 @@ export async function runGoogleCalendarOccurrenceAcquisitionDryRun({
     }
 
     eligibleCalendarCount = eligible.length;
+    if (eligibleCalendarCount === 0) {
+      return failureResult(base, {
+        state: "degraded",
+        errorCode: "no_eligible_calendars",
+        registryReadProven,
+        occurrenceReadProven,
+        eligibleCalendarCount,
+        calendarsReadCount,
+        occurrenceCount,
+      });
+    }
     if (eligibleCalendarCount > maxCalendars) {
       return failureResult(base, {
         state: "degraded",
