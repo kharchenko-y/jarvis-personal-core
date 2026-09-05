@@ -115,6 +115,8 @@ test("verified Calendar stage can become production while preserving non-Calenda
   assert.equal(fs.existsSync(backup), true);
   assert.equal(fs.existsSync(stage), true);
   assert.equal(fs.existsSync(candidate), false);
+  assert.equal(fs.existsSync(`${source}-wal`), false);
+  assert.equal(fs.existsSync(`${source}-shm`), false);
 
   const sourceReplayAfter = verifyReplay(source);
   assert.equal(sourceReplayAfter.actualDigest, stageReplay.actualDigest);
