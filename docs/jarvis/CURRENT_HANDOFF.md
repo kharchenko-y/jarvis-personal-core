@@ -8,11 +8,12 @@ This file is the compact cross-chat handoff. A new primary Jarvis development ch
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - primary branch: `main`
-- current canonical runtime merge: `e2d7a18faa0e01ac42f11f1c1bd6aff4930f4797`
+- current canonical runtime merge: `17a0d842615b99e6340e5cd4741087c348a49196`
 - PR #7 Gmail staged-first hardening merge: `20002c2582fa949e8c05ada7207aeadcece7bde1`
 - PR #8 Gmail production-promotion merge: `e2d7a18faa0e01ac42f11f1c1bd6aff4930f4797`
-- PR #8 pre-merge verification run: `33981536386`
-- PR #8 post-merge verification run: `33981631195`
+- PR #9 Gmail health-only Morning Shadow merge: `17a0d842615b99e6340e5cd4741087c348a49196`
+- PR #9 pre-merge verification run: `33986643194`
+- PR #9 post-merge verification run: `33986809221`
 - Ubuntu / Node 22.16.0: pass
 - Windows / Node 22.16.0: pass
 - local Windows checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
@@ -200,6 +201,40 @@ Synthetic hosted tests prove happy-path local swap, zero-message semantics, non-
 **No real Gmail production promotion has been prepared or applied on the user's local World State.**
 
 Promotion must not be attempted until the first real Gmail staged evidence is successfully reviewed.
+
+## Gmail → Morning Shadow health-only consumption — integrated
+
+PR #9 is merged at `17a0d842615b99e6340e5cd4741087c348a49196`.
+
+Hosted proof:
+
+- pre-merge run `33986643194`: Ubuntu pass, Windows pass
+- post-merge run `33986809221`: Ubuntu pass, Windows pass
+
+Policy:
+
+`docs/jarvis/GMAIL_MORNING_SHADOW_CONSUMPTION_POLICY.md`
+
+Current contract:
+
+1. Gmail enters Morning Shadow only through `gmail-readonly-read-model-v1` as privacy-minimal source health / bounded delivery-presence evidence;
+2. `morning-shadow-read-model-v5` accepts Gmail only when an explicit `gmailAccount` is supplied;
+3. operator CLI uses explicit `--gmail-account <id>` and performs no credential/provider auto-discovery;
+4. the real credential-bound source account has opaque bounded shape `gmail.<24 lowercase hex>` and is compatible with the CLI account contract;
+5. Gmail production promotion/verifier output already exposes that opaque `sourceAccount`, so a separate discovery path is unnecessary;
+6. no message ID, delivery key, content hash, subject, sender, address, URL, header, body, HTML or attachment metadata is exposed through Morning Shadow;
+7. `semanticContentAvailable=false` and `semanticRecognitionAuthorized=false` remain explicit;
+8. Gmail receipts cannot create tasks, deadlines, announcements, schedule changes or other semantic academic facts;
+9. bounded zero-message state never becomes Gmail-global absence or Teams absence;
+10. read-path durable state is revalidated for content hashes, entity schema, checkpoint contract and health/checkpoint/projection alignment before Gmail can be `fresh`;
+11. materialized-but-invalid Gmail state is `incomplete`, not `uninitialized`, `fresh` or fabricated empty;
+12. the read-model validation is intentionally narrower than the full replay/commit-lineage World State verifier; successful production promotion still requires the full verifier;
+13. Gmail health limitations, semantic capability limitations and coverage limitations remain separate;
+14. Morning Shadow performs no provider read and gains no Gmail/API/external-write authority from this integration.
+
+Important hosted-CI finding fixed before merge: the only red after the v5 model bump was a stale Calendar regression expectation (`morning-shadow-read-model-v4`); runtime logic was not weakened. The final branch and post-merge `main` both pass Ubuntu and Windows.
+
+**This integration does not mean Gmail has been staged or promoted locally.** It only defines how already-verified future production Gmail World State may be consumed safely.
 
 ## Exact next local Gmail gate
 
