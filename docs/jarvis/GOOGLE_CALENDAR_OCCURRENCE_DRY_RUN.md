@@ -102,6 +102,23 @@ It does not open an authoritative Calendar ingestion transaction and does not ad
 
 A separate staged World State design/review is required before the first provider-backed Calendar World State mutation.
 
+## Hosted verification
+
+Integrated through PR #2 on **2026-09-05**.
+
+PR verification run `33960560721` passed on:
+
+- Ubuntu / Node 22.16.0: **pass**;
+- Windows / Node 22.16.0: **pass**.
+
+The merged `main` commit is:
+
+`ed6f809ca3697e39fb510c250f1f62780d2b0217`
+
+Post-merge `main` verification run `33960643782` also passed fully on both Ubuntu and Windows, including the autonomous verification gate and machine-readable artifact upload.
+
+This proves the implementation boundary only. No provider-backed occurrence read has yet been executed.
+
 ## Live execution gate
 
 Live execution is not implied by implementation or CI. It remains a separate explicit local provider-read step after hosted tests pass.
@@ -117,3 +134,13 @@ Required local boundary:
 7. record the provider proof in continuity only if the bounded result is valid.
 
 No production World State ingestion is authorized by a successful dry-run.
+
+## Current status
+
+- implementation: **integrated in main**;
+- hosted Ubuntu verification: **pass**;
+- hosted Windows verification: **pass**;
+- live provider occurrence proof: **not executed**;
+- Calendar World State ingestion: **not started**;
+- production World State mutation: **not authorized**;
+- Calendar write authority: **false**.
