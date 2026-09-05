@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createVerifiedSnapshot } from "../backup.js";
 import { canonicalJson, sha256 } from "../canonical.js";
 import { verifyReplay } from "../replay.js";
@@ -47,13 +48,7 @@ export async function prepareGmailReadonlyProductionPromotion({
     promotionManifestPath,
     nowUnix,
   });
-  for (const target of [
-    paths.backupPath,
-    paths.candidatePath,
-    paths.originalArchivePath,
-    paths.failedCandidatePath,
-    paths.promotionManifestPath,
-  ]) {
+  for (const target of [paths.backupPath, paths.candidatePath, paths.originalArchivePath, paths.failedCandidatePath, paths.promotionManifestPath]) {
     if (fs.existsSync(target)) {
       throw new GmailReadonlyPromotionError("Promotion artifact already exists", "promotion_artifact_exists");
     }
@@ -61,19 +56,11 @@ export async function prepareGmailReadonlyProductionPromotion({
 
   const stageBinding = readStageBindingManifest(paths.stageManifestPath);
   if (!samePath(stageBinding.sourcePath, paths.sourcePath) || !samePath(stageBinding.stagePath, paths.stagePath)) {
-    throw new GmailReadonlyPromotionError(
-      "Stage manifest is not bound to the requested Gmail production source/stage",
-      "stage_binding_mismatch",
-    );
+    throw new GmailReadonlyPromotionError("Stage manifest is not bound to the requested Gmail production source/stage", "stage_binding_mismatch");
   }
 
   const sourceReplay = requireMatchedReplay(paths.sourcePath, "source_replay_mismatch");
-  requireManifestReplay(
-    sourceReplay,
-    stageBinding.sourceExpectedDigest,
-    stageBinding.sourceActualDigest,
-    "source_changed_after_stage_preflight",
-  );
+  requireManifestReplay(sourceReplay, stageBinding.sourceExpectedDigest, stageBinding.sourceActualDigest, "source_changed_after_stage_preflight");
 
   const stageVerification = verifyGmailReadonlyStageAfterExecution({
     stagePath: paths.stagePath,
@@ -95,33 +82,25 @@ export async function prepareGmailReadonlyProductionPromotion({
   }
 
   const stageGmail = requirePromotableGmailState(paths.stagePath, account, "stage_not_promotable");
+  const stageDb = requireHealthyDatabase(paths.stagePath, "stage_database_invalid");
   const gmailEvidenceDigest = gmailEvidenceFingerprint(stageGmail);
 
   assertNoPendingSqliteWalFrames(paths.sourcePath);
   assertNoPendingSqliteWalFrames(paths.stagePath);
 
-  const backup = await createVerifiedSnapshot({
-    sourcePath: paths.sourcePath,
-    targetPath: paths.backupPath,
-    replace: false,
-  });
-  const candidate = await createVerifiedSnapshot({
-    sourcePath: paths.stagePath,
-    targetPath: paths.candidatePath,
-    replace: false,
-  });
-
+  const backup = await createVerifiedSnapshot({ sourcePath: paths.sourcePath, targetPath: paths.backupPath, replace: false });
+  await createVerifiedSnapshot({ sourcePath: paths.stagePath, targetPath: paths.candidatePath, replace: false });
   const backupReplay = requireMatchedReplay(paths.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(paths.candidatePath, "candidate_replay_mismatch");
   requireReplayEqual(sourceReplay, backupReplay, "backup_source_digest_mismatch");
   requireReplayEqual(stageReplay, candidateReplay, "candidate_stage_digest_mismatch");
 
-  if (durableNonGmailDigest(paths.backupPath) !== sourceNonGmailDigest
-    || durableNonGmailDigest(paths.candidatePath) !== sourceNonGmailDigest) {
+  if (durableNonGmailDigest(paths.backupPath) !== sourceNonGmailDigest || durableNonGmailDigest(paths.candidatePath) !== sourceNonGmailDigest) {
     throw new GmailReadonlyPromotionError("Promotion artifacts changed non-Gmail durable state", "non_gmail_state_changed");
   }
 
   const candidateGmail = requirePromotableGmailState(paths.candidatePath, account, "candidate_not_promotable");
+  const candidateDb = requireHealthyDatabase(paths.candidatePath, "candidate_database_invalid");
   if (gmailEvidenceFingerprint(candidateGmail) !== gmailEvidenceDigest) {
     throw new GmailReadonlyPromotionError("Candidate Gmail evidence differs from verified stage", "candidate_gmail_evidence_mismatch");
   }
@@ -150,7 +129,7 @@ export async function prepareGmailReadonlyProductionPromotion({
     candidateActualDigest: candidateReplay.actualDigest,
     nonGmailDigest: sourceNonGmailDigest,
     gmailEvidenceDigest,
-    schemaVersion: backup.snapshot.schemaVersion,
+    schemaVersion: stageDb.schemaVersion,
     entityCount: stageGmail.entityCount,
     receiptCount: stageGmail.receiptCount,
     healthCount: stageGmail.healthCount,
@@ -180,8 +159,10 @@ export async function prepareGmailReadonlyProductionPromotion({
     productionBackupCreated: true,
     promotionCandidateCreated: true,
     promotionManifestCreated: true,
-    databaseIntegrity: stageGmail.databaseIntegrity,
-    activeLocks: stageGmail.activeLocks,
+    databaseIntegrity: stageDb.integrity,
+    activeLocks: stageDb.activeLocks,
+    candidateDatabaseIntegrity: candidateDb.integrity,
+    candidateActiveLocks: candidateDb.activeLocks,
     networkUsed: false,
     providerClientInstantiated: false,
     credentialsLoaded: false,
@@ -215,19 +196,16 @@ export function executeGmailReadonlyProductionPromotion({ promotionManifestPath 
     }
     assertNoPendingSqliteWalFrames(dbPath);
   }
+  requireHealthyDatabase(manifest.stagePath, "stage_database_invalid");
+  requireHealthyDatabase(manifest.candidatePath, "candidate_database_invalid");
 
-  const stageVerification = verifyGmailReadonlyStageAfterExecution({
-    stagePath: manifest.stagePath,
-    manifestPath: manifest.stageManifestPath,
-    account: manifest.account,
-  });
+  const stageVerification = verifyGmailReadonlyStageAfterExecution({ stagePath: manifest.stagePath, manifestPath: manifest.stageManifestPath, account: manifest.account });
   if (stageVerification.status !== "verified_stage_evidence") {
     throw new GmailReadonlyPromotionError("Stage is no longer verified", "stage_not_verified");
   }
   const stageGmail = requirePromotableGmailState(manifest.stagePath, manifest.account, "stage_not_promotable");
   const candidateGmail = requirePromotableGmailState(manifest.candidatePath, manifest.account, "candidate_not_promotable");
-  if (gmailEvidenceFingerprint(stageGmail) !== manifest.gmailEvidenceDigest
-    || gmailEvidenceFingerprint(candidateGmail) !== manifest.gmailEvidenceDigest) {
+  if (gmailEvidenceFingerprint(stageGmail) !== manifest.gmailEvidenceDigest || gmailEvidenceFingerprint(candidateGmail) !== manifest.gmailEvidenceDigest) {
     throw new GmailReadonlyPromotionError("Gmail evidence changed after promotion preflight", "gmail_evidence_changed");
   }
 
@@ -271,11 +249,7 @@ export function executeGmailReadonlyProductionPromotion({ promotionManifestPath 
   } catch (cause) {
     const rollback = rollbackPromotion({ manifest, sourceArchived, candidateInstalled });
     if (!rollback.restored) {
-      throw new GmailReadonlyPromotionError(
-        "Gmail promotion failed and automatic rollback could not be verified",
-        "promotion_rollback_failed",
-        cause,
-      );
+      throw new GmailReadonlyPromotionError("Gmail promotion failed and automatic rollback could not be verified", "promotion_rollback_failed", cause);
     }
     if (cause instanceof GmailReadonlyPromotionError) throw cause;
     throw new GmailReadonlyPromotionError("Gmail promotion failed and production was restored", "promotion_apply_failed", cause);
@@ -297,16 +271,17 @@ export function defaultGmailReadonlyPromotionManifestPath(candidatePath) {
 
 function verifyPromotedProduction(manifest) {
   const productionReplay = requireMatchedReplay(manifest.sourcePath, "production_replay_mismatch");
-  requireReplayEqual(productionReplay, {
-    expectedDigest: manifest.stageExpectedDigest,
-    actualDigest: manifest.stageActualDigest,
-  }, "production_stage_digest_mismatch");
+  requireReplayEqual(productionReplay, { expectedDigest: manifest.stageExpectedDigest, actualDigest: manifest.stageActualDigest }, "production_stage_digest_mismatch");
 
   const nonGmailDigest = durableNonGmailDigest(manifest.sourcePath);
   const gmail = verifyGmailReadonlyWorldState({ dbPath: manifest.sourcePath, account: manifest.account });
+  const db = inspectDatabase(manifest.sourcePath);
   const evidenceDigest = gmailEvidenceFingerprint(gmail);
   const failureCodes = new Set(gmail.failureCodes || []);
   if (nonGmailDigest !== manifest.nonGmailDigest) failureCodes.add("non_gmail_state_changed");
+  if (db.integrity !== "ok") failureCodes.add("database_integrity_failed");
+  if (db.schemaVersion !== EXPECTED_SCHEMA_VERSION) failureCodes.add("database_schema_invalid");
+  if (db.activeLocks !== 0) failureCodes.add("active_ingestion_locks");
   if (gmail.status !== "verified_promotable") failureCodes.add("gmail_scope_not_promotable");
   if (evidenceDigest !== manifest.gmailEvidenceDigest) failureCodes.add("gmail_evidence_changed");
   if (gmail.entityCount !== manifest.entityCount) failureCodes.add("gmail_entity_count_changed");
@@ -324,9 +299,9 @@ function verifyPromotedProduction(manifest) {
     nonGmailStateUnchanged: nonGmailDigest === manifest.nonGmailDigest,
     gmailEvidenceDigestMatch: evidenceDigest === manifest.gmailEvidenceDigest,
     gmailVerifierStatus: gmail.status,
-    databaseIntegrity: gmail.databaseIntegrity,
-    schemaVersion: gmail.schemaVersion,
-    activeLocks: gmail.activeLocks,
+    databaseIntegrity: db.integrity,
+    schemaVersion: db.schemaVersion,
+    activeLocks: db.activeLocks,
     entityCount: gmail.entityCount,
     receiptCount: gmail.receiptCount,
     healthCount: gmail.healthCount,
@@ -357,11 +332,10 @@ function requirePromotableGmailState(dbPath, account, code) {
 }
 
 function gmailEvidenceFingerprint(gmail) {
-  const bounded = {
+  return sha256(canonicalJson({
     status: gmail.status,
-    databaseIntegrity: gmail.databaseIntegrity,
-    schemaVersion: gmail.schemaVersion,
-    activeLocks: gmail.activeLocks,
+    sourceType: gmail.sourceType,
+    scope: gmail.scope,
     entityCount: gmail.entityCount,
     receiptCount: gmail.receiptCount,
     healthCount: gmail.healthCount,
@@ -376,11 +350,40 @@ function gmailEvidenceFingerprint(gmail) {
     projectionValid: gmail.projectionValid,
     replayEligible: gmail.replayEligible,
     verificationLineageValid: gmail.verificationLineageValid,
+    absenceClaimAllowed: gmail.absenceClaimAllowed,
+    teamsAbsenceClaimAllowed: gmail.teamsAbsenceClaimAllowed,
+    databaseReadOnly: gmail.databaseReadOnly,
+    networkUsed: gmail.networkUsed,
+    providerClientInstantiated: gmail.providerClientInstantiated,
+    credentialsLoaded: gmail.credentialsLoaded,
     failureCodes: [...(gmail.failureCodes || [])].sort(),
-    absenceClaimAllowed: false,
-    teamsAbsenceClaimAllowed: false,
-  };
-  return sha256(canonicalJson(bounded));
+  }));
+}
+
+function requireHealthyDatabase(dbPath, code) {
+  const db = inspectDatabase(dbPath);
+  if (db.integrity !== "ok" || db.schemaVersion !== EXPECTED_SCHEMA_VERSION || db.activeLocks !== 0) {
+    throw new GmailReadonlyPromotionError("World State database invariants are not promotion-safe", code);
+  }
+  return db;
+}
+
+function inspectDatabase(dbPath) {
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
+    db.exec("PRAGMA query_only = ON; BEGIN");
+    const integrity = db.prepare("PRAGMA integrity_check").get().integrity_check;
+    const schemaVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
+    const activeLocks = Number(db.prepare("SELECT COUNT(*) AS count FROM ingestion_lock").get().count);
+    db.exec("COMMIT");
+    return Object.freeze({ integrity, schemaVersion, activeLocks });
+  } catch (cause) {
+    try { db?.exec("ROLLBACK"); } catch { /* preserve original failure */ }
+    throw new GmailReadonlyPromotionError("Could not inspect Gmail promotion database", "promotion_database_inspection_failed", cause);
+  } finally {
+    db?.close();
+  }
 }
 
 function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
@@ -403,62 +406,28 @@ function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
   }
 }
 
-function normalizePreparationPaths({
-  sourcePath,
-  stagePath,
-  stageManifestPath,
-  backupPath,
-  candidatePath,
-  promotionManifestPath,
-  nowUnix,
-}) {
+function normalizePreparationPaths({ sourcePath, stagePath, stageManifestPath, backupPath, candidatePath, promotionManifestPath, nowUnix }) {
   const source = normalizeAbsolutePath(sourcePath, "sourcePath");
   const stage = normalizeAbsolutePath(stagePath, "stagePath");
-  const stageManifest = stageManifestPath
-    ? normalizeAbsolutePath(stageManifestPath, "stageManifestPath")
-    : `${stage}.gmail-stage.json`;
+  const stageManifest = stageManifestPath ? normalizeAbsolutePath(stageManifestPath, "stageManifestPath") : `${stage}.gmail-stage.json`;
   const backup = normalizeAbsolutePath(backupPath, "backupPath");
   const candidate = normalizeAbsolutePath(candidatePath, "candidatePath");
-  const promotionManifest = promotionManifestPath
-    ? normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath")
-    : defaultGmailReadonlyPromotionManifestPath(candidate);
+  const promotionManifest = promotionManifestPath ? normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath") : defaultGmailReadonlyPromotionManifestPath(candidate);
   const originalArchivePath = `${source}.pre-gmail-promotion-${nowUnix}`;
   const failedCandidatePath = `${source}.failed-gmail-promotion-${nowUnix}`;
-  const values = [
-    source,
-    stage,
-    stageManifest,
-    backup,
-    candidate,
-    promotionManifest,
-    originalArchivePath,
-    failedCandidatePath,
-  ];
+  const values = [source, stage, stageManifest, backup, candidate, promotionManifest, originalArchivePath, failedCandidatePath];
   for (let i = 0; i < values.length; i += 1) {
     for (let j = i + 1; j < values.length; j += 1) {
-      if (samePath(values[i], values[j])) {
-        throw new GmailReadonlyPromotionError("Promotion paths must be distinct", "promotion_path_collision");
-      }
+      if (samePath(values[i], values[j])) throw new GmailReadonlyPromotionError("Promotion paths must be distinct", "promotion_path_collision");
     }
   }
-  return Object.freeze({
-    sourcePath: source,
-    stagePath: stage,
-    stageManifestPath: stageManifest,
-    backupPath: backup,
-    candidatePath: candidate,
-    promotionManifestPath: promotionManifest,
-    originalArchivePath,
-    failedCandidatePath,
-  });
+  return Object.freeze({ sourcePath: source, stagePath: stage, stageManifestPath: stageManifest, backupPath: backup, candidatePath: candidate, promotionManifestPath: promotionManifest, originalArchivePath, failedCandidatePath });
 }
 
 function readStageBindingManifest(manifestPath) {
   const value = readJsonFile(manifestPath, "stage_manifest_invalid");
-  if (!value || value.version !== GMAIL_READONLY_STAGE_VERSION
-    || typeof value.sourcePath !== "string" || typeof value.stagePath !== "string"
-    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
-    || !isSha(value.nonGmailDigest)) {
+  if (!value || value.version !== GMAIL_READONLY_STAGE_VERSION || typeof value.sourcePath !== "string" || typeof value.stagePath !== "string"
+    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest) || !isSha(value.nonGmailDigest)) {
     throw new GmailReadonlyPromotionError("Gmail stage manifest is invalid", "stage_manifest_invalid");
   }
   return value;
@@ -466,28 +435,15 @@ function readStageBindingManifest(manifestPath) {
 
 function readPromotionManifest(manifestPath) {
   const value = readJsonFile(manifestPath, "promotion_manifest_invalid");
-  if (!value || value.version !== GMAIL_READONLY_PROMOTION_VERSION
-    || value.schemaVersion !== EXPECTED_SCHEMA_VERSION || !ACCOUNT.test(value.account || "")
-    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
-    || !isSha(value.stageExpectedDigest) || !isSha(value.stageActualDigest)
-    || !isSha(value.backupExpectedDigest) || !isSha(value.backupActualDigest)
-    || !isSha(value.candidateExpectedDigest) || !isSha(value.candidateActualDigest)
-    || !isSha(value.nonGmailDigest) || !isSha(value.gmailEvidenceDigest)
-    || !Number.isInteger(value.entityCount) || value.entityCount < 0
-    || !Number.isInteger(value.receiptCount) || value.receiptCount < 0
-    || !Number.isInteger(value.healthCount) || value.healthCount < 0
+  if (!value || value.version !== GMAIL_READONLY_PROMOTION_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION || !ACCOUNT.test(value.account || "")
+    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest) || !isSha(value.stageExpectedDigest) || !isSha(value.stageActualDigest)
+    || !isSha(value.backupExpectedDigest) || !isSha(value.backupActualDigest) || !isSha(value.candidateExpectedDigest) || !isSha(value.candidateActualDigest)
+    || !isSha(value.nonGmailDigest) || !isSha(value.gmailEvidenceDigest) || !Number.isInteger(value.entityCount) || value.entityCount < 0
+    || !Number.isInteger(value.receiptCount) || value.receiptCount < 0 || !Number.isInteger(value.healthCount) || value.healthCount < 0
     || typeof value.healthState !== "string" || typeof value.zeroMatchingMessages !== "boolean") {
     throw new GmailReadonlyPromotionError("Gmail promotion manifest contract is invalid", "promotion_manifest_invalid");
   }
-  for (const key of [
-    "sourcePath",
-    "stagePath",
-    "stageManifestPath",
-    "backupPath",
-    "candidatePath",
-    "originalArchivePath",
-    "failedCandidatePath",
-  ]) {
+  for (const key of ["sourcePath", "stagePath", "stageManifestPath", "backupPath", "candidatePath", "originalArchivePath", "failedCandidatePath"]) {
     normalizeAbsolutePath(value[key], `manifest.${key}`);
   }
   return Object.freeze(value);
@@ -495,27 +451,18 @@ function readPromotionManifest(manifestPath) {
 
 function validateManifestFiles(manifest) {
   for (const key of ["sourcePath", "stagePath", "stageManifestPath", "backupPath", "candidatePath"]) {
-    if (!fs.existsSync(manifest[key])) {
-      throw new GmailReadonlyPromotionError("Promotion manifest references a missing artifact", "promotion_artifact_missing");
-    }
+    if (!fs.existsSync(manifest[key])) throw new GmailReadonlyPromotionError("Promotion manifest references a missing artifact", "promotion_artifact_missing");
   }
 }
 
 function readJsonFile(filePath, code) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch (cause) {
-    throw new GmailReadonlyPromotionError("Promotion JSON artifact is unavailable or invalid", code, cause);
-  }
+  try { return JSON.parse(fs.readFileSync(filePath, "utf8")); }
+  catch (cause) { throw new GmailReadonlyPromotionError("Promotion JSON artifact is unavailable or invalid", code, cause); }
 }
 
 function writeExclusiveJson(filePath, value) {
   try {
-    fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    });
+    fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
   } catch (cause) {
     throw new GmailReadonlyPromotionError("Could not write Gmail promotion manifest", "promotion_manifest_write_failed", cause);
   }
@@ -523,9 +470,7 @@ function writeExclusiveJson(filePath, value) {
 
 function requireMatchedReplay(dbPath, code) {
   const replay = verifyReplay(dbPath);
-  if (replay.matched !== true) {
-    throw new GmailReadonlyPromotionError("World State replay did not match", code);
-  }
+  if (replay.matched !== true) throw new GmailReadonlyPromotionError("World State replay did not match", code);
   return replay;
 }
 
@@ -545,16 +490,10 @@ function assertNoPendingSqliteWalFrames(dbPath) {
   const walPath = `${dbPath}-wal`;
   if (!fs.existsSync(walPath)) return;
   let size;
-  try {
-    size = fs.statSync(walPath).size;
-  } catch (cause) {
-    throw new GmailReadonlyPromotionError("Could not inspect SQLite WAL sidecar", "sqlite_sidecar_inspection_failed", cause);
-  }
+  try { size = fs.statSync(walPath).size; }
+  catch (cause) { throw new GmailReadonlyPromotionError("Could not inspect SQLite WAL sidecar", "sqlite_sidecar_inspection_failed", cause); }
   if (size !== 0) {
-    throw new GmailReadonlyPromotionError(
-      "SQLite WAL contains data; promotion requires a checkpointed quiescent database",
-      "sqlite_wal_frames_present",
-    );
+    throw new GmailReadonlyPromotionError("SQLite WAL contains data; promotion requires a checkpointed quiescent database", "sqlite_wal_frames_present");
   }
 }
 
