@@ -39,7 +39,8 @@ Before intentionally moving primary development to another chat, the current pri
 - local credential **filenames only**, never secret values;
 - already configured external infrastructure that must not be recreated without evidence;
 - unresolved conflicts/limitations;
-- exact next action and whether it requires fresh explicit approval.
+- exact next action and whether it requires fresh explicit approval;
+- provenance of material changes when multiple chat/workstreams are active.
 
 For fast-moving integration work, update `CURRENT_OPERATION_STATE.md` at the same boundary where a material live proof, merge, hosted verification, authority change, or exact next action changes. Do not leave the newest operational truth only in chat.
 
@@ -72,6 +73,38 @@ The user-designated primary Jarvis chat owns architecture, integration decisions
 
 Auxiliary chats may perform bounded R&D or isolated implementation on separate branches. They must not independently broaden provider authority or merge substantial runtime code into `main`. Their result should be returned as an integration handoff containing base commit, branch, HEAD, tests/CI, safety boundary, unresolved findings, and recommended integration action.
 
+## Workstream provenance
+
+When more than one chat or engineering stream is active, record **role/workstream provenance**, not conversational labels such as "chat 2". Chat names are temporary; engineering roles should remain understandable after future migrations.
+
+Current recommended workstream identifiers:
+
+- `primary-development` — user-designated primary Jarvis development stream; owns architecture decisions, integration sequencing and authoritative handoffs;
+- `docs-watchtower` — auxiliary documentation/consistency stream; may reconcile live documentation, detect stale or contradictory status, and prepare docs-only PRs without modifying `main` directly;
+- `research` — bounded exploratory work that does not itself authorize integration or live execution;
+- `security-review` — adversarial review/findings without automatic authority expansion;
+- `release` — bounded release/promotion coordination when explicitly established later.
+
+For a material auxiliary contribution, preserve enough provenance for the next chat to answer **who/which workstream produced this change and under what authority**. Prefer the following surfaces:
+
+1. branch naming, e.g. `docs/...`, `research/...`, `integration/...`;
+2. PR body with `origin_workstream`, base commit, scope and explicit non-authorities;
+3. continuity/handoff entry for material merged auxiliary work, for example:
+
+```yaml
+origin_workstream: docs-watchtower
+contribution: phase_3_status_reconciliation
+branch: docs/continuity-calendar-reconciliation-2026-09-05
+runtime_code_changed: false
+authority_expanded: false
+```
+
+For primary-stream work, `origin_workstream: primary-development` may be recorded at major handoff/proof/merge boundaries when provenance would otherwise be ambiguous.
+
+`origin_workstream` is descriptive provenance only. It does **not** grant merge authority, provider authority, production-write authority, external-write authority, or permission to override proof evidence.
+
+Do not rewrite historical commits merely to add provenance. Apply this convention prospectively and add a compact retrospective note only when a past contribution would otherwise be materially ambiguous.
+
 ## Live-operation continuity
 
 A live provider read is not inferred from code presence or hosted CI. Record it only after an actual local/provider-backed proof.
@@ -96,5 +129,6 @@ Before proposing new setup or a live operation, the new primary chat should answ
 5. What was the last live provider proof?
 6. What authority remains ungranted?
 7. What is the smallest safe next step?
+8. Which workstream produced the most recent material changes, and are any auxiliary PRs pending integration?
 
 If any of these are uncertain and materially affect the next action, verify against GitHub or ask only for a privacy-safe local existence check rather than recreating infrastructure.
