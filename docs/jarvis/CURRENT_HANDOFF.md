@@ -9,7 +9,7 @@ This file is the compact cross-chat handoff. A new primary Jarvis development ch
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - primary branch: `main`
 - current integrated Calendar staged-first merge: `3797b6e8034e61d00098af05134193bfb2010691`
-- latest compact handoff commit before this update: `b3802ea55725d0b604109acbe0ce7ea289d8f39e`
+- latest Calendar staged live proof commit: `fbabb53f16afeee6824df10ec205ebeb10b95b51`
 - staged-first post-merge verification run: `33963437349`
 - compact-handoff verification run: `33963528512`
 - Ubuntu / Node 22.16.0: pass
@@ -135,18 +135,70 @@ Matching manifest exists at the default suffix path:
 
 `...\google-calendar-first-live-2026-09-05.sqlite.calendar-stage.json`
 
-Provider-backed staged Calendar ingestion has **not yet been executed**.
+### Provider-backed staged Calendar persistence — live verified
+
+The first real Calendar persistence into disposable World State has now been executed and verified locally on Windows.
+
+Live staged result:
+
+- status: `verified_stage_evidence`
+- source account: `default`
+- registry count: 4
+- occurrence count: 17
+- horizon: 14 days
+- lookback: 1 day
+- page size: 100
+- max pages per read: 1
+- source World State unchanged: true
+- stage replay matched: true
+- database integrity: `ok`
+- active locks: 0
+- provider content persisted to stage: true
+- provider content persisted to production: false
+- provider content returned to operator: false
+- provider content logged: false
+- content trust: untrusted
+- instruction authority: none
+- absence claims: false
+- Calendar write authority: false
+- production World State write authority: false
+- stage promotion authority: false
+- shell restored to `halt + network=false`
+
+Offline verifier result:
+
+- status: `verified_stage_evidence`
+- stage replay digest: `1f16d95dacbef86f92d55eb60182f2d06a7247d716e1aac4a4070e10915881d6`
+- schema version: 3
+- SQLite integrity: `ok`
+- active locks: 0
+- `calendar_registry` projection verified
+- `calendar_occurrences` projection verified
+- registry checkpoint present
+- occurrence checkpoint present
+- registry commit aligned
+- occurrence commit aligned
+- failure codes: none
+- verifier network used: false
+- verifier credentials loaded: false
+
+Immutable proof: `docs/jarvis/proofs/GOOGLE_CALENDAR_STAGED_WORLD_STATE_LIVE_PROOF_2026-09-05.md`.
 
 ### Exact next Calendar transition
 
-Use the already-prepared stage above. Do not recreate it.
+Do **not** rerun or recreate the staged-first proof unless a new reason appears.
 
-1. switch the live process to `read_only + network=true`;
-2. run exactly one staged Calendar ingestion against the prepared stage using the existing local `data/credentials/google-calendar.env`;
-3. restore `halt + network=false` in a `finally` block;
-4. run the offline Calendar stage verifier against the same stage;
-5. require `verified_stage_evidence`, source unchanged, replay matched, SQLite integrity `ok`, active locks `0`, both Calendar projections/checkpoints/commits aligned;
-6. treat successful stage evidence as evidence only — no promotion to production World State without a separate architecture/review/approval step.
+Next engineering gate:
+
+1. design a production promotion contract that binds the trusted production source, the verified stage and the exact expected Calendar scope delta;
+2. require `halt + network=false` for promotion preflight and final verification;
+3. require a fresh production backup before any mutation;
+4. reject promotion if the historical source changed since the staged proof or if stage replay/integrity no longer matches;
+5. perform only a bounded local World State mutation — no provider network call and no Calendar write;
+6. verify replay, integrity, active locks, exact scope delta, checkpoints/commits and pre-existing non-Calendar scopes after promotion;
+7. keep actual production promotion behind a separate explicit operator approval.
+
+No production promotion has been executed or authorized yet.
 
 ## Gmail
 
