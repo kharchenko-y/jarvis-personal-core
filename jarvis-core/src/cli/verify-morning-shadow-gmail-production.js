@@ -94,7 +94,6 @@ function safeErrorCode(error) {
     "network_not_disabled",
     "production_world_state_not_readable",
     "provider_credentials_present",
-    "storage_evidence_unavailable",
     "unsafe_operation_mode",
     "world_state_changed_during_verification",
   ]);
