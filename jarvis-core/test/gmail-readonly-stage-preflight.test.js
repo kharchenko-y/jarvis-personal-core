@@ -47,7 +47,7 @@ function createSyntheticWorldState(directory) {
   });
 }
 
-function runCli(args, extraEnv = {}) {
+function runCli(args, extraEnv = {}, { suppressNodeWarnings = false } = {}) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: "utf8",
     env: {
@@ -56,6 +56,7 @@ function runCli(args, extraEnv = {}) {
       SYSTEMROOT: process.env.SYSTEMROOT,
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
+      ...(suppressNodeWarnings ? { NODE_NO_WARNINGS: "1" } : {}),
       ...extraEnv,
     },
     windowsHide: true,
@@ -68,7 +69,7 @@ test("creates a disposable replay-verified stage without printing local paths or
   const sourcePath = await createSyntheticWorldState(directory);
   const targetPath = path.join(directory, "stage.sqlite");
 
-  const result = runCli(["--source", sourcePath, "--target", targetPath]);
+  const result = runCli(["--source", sourcePath, "--target", targetPath], {}, { suppressNodeWarnings: true });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   const output = JSON.parse(result.stdout);
@@ -119,7 +120,7 @@ test("never overwrites an existing stage target", async (t) => {
   const targetPath = path.join(directory, "stage.sqlite");
   fs.writeFileSync(targetPath, "DO_NOT_REPLACE", "utf8");
 
-  const result = runCli(["--source", sourcePath, "--target", targetPath]);
+  const result = runCli(["--source", sourcePath, "--target", targetPath], {}, { suppressNodeWarnings: true });
   assert.equal(result.status, 1);
   assert.equal(fs.readFileSync(targetPath, "utf8"), "DO_NOT_REPLACE");
   assert.equal(JSON.parse(result.stderr).status, "stage_preflight_failed");
@@ -147,7 +148,7 @@ test("active ingestion locks block staging and no target is created", async (t) 
   store.close();
 
   const targetPath = path.join(directory, "stage.sqlite");
-  const result = runCli(["--source", sourcePath, "--target", targetPath]);
+  const result = runCli(["--source", sourcePath, "--target", targetPath], {}, { suppressNodeWarnings: true });
   assert.equal(result.status, 1);
   assert.equal(fs.existsSync(targetPath), false);
   assert.equal(JSON.parse(result.stderr).status, "stage_preflight_failed");
