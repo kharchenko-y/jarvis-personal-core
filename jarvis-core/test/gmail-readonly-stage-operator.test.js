@@ -52,7 +52,7 @@ function liveExecutor({ zero = false } = {}) {
         return structuredClone(fixture);
       },
     };
-    return runGmailReadonlyStagedLive({
+    const result = await runGmailReadonlyStagedLive({
       stagePath,
       manifestPath,
       sourceAccount: ACCOUNT,
@@ -60,6 +60,10 @@ function liveExecutor({ zero = false } = {}) {
       logger,
       lookbackDays,
     });
+    // The real staged-live CLI wraps the internal runner result with this
+    // operator-facing evidence bit. Keep the synthetic executor CLI-shaped
+    // so the strict production validator is exercised without weakening it.
+    return Object.freeze({ ...result, secretValuesPrinted: false });
   };
 }
 
