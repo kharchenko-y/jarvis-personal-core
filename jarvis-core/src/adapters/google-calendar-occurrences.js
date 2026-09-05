@@ -7,6 +7,7 @@ import {
 const DEFAULT_HORIZON_DAYS = 14;
 const DEFAULT_LOOKBACK_SECONDS = 86_400;
 const DEFAULT_CONCURRENCY = 2;
+const DEFAULT_PAGE_SIZE = 2500;
 const MAX_CALENDARS = 10;
 const MAX_OCCURRENCES = 500;
 
@@ -18,6 +19,7 @@ export function createGoogleCalendarOccurrencesAdapter({
   horizonDays = DEFAULT_HORIZON_DAYS,
   lookbackSeconds = DEFAULT_LOOKBACK_SECONDS,
   concurrency = DEFAULT_CONCURRENCY,
+  pageSize = DEFAULT_PAGE_SIZE,
 } = {}) {
   if (!client || typeof client.listOccurrences !== "function") {
     throw new TypeError("Google Calendar client with listOccurrences is required");
@@ -28,6 +30,7 @@ export function createGoogleCalendarOccurrencesAdapter({
   if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) throw new RangeError("horizonDays must be between 1 and 90");
   if (!Number.isInteger(lookbackSeconds) || lookbackSeconds < 0 || lookbackSeconds > 7 * 86_400) throw new RangeError("lookbackSeconds must be between 0 and 7 days");
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 5) throw new RangeError("calendar concurrency must be between 1 and 5");
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 2500) throw new RangeError("calendar pageSize must be between 1 and 2500");
 
   const normalizedCalendars = normalizeCalendars(calendars);
 
@@ -48,6 +51,7 @@ export function createGoogleCalendarOccurrencesAdapter({
           timeMin,
           timeMax,
           singleEvents: true,
+          maxResults: pageSize,
         });
         const events = Array.isArray(result) ? result : result?.items;
         if (!Array.isArray(events)) {
@@ -103,6 +107,7 @@ export function createGoogleCalendarOccurrencesAdapter({
           window_start_unix: windowStartUnix,
           window_end_unix: windowEndUnix,
           calendar_ids: normalizedCalendars.map((calendar) => calendar.id),
+          page_size: pageSize,
         },
         items,
       };
