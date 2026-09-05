@@ -91,6 +91,46 @@ test("uninitialized and not-connected are distinct", () => {
   assert.equal(disconnected.status, "not_connected");
 });
 
+test("materialized invalid source without trusted verification time is incomplete, not uninitialized", () => {
+  const result = deriveMorningSourceHealth({
+    sourceId: "gmail",
+    nowUnix: NOW,
+    input: {
+      connected: true,
+      initialized: true,
+      lastVerifiedAtUnix: null,
+      freshnessState: "incomplete",
+      scopeComplete: false,
+      coverageClaim: null,
+      limitations: ["gmail_durable_state_invalid"],
+    },
+  });
+  assert.equal(result.status, "incomplete");
+  assert.equal(result.lastVerifiedAtUnix, null);
+  assert.equal(result.ageSeconds, null);
+  assert.equal(result.freshnessState, "incomplete");
+  assert.ok(result.limitations.includes("gmail_durable_state_invalid"));
+});
+
+test("materialized source cannot claim fresh verification without a trusted timestamp", () => {
+  const result = deriveMorningSourceHealth({
+    sourceId: "gmail",
+    nowUnix: NOW,
+    input: {
+      connected: true,
+      initialized: true,
+      lastVerifiedAtUnix: null,
+      freshnessState: "fresh",
+      scopeComplete: true,
+      coverageClaim: "gmail_query_scope_only",
+      limitations: [],
+    },
+  });
+  assert.equal(result.status, "incomplete");
+  assert.equal(result.freshnessState, "unknown");
+  assert.equal(result.lastVerifiedAtUnix, null);
+});
+
 test("Gmail can never promote bounded query health into Gmail or Teams absence authority", () => {
   const result = deriveMorningSourceHealth({
     sourceId: "gmail",
