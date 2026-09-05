@@ -69,6 +69,7 @@ test("occurrence read encodes calendar id and forces expanded deleted-aware wind
     timeMin: "2026-09-04T00:00:00Z",
     timeMax: "2026-09-18T00:00:00Z",
     singleEvents: true,
+    maxResults: 100,
   });
 
   assert.equal(result.items.length, 1);
@@ -79,6 +80,29 @@ test("occurrence read encodes calendar id and forces expanded deleted-aware wind
   assert.equal(url.searchParams.get("orderBy"), "startTime");
   assert.equal(url.searchParams.get("timeMin"), "2026-09-04T00:00:00Z");
   assert.equal(url.searchParams.get("timeMax"), "2026-09-18T00:00:00Z");
+  assert.equal(url.searchParams.get("maxResults"), "100");
+});
+
+test("occurrence maxResults fails closed outside provider bounds", async () => {
+  let calls = 0;
+  const client = new GoogleCalendarClient({
+    accessToken: TOKEN,
+    fetchImpl: async () => { calls += 1; return jsonResponse({ items: [] }); },
+  });
+
+  for (const maxResults of [0, 2501, 1.5]) {
+    await assert.rejects(client.listOccurrences({
+      calendarId: "primary",
+      timeMin: "2026-09-04T00:00:00Z",
+      timeMax: "2026-09-05T00:00:00Z",
+      maxResults,
+    }), (error) => {
+      assert.equal(error instanceof GoogleCalendarClientError, true);
+      assert.equal(error.code, "invalid_argument");
+      return true;
+    });
+  }
+  assert.equal(calls, 0);
 });
 
 test("naive occurrence timestamps fail closed before network", async () => {
