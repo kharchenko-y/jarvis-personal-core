@@ -9,6 +9,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 for (const relativePath of [
   "jarvis-core/src/cli/bootstrap-gmail-readonly-oauth.js",
   "jarvis-core/src/cli/probe-gmail-readonly.js",
+  "jarvis-core/src/cli/bootstrap-google-calendar-oauth.js",
+  "jarvis-core/src/cli/probe-google-calendar-readonly.js",
 ]) {
   test(`${relativePath} passes Node syntax check without executing provider code`, () => {
     const result = spawnSync(process.execPath, ["--check", path.join(ROOT, relativePath)], {
