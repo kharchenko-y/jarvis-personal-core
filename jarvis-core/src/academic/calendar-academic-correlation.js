@@ -2,7 +2,6 @@ import { normalizeCourseName } from "./context-correlation.js";
 import { detectCriticalAcademicConflicts } from "./critical-academic-conflicts.js";
 
 const MAX_EXPLICIT_LINKS = 100;
-const MATCH_STRENGTHS = new Set(["explicit_confirmed", "exact_normalized_unique_title"]);
 
 export function buildCalendarAcademicCorrelation({
   academicBrief,
@@ -28,6 +27,7 @@ export function buildCalendarAcademicCorrelation({
   const links = [];
   const candidates = [];
   const unresolved = [];
+  let agreementCount = 0;
 
   for (const occurrence of occurrences) {
     const resolution = resolveOccurrenceTarget({ occurrence, factsByKey, titleIndex, explicitLinks });
@@ -42,8 +42,9 @@ export function buildCalendarAcademicCorrelation({
     }
 
     const fact = resolution.fact;
-    const derivedCandidates = candidatesForOccurrence({ occurrence, fact, nowUnix });
-    candidates.push(...derivedCandidates);
+    const comparison = compareOccurrenceToFact({ occurrence, fact, nowUnix });
+    candidates.push(...comparison.changeCandidates);
+    if (comparison.agreement) agreementCount += 1;
     links.push(Object.freeze({
       occurrenceKey: safeKey(occurrence.providerKey),
       factKey: fact.factKey,
@@ -53,16 +54,15 @@ export function buildCalendarAcademicCorrelation({
       title: fact.title,
       matchStrength: resolution.matchStrength,
       explicitConfirmed: resolution.matchStrength === "explicit_confirmed",
-      comparableFields: Object.freeze(comparableFields(occurrence, fact)),
-      derivedCandidateCount: derivedCandidates.length,
+      comparableFields: comparison.comparableFields,
+      agreement: comparison.agreement,
+      derivedCandidateCount: comparison.changeCandidates.length,
       autoResolveAuthorized: false,
       externalWriteAuthorized: false,
     }));
   }
 
   const conflictView = detectCriticalAcademicConflicts({ knownFacts, changeCandidates: candidates });
-  const conflictCandidateKeys = new Set(conflictView.conflicts.map((item) => item.candidateKey));
-  const agreementCount = candidates.filter((candidate) => !conflictCandidateKeys.has(candidate.candidateKey)).length;
   const limitations = [];
   if (calendar?.freshness?.state && calendar.freshness.state !== "fresh") {
     limitations.push(Object.freeze({
@@ -198,8 +198,10 @@ function resolveOccurrenceTarget({ occurrence, factsByKey, titleIndex, explicitL
   return { status: "linked", fact: factsByKey.get(matches[0]), matchStrength: "exact_normalized_unique_title" };
 }
 
-function candidatesForOccurrence({ occurrence, fact, nowUnix }) {
-  const values = [];
+function compareOccurrenceToFact({ occurrence, fact, nowUnix }) {
+  const changeCandidates = [];
+  const fields = [];
+  let comparable = false;
   const observedUnix = Number.isInteger(occurrence.sourceUpdatedUnix) && occurrence.sourceUpdatedUnix <= nowUnix
     ? occurrence.sourceUpdatedUnix
     : nowUnix;
@@ -210,48 +212,64 @@ function candidatesForOccurrence({ occurrence, fact, nowUnix }) {
     observedUnix,
     evidenceRef: safeKey(occurrence.providerKey),
   };
+
   if (occurrence.status === "cancelled") {
-    values.push({
+    fields.push("status");
+    changeCandidates.push({
       ...base,
       candidateKey: candidateKey(occurrence, "cancellation"),
       changeType: "cancellation",
     });
-    return values;
-  }
-  if (Number.isInteger(fact.deadlineUnix) && Number.isInteger(occurrence.startsUnix)) {
-    values.push({
-      ...base,
-      candidateKey: candidateKey(occurrence, "deadline"),
-      changeType: "deadline_change",
-      newDeadlineUnix: occurrence.startsUnix,
-    });
-  } else if (Number.isInteger(fact.startsUnix) && Number.isInteger(occurrence.startsUnix)) {
-    values.push({
-      ...base,
-      candidateKey: candidateKey(occurrence, "time"),
-      changeType: "time_change",
-      newStartsUnix: occurrence.startsUnix,
-      newEndsUnix: integerOrNull(occurrence.endsUnix),
+    return Object.freeze({
+      agreement: false,
+      comparableFields: Object.freeze(fields),
+      changeCandidates: Object.freeze(changeCandidates),
     });
   }
-  if (fact.location && occurrence.location && normalizeCourseName(fact.location) !== normalizeCourseName(occurrence.location)) {
-    values.push({
-      ...base,
-      candidateKey: candidateKey(occurrence, "location"),
-      changeType: "location_change",
-      newLocation: occurrence.location,
-    });
-  }
-  return values;
-}
 
-function comparableFields(occurrence, fact) {
-  const fields = [];
-  if (occurrence?.status === "cancelled") fields.push("status");
-  if (Number.isInteger(fact.deadlineUnix) && Number.isInteger(occurrence?.startsUnix)) fields.push("deadlineUnix");
-  else if (Number.isInteger(fact.startsUnix) && Number.isInteger(occurrence?.startsUnix)) fields.push("startsUnix");
-  if (fact.location && occurrence?.location) fields.push("location");
-  return fields;
+  if (Number.isInteger(fact.deadlineUnix) && Number.isInteger(occurrence.startsUnix)) {
+    comparable = true;
+    fields.push("deadlineUnix");
+    if (fact.deadlineUnix !== occurrence.startsUnix) {
+      changeCandidates.push({
+        ...base,
+        candidateKey: candidateKey(occurrence, "deadline"),
+        changeType: "deadline_change",
+        newDeadlineUnix: occurrence.startsUnix,
+      });
+    }
+  } else if (Number.isInteger(fact.startsUnix) && Number.isInteger(occurrence.startsUnix)) {
+    comparable = true;
+    fields.push("startsUnix");
+    if (fact.startsUnix !== occurrence.startsUnix) {
+      changeCandidates.push({
+        ...base,
+        candidateKey: candidateKey(occurrence, "time"),
+        changeType: "time_change",
+        newStartsUnix: occurrence.startsUnix,
+        newEndsUnix: integerOrNull(occurrence.endsUnix),
+      });
+    }
+  }
+
+  if (fact.location && occurrence.location) {
+    comparable = true;
+    fields.push("location");
+    if (normalizeCourseName(fact.location) !== normalizeCourseName(occurrence.location)) {
+      changeCandidates.push({
+        ...base,
+        candidateKey: candidateKey(occurrence, "location"),
+        changeType: "location_change",
+        newLocation: occurrence.location,
+      });
+    }
+  }
+
+  return Object.freeze({
+    agreement: comparable && changeCandidates.length === 0,
+    comparableFields: Object.freeze(fields),
+    changeCandidates: Object.freeze(changeCandidates),
+  });
 }
 
 function candidateKey(occurrence, suffix) {
@@ -298,5 +316,3 @@ function textOrNull(value) {
 function integerOrNull(value) {
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
-
-export const CALENDAR_ACADEMIC_MATCH_STRENGTHS = MATCH_STRENGTHS;
