@@ -1,3 +1,5 @@
+import { fingerprintEmailSemanticCandidate } from "./email-semantic-review.js";
+
 const SOURCE_TYPES = new Set(["teams", "calendar", "email", "manual", "local_file", "moodle"]);
 
 export function buildCourseCorrelationGraph({
@@ -99,7 +101,8 @@ export function createCourseExternalRefs({
       label: textOrNull(item.title),
     });
   }
-  for (const item of emailCommitments) {
+  for (const reviewedItem of emailCommitments) {
+    const item = requireReviewedEmailCorrelationInput(reviewedItem);
     const key = item.candidateKey || item.noticeKey;
     refs.push({
       refKey: `email:${requiredKey(key, "email candidate key")}`,
@@ -121,6 +124,42 @@ export function normalizeCourseName(value) {
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function requireReviewedEmailCorrelationInput(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !value.candidate || !value.review) {
+    throw new CorrelationError("Email candidate requires an explicit reviewed correlation wrapper", "email_semantic_review_required");
+  }
+  const candidate = value.candidate;
+  const review = value.review;
+  if (review.version !== "email-semantic-review-resolution-v1"
+      || review.candidateFamily !== "academic_email_commitment"
+      || review.state !== "approved_for_correlation"
+      || review.semanticReferenceAuthorized !== true
+      || review.academicCorrelationAuthorized !== true
+      || review.externalWriteAuthorized !== false
+      || review.gmailWriteAuthorized !== false
+      || review.taskCreationAuthorized !== false
+      || review.absenceClaimAllowed !== false
+      || review.teamsAbsenceClaimAllowed !== false
+      || review.contentTrust !== "untrusted"
+      || review.instructionAuthority !== "none") {
+    throw new CorrelationError("Email candidate is not authorized for academic correlation", "email_semantic_review_required");
+  }
+  const candidateKey = candidate.candidateKey || candidate.noticeKey;
+  if (!candidateKey || review.candidateKey !== candidateKey) {
+    throw new CorrelationError("Email review does not target this candidate", "email_semantic_review_mismatch");
+  }
+  const currentFingerprint = fingerprintEmailSemanticCandidate(candidate);
+  if (review.candidateFingerprint !== currentFingerprint) {
+    throw new CorrelationError("Email candidate changed after review", "email_semantic_review_stale");
+  }
+  if (typeof review.reviewDecisionKey !== "string" || review.reviewDecisionKey.length === 0
+      || typeof review.reviewedBy !== "string" || review.reviewedBy.length === 0
+      || !Number.isInteger(review.reviewedUnix) || review.reviewedUnix < 0) {
+    throw new CorrelationError("Email review provenance is incomplete", "email_semantic_review_required");
+  }
+  return candidate;
 }
 
 function normalizeCourses(values) {
