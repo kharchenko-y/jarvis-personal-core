@@ -81,6 +81,18 @@ function storeFixture() {
     startDate: null,
     endDateExclusive: null,
   }];
+  const gmailHealth = {
+    state: "healthy",
+    checkedAtUnix: nowUnix - 30,
+    lastSuccessfulPollUnix: nowUnix - 60,
+    forwardingState: "unknown",
+    zeroMatchingMessages: false,
+    scopeComplete: true,
+    matchedMessages: 2,
+    acquiredMessages: 2,
+    duplicateProviderIds: 0,
+    coverageClaim: "gmail_query_scope_only",
+  };
 
   return {
     getProjectionScope({ sourceType }) {
@@ -95,6 +107,11 @@ function storeFixture() {
       if (sourceType === "google_calendar" && entityType === "calendar_source") values = calendars;
       if (sourceType === "google_calendar" && entityType === "calendar_occurrence") values = occurrences;
       if (sourceType === "manual_academic" && entityType === "manual_commitment") values = manualCommitments;
+      if (sourceType === "gmail" && entityType === "gmail_acquisition_health") values = [gmailHealth];
+      if (sourceType === "gmail" && entityType === "gmail_delivery_receipt") values = [
+        { receivedUnix: nowUnix - 300, privateBody: "must-never-be-exposed" },
+        { receivedUnix: nowUnix - 600, privateBody: "must-never-be-exposed-2" },
+      ];
       return values.map((payload, index) => ({ entityKey: String(index + 1), payload, evidence: {} }));
     },
     getLatestRunForScope({ scope }) {
@@ -116,7 +133,7 @@ test("cross-source morning model keeps source semantics independent and exposes 
     horizonDays: 14,
   });
 
-  assert.equal(model.version, "morning-shadow-read-model-v4");
+  assert.equal(model.version, "morning-shadow-read-model-v5");
   assert.equal(model.morning.version, "morning-shadow-v5");
   assert.equal(model.academic.brief.summary.actionRequired, 1);
   assert.equal(model.calendar.freshness.state, "fresh");
@@ -150,15 +167,43 @@ test("cross-source morning model keeps source semantics independent and exposes 
   assert.equal(model.morning.sourceHealth.moodle.absenceClaimAllowed, false);
 });
 
-test("optional sources may be omitted without fabricating empty verified state", () => {
+test("verified Gmail World State enters Morning Shadow as health only, never semantic actions", () => {
   const model = buildLocalMorningShadowReadModel({
     store: storeFixture(),
     moodleAccount: "emokymai.vu.lt",
+    gmailAccount: "default",
     calendarAccount: null,
     manualAccount: null,
     nowUnix,
   });
 
+  assert.equal(model.gmail.version, "gmail-readonly-read-model-v1");
+  assert.equal(model.gmail.receiptCount, 2);
+  assert.equal(model.gmail.freshness.state, "fresh");
+  assert.equal(model.gmail.semanticContentAvailable, false);
+  assert.equal(model.gmail.semanticRecognitionAuthorized, false);
+  assert.equal(model.gmail.absenceClaimAllowed, false);
+  assert.equal(model.gmail.teamsAbsenceClaimAllowed, false);
+  assert.equal(model.morning.sourceHealth.gmail.status, "fresh_verified");
+  assert.equal(model.morning.sourceHealth.gmail.coverageClaim, "gmail_query_scope_only");
+  assert.equal(model.morning.sourceHealth.gmail.absenceClaimAllowed, false);
+  assert.equal(model.morning.sourceHealth.gmail.teamsAbsenceClaimAllowed, false);
+  assert.equal(model.morning.summary.actionRequired, 1);
+  assert.equal(model.morning.announcements.length, 0);
+  assert.equal(JSON.stringify(model).includes("must-never-be-exposed"), false);
+});
+
+test("optional sources may be omitted without fabricating empty verified state", () => {
+  const model = buildLocalMorningShadowReadModel({
+    store: storeFixture(),
+    moodleAccount: "emokymai.vu.lt",
+    gmailAccount: null,
+    calendarAccount: null,
+    manualAccount: null,
+    nowUnix,
+  });
+
+  assert.equal(model.gmail, null);
   assert.equal(model.calendar, null);
   assert.equal(model.manual, null);
   assert.equal(model.crossSourceAcademic, null);
