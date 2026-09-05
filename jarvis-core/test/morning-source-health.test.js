@@ -38,7 +38,7 @@ test("unavailable current refresh preserves recent last-verified provenance with
       refreshSucceeded: false,
       refreshUnavailable: true,
       lastVerifiedAtUnix: NOW - 360,
-      absenceClaimAllowed: false,
+      absenceClaimAllowed: true,
     }),
   });
   assert.equal(result.status, "refresh_unavailable");
@@ -52,7 +52,7 @@ test("failed refresh does not become fresh or empty", () => {
   const result = deriveMorningSourceHealth({
     sourceId: "moodle",
     nowUnix: NOW,
-    input: verified({ refreshSucceeded: false, refreshFailed: true, absenceClaimAllowed: false }),
+    input: verified({ refreshSucceeded: false, refreshFailed: true, absenceClaimAllowed: true }),
   });
   assert.equal(result.status, "refresh_failed");
   assert.equal(result.absenceClaimAllowed, false);
@@ -66,6 +66,7 @@ test("stale verified source remains visible with explicit age", () => {
   });
   assert.equal(result.status, "stale_verified");
   assert.equal(result.ageSeconds, 90_000);
+  assert.equal(result.absenceClaimAllowed, false);
   assert.ok(result.limitations.includes("verified_state_stale"));
 });
 
@@ -73,7 +74,7 @@ test("incomplete source remains non-healthy even when recent", () => {
   const result = deriveMorningSourceHealth({
     sourceId: "moodle",
     nowUnix: NOW,
-    input: verified({ scopeComplete: false, freshnessState: "incomplete", absenceClaimAllowed: false }),
+    input: verified({ scopeComplete: false, freshnessState: "incomplete", absenceClaimAllowed: true }),
   });
   assert.equal(result.status, "incomplete");
   assert.equal(result.absenceClaimAllowed, false);
@@ -146,13 +147,14 @@ test("overall health is healthy only when every connected source is fresh verifi
 test("overall health degrades when a refresh is unavailable but retains usable verified state", () => {
   const result = buildMorningSourceHealth({
     nowUnix: NOW,
-    moodle: verified({ refreshSucceeded: false, refreshUnavailable: true, absenceClaimAllowed: false }),
+    moodle: verified({ refreshSucceeded: false, refreshUnavailable: true, absenceClaimAllowed: true }),
     gmail: null,
     calendar: verified(),
     manual: verified(),
   });
   assert.equal(result.overallHealth, "degraded");
   assert.equal(result.sources.moodle.status, "refresh_unavailable");
+  assert.equal(result.sources.moodle.absenceClaimAllowed, false);
 });
 
 test("overall health is insufficient when a connected required source is uninitialized", () => {
