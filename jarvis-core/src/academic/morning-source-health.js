@@ -51,6 +51,9 @@ export function deriveMorningSourceHealth({ sourceId, nowUnix, input } = {}) {
   if (lastVerifiedAtUnix !== null && (lastVerifiedAtUnix < 0 || lastVerifiedAtUnix > nowUnix)) {
     throw new RangeError("lastVerifiedAtUnix must be between 0 and nowUnix");
   }
+  if (refreshSucceeded && !refreshAttempted) {
+    throw new TypeError("successful refresh requires refreshAttempted=true");
+  }
   if (refreshSucceeded && (refreshUnavailable || refreshFailed)) {
     throw new TypeError("successful refresh cannot also be unavailable or failed");
   }
@@ -85,12 +88,6 @@ export function deriveMorningSourceHealth({ sourceId, nowUnix, input } = {}) {
     limitations.push("source_not_connected");
   }
 
-  const sourceAbsenceAllowed = input.absenceClaimAllowed === true;
-  const absenceClaimAllowed = sourceId === "gmail" || status !== "fresh_verified"
-    ? false
-    : sourceAbsenceAllowed;
-  const teamsAbsenceClaimAllowed = false;
-
   return freezeRecord({
     sourceId,
     status,
@@ -100,8 +97,8 @@ export function deriveMorningSourceHealth({ sourceId, nowUnix, input } = {}) {
     ageSeconds: lastVerifiedAtUnix === null ? null : nowUnix - lastVerifiedAtUnix,
     freshnessState,
     coverageClaim: safeCoverageClaim(input.coverageClaim),
-    absenceClaimAllowed,
-    teamsAbsenceClaimAllowed,
+    absenceClaimAllowed: false,
+    teamsAbsenceClaimAllowed: false,
     limitations,
   });
 }
