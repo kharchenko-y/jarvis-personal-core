@@ -12,6 +12,9 @@ for (const relativePath of [
   "jarvis-core/src/cli/bootstrap-google-calendar-oauth.js",
   "jarvis-core/src/cli/probe-google-calendar-readonly.js",
   "jarvis-core/src/cli/probe-google-calendar-occurrences.js",
+  "jarvis-core/src/cli/prepare-google-calendar-stage.js",
+  "jarvis-core/src/cli/ingest-google-calendar-stage.js",
+  "jarvis-core/src/cli/verify-google-calendar-stage.js",
 ]) {
   test(`${relativePath} passes Node syntax check without executing provider code`, () => {
     const result = spawnSync(process.execPath, ["--check", path.join(ROOT, relativePath)], {
