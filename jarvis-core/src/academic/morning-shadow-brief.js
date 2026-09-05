@@ -7,6 +7,7 @@ export function buildAcademicMorningShadowBrief({
   calendarRolePolicyId = null,
   calendarRoles = [],
   manualCommitmentView = null,
+  sourceHealth = null,
   maxActions = 3,
   maxAnnouncements = 3,
   maxCalendarItems = 6,
@@ -23,6 +24,7 @@ export function buildAcademicMorningShadowBrief({
   if (!Array.isArray(calendarLimitations)) throw new TypeError("calendarLimitations must be an array");
   if (!Array.isArray(calendarRoles)) throw new TypeError("calendarRoles must be an array");
   if (manualCommitmentView !== null && typeof manualCommitmentView !== "object") throw new TypeError("manualCommitmentView must be an object or null");
+  if (sourceHealth !== null && typeof sourceHealth !== "object") throw new TypeError("sourceHealth must be an object or null");
 
   const dated = (academicBrief.nextItems || []).map((item) => ({ ...item, sourceQueue: "dated" }));
   const undated = (academicBrief.undatedActions || []).map((item) => ({ ...item, sourceQueue: "undated" }));
@@ -48,7 +50,7 @@ export function buildAcademicMorningShadowBrief({
   const manualCommitments = compactManualCommitments(manualCommitmentView, maxManualItems);
 
   return Object.freeze({
-    version: "morning-shadow-v3",
+    version: "morning-shadow-v4",
     generatedAtUnix: academicBrief.generatedAtUnix,
     horizonDays: academicBrief.horizonDays,
     freshness: academicBrief.freshness,
@@ -57,6 +59,9 @@ export function buildAcademicMorningShadowBrief({
     academicHealth,
     calendarHealth,
     manualHealth,
+    overallHealth: sourceHealth?.overallHealth || null,
+    sourceHealth: sourceHealth?.sources || null,
+    sourceHealthVersion: sourceHealth?.version || null,
     calendarFreshness: compactCalendarFreshness(calendarFreshness),
     calendarRolePolicyId: calendarRolePolicyId || null,
     calendarRoles: Object.freeze([...calendarRoles]),
