@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { canonicalJson, sha256 } from "../canonical.js";
 import { openReadOnlyStore } from "../read-only-store.js";
 import { verifyGmailReadonlyWorldState } from "./gmail-readonly-world-state-verifier.js";
@@ -23,6 +25,12 @@ export class MorningShadowGmailProductionVerificationError extends Error {
  * Morning Shadow model with and without Gmail. Gmail is allowed to change only
  * source-health / overall-health surfaces; all semantic academic surfaces must
  * remain identical.
+ *
+ * A private storage fingerprint over the SQLite database plus any WAL/rollback
+ * journal is sampled before, between and after the two independent read paths.
+ * The fingerprint is never returned; only equality is exposed. This prevents a
+ * concurrent durable change from silently binding verifier evidence to a later
+ * Morning Shadow snapshot.
  */
 export function verifyMorningShadowGmailProductionIntegration({
   dbPath,
@@ -40,10 +48,14 @@ export function verifyMorningShadowGmailProductionIntegration({
     throw new RangeError("horizonDays must be between 1 and 90");
   }
 
+  const storageBefore = storageEvidenceFingerprint(dbPath);
   const worldStateVerification = verifyGmailReadonlyWorldState({ dbPath, account: gmailAccount });
   assertWorldStateVerifierEvidence(worldStateVerification);
+  const storageAfterWorldStateVerifier = storageEvidenceFingerprint(dbPath);
+  assertStorageEvidenceStable(storageBefore, storageAfterWorldStateVerifier);
 
   const store = openReadOnlyStore(dbPath);
+  let evidence;
   try {
     const status = store.getStatus();
     if (status.integrity !== "ok" || status.schemaVersion !== 3 || status.activeLocks !== 0) {
@@ -115,7 +127,7 @@ export function verifyMorningShadowGmailProductionIntegration({
       );
     }
 
-    return Object.freeze({
+    evidence = {
       version: MORNING_SHADOW_GMAIL_PRODUCTION_VERIFIER_VERSION,
       status: "verified_gmail_morning_shadow_health_integration",
       sourceAccount: gmailAccount,
@@ -170,10 +182,14 @@ export function verifyMorningShadowGmailProductionIntegration({
       gmailWriteAuthorized: false,
       absenceClaimAllowed: false,
       teamsAbsenceClaimAllowed: false,
-    });
+    };
   } finally {
     store.close();
   }
+
+  const storageAfterMorningShadow = storageEvidenceFingerprint(dbPath);
+  assertStorageEvidenceStable(storageBefore, storageAfterMorningShadow);
+  return Object.freeze({ ...evidence, storageEvidenceUnchanged: true });
 }
 
 function assertWorldStateVerifierEvidence(evidence) {
@@ -214,6 +230,45 @@ function morningSemanticFingerprint(morning) {
     ...semanticSurface
   } = morning;
   return sha256(canonicalJson(semanticSurface));
+}
+
+function storageEvidenceFingerprint(dbPath) {
+  try {
+    const hash = createHash("sha256");
+    for (const [label, filePath] of [
+      ["database", dbPath],
+      ["wal", `${dbPath}-wal`],
+      ["rollback_journal", `${dbPath}-journal`],
+    ]) {
+      hash.update(label);
+      hash.update("\0");
+      if (!existsSync(filePath)) {
+        hash.update("absent");
+        hash.update("\0");
+        continue;
+      }
+      hash.update("present");
+      hash.update("\0");
+      hash.update(readFileSync(filePath));
+      hash.update("\0");
+    }
+    return hash.digest("hex");
+  } catch (cause) {
+    throw new MorningShadowGmailProductionVerificationError(
+      "Could not bind verifier reads to stable SQLite storage evidence",
+      "storage_evidence_unavailable",
+      cause,
+    );
+  }
+}
+
+function assertStorageEvidenceStable(expected, actual) {
+  if (expected !== actual) {
+    throw new MorningShadowGmailProductionVerificationError(
+      "World State storage changed during Gmail Morning Shadow verification",
+      "world_state_changed_during_verification",
+    );
+  }
 }
 
 function boundedLimitationCodes(limitations) {
