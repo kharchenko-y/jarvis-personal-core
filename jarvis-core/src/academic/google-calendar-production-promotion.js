@@ -110,8 +110,8 @@ export async function prepareGoogleCalendarProductionPromotion({
     throw new GoogleCalendarPromotionError("Promotion candidate changed non-Calendar durable state", "non_calendar_state_changed");
   }
 
-  assertNoSqliteSidecars(paths.sourcePath);
-  assertNoSqliteSidecars(paths.candidatePath);
+  assertNoPendingSqliteWalFrames(paths.sourcePath);
+  assertNoPendingSqliteWalFrames(paths.candidatePath);
 
   const manifest = Object.freeze({
     version: GOOGLE_CALENDAR_PROMOTION_VERSION,
@@ -188,11 +188,14 @@ export function executeGoogleCalendarProductionPromotion({ promotionManifestPath
     || durableNonCalendarDigest(manifest.candidatePath) !== manifest.nonCalendarDigest) {
     throw new GoogleCalendarPromotionError("Non-Calendar durable state changed after promotion preflight", "non_calendar_state_changed");
   }
-  assertNoSqliteSidecars(manifest.sourcePath);
-  assertNoSqliteSidecars(manifest.candidatePath);
+  assertNoPendingSqliteWalFrames(manifest.sourcePath);
+  assertNoPendingSqliteWalFrames(manifest.candidatePath);
   if (fs.existsSync(manifest.originalArchivePath) || fs.existsSync(manifest.failedCandidatePath)) {
     throw new GoogleCalendarPromotionError("Promotion recovery path already exists", "promotion_artifact_exists");
   }
+
+  removeInertSqliteSidecars(manifest.sourcePath);
+  removeInertSqliteSidecars(manifest.candidatePath);
 
   let sourceArchived = false;
   let candidateInstalled = false;
@@ -206,6 +209,7 @@ export function executeGoogleCalendarProductionPromotion({ promotionManifestPath
     if (verification.status !== "verified_production_calendar_state") {
       throw new GoogleCalendarPromotionError("Promoted production verification failed", "production_verification_failed");
     }
+    removeInertSqliteSidecars(manifest.sourcePath);
     return Object.freeze({
       ...verification,
       version: GOOGLE_CALENDAR_PROMOTION_VERSION,
@@ -353,6 +357,8 @@ function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
     if (!sourceArchived) return { restored: true };
     if (candidateInstalled && fs.existsSync(manifest.sourcePath)) {
       if (fs.existsSync(manifest.failedCandidatePath)) return { restored: false };
+      assertNoPendingSqliteWalFrames(manifest.sourcePath);
+      removeInertSqliteSidecars(manifest.sourcePath);
       fs.renameSync(manifest.sourcePath, manifest.failedCandidatePath);
     }
     if (!fs.existsSync(manifest.originalArchivePath)) return { restored: false };
@@ -527,11 +533,27 @@ function requireManifestReplay(replay, expectedDigest, actualDigest, code) {
   }
 }
 
-function assertNoSqliteSidecars(dbPath) {
-  for (const suffix of ["-wal", "-shm"]) {
-    if (fs.existsSync(`${dbPath}${suffix}`)) {
-      throw new GoogleCalendarPromotionError("SQLite sidecar is present; promotion requires a quiescent database", "sqlite_sidecar_present");
-    }
+function assertNoPendingSqliteWalFrames(dbPath) {
+  const walPath = `${dbPath}-wal`;
+  if (!fs.existsSync(walPath)) return;
+  let size;
+  try {
+    size = fs.statSync(walPath).size;
+  } catch (cause) {
+    throw new GoogleCalendarPromotionError("Could not inspect SQLite WAL sidecar", "sqlite_sidecar_inspection_failed", cause);
+  }
+  if (size !== 0) {
+    throw new GoogleCalendarPromotionError("SQLite WAL contains data; promotion requires a checkpointed quiescent database", "sqlite_wal_frames_present");
+  }
+}
+
+function removeInertSqliteSidecars(dbPath) {
+  assertNoPendingSqliteWalFrames(dbPath);
+  try {
+    fs.rmSync(`${dbPath}-wal`, { force: true });
+    fs.rmSync(`${dbPath}-shm`, { force: true });
+  } catch (cause) {
+    throw new GoogleCalendarPromotionError("Could not remove inert SQLite sidecars", "sqlite_sidecar_cleanup_failed", cause);
   }
 }
 
