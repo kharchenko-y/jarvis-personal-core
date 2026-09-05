@@ -6,10 +6,7 @@ import {
   createCourseExternalRefs,
   normalizeCourseName,
 } from "../src/academic/context-correlation.js";
-import {
-  createEmailSemanticReviewDecision,
-  resolveEmailSemanticReview,
-} from "../src/academic/email-semantic-review.js";
+import { createEmailSemanticReviewDecision } from "../src/academic/email-semantic-review.js";
 
 const moodleCourses = [
   { id: 1553, name: "WWW Development Technologies", shortName: "WWW" },
@@ -46,16 +43,15 @@ function emailCommitment(overrides = {}) {
 }
 
 function reviewedEmail(candidate = emailCommitment(), reviewedUnix = 1_100) {
-  const decision = createEmailSemanticReviewDecision({
-    candidate,
-    decision: "approve",
-    scope: "academic_correlation",
-    reviewedBy: "fixture-user-explicit",
-    reviewedUnix,
-  });
   return Object.freeze({
     candidate,
-    review: resolveEmailSemanticReview({ candidate, reviewDecisions: [decision] }),
+    reviewDecision: createEmailSemanticReviewDecision({
+      candidate,
+      decision: "approve",
+      scope: "academic_correlation",
+      reviewedBy: "fixture-user-explicit",
+      reviewedUnix,
+    }),
   });
 }
 
@@ -125,7 +121,7 @@ test("ambiguous exact aliases are surfaced instead of silently selecting a cours
   assert.deepEqual(graph.unlinked[0].candidateCourseIds, [1, 2]);
 });
 
-test("source helpers preserve Teams/manual refs and require reviewed wrappers for email", () => {
+test("source helpers preserve Teams/manual refs and independently revalidate email review decisions", () => {
   const reviewed = reviewedEmail();
   const refs = createCourseExternalRefs({
     teamsSignals: [{ signalKey: "t1", teamName: "WWW Development Technologies", title: "Post" }],
@@ -142,13 +138,30 @@ test("raw needs-review email candidates cannot bypass semantic review into cours
   }), (error) => error.code === "email_semantic_review_required");
 });
 
-test("a reviewed wrapper becomes stale if the candidate changes afterward", () => {
+test("a valid review decision becomes stale if the candidate changes afterward", () => {
   const original = emailCommitment();
   const reviewed = reviewedEmail(original);
   const changed = { ...original, dueUnix: original.dueUnix - 100 };
   assert.throws(() => createCourseExternalRefs({
-    emailCommitments: [{ candidate: changed, review: reviewed.review }],
+    emailCommitments: [{ candidate: changed, reviewDecision: reviewed.reviewDecision }],
   }), (error) => error.code === "email_semantic_review_stale");
+});
+
+test("tampered review decisions fail at the correlation boundary", () => {
+  const reviewed = reviewedEmail();
+  const tampered = { ...reviewed.reviewDecision, reviewedBy: "forged-reviewer" };
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: [{ candidate: reviewed.candidate, reviewDecision: tampered }],
+  }), (error) => error.code === "email_semantic_review_integrity_mismatch");
+});
+
+test("a review decision for another candidate cannot authorize correlation", () => {
+  const first = emailCommitment();
+  const second = emailCommitment({ candidateKey: "email-candidate-2", evidenceHash: sha256("other evidence") });
+  const reviewed = reviewedEmail(first);
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: [{ candidate: second, reviewDecision: reviewed.reviewDecision }],
+  }), (error) => error.code === "email_semantic_review_mismatch");
 });
 
 test("normalization is Unicode-safe and deterministic without semantic guessing", () => {
