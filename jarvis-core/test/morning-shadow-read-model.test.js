@@ -1,9 +1,126 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { canonicalJson, sha256 } from "../src/canonical.js";
+import { buildGmailAcquisitionHeartbeat } from "../src/academic/gmail-readonly-health.js";
+import {
+  buildGmailReceiptEvidence,
+  normalizeGmailDeliveryReceipt,
+} from "../src/academic/gmail-readonly-receipts.js";
 import { buildLocalMorningShadowReadModel } from "../src/academic/morning-shadow-read-model.js";
 
 const nowUnix = 2_000_000_000;
 const freshIso = new Date((nowUnix - 60) * 1000).toISOString();
+const gmailRunId = "gmail-run-1";
+const gmailQueryPlanFingerprint = "a".repeat(64);
+const gmailQueryContractFingerprint = "c".repeat(64);
+
+function gmailFixture() {
+  const checkpointUnix = nowUnix - 60;
+  const bootstrapStart = checkpointUnix - 7 * 86_400;
+  const health = buildGmailAcquisitionHeartbeat({
+    checkedAtUnix: nowUnix - 30,
+    credentialsState: "present",
+    forwardingState: "unknown",
+    poll: {
+      version: "gmail-readonly-poll-v1",
+      pollSucceeded: true,
+      scopeComplete: true,
+      zeroMatchingMessages: false,
+      paginationTruncated: false,
+      responseTruncated: false,
+      bodyCoverageLimited: false,
+      pollStartedUnix: checkpointUnix,
+      previousCheckpointUnix: checkpointUnix - 86_400,
+      nextCheckpointUnix: checkpointUnix,
+      checkpointAdvanced: true,
+      matchedMessages: 2,
+      acquiredMessages: 2,
+      duplicateProviderIds: 0,
+      queryFamilyIds: ["academic"],
+      queryPlanFingerprint: gmailQueryPlanFingerprint,
+      errorCode: null,
+    },
+  });
+  const rows = [
+    durableGmailRow({
+      entityType: "gmail_acquisition_health",
+      entityKey: "gmail-readonly-health",
+      payload: health,
+      evidence: {
+        provider: "gmail",
+        contract: "gmail-readonly-health-v1",
+        queryPlanFingerprint: health.queryPlanFingerprint,
+        coverageClaim: "gmail_query_scope_only",
+        contentTrust: "untrusted",
+        instructionAuthority: "none",
+        externalWriteAuthorized: false,
+        absenceClaimAllowed: false,
+        teamsAbsenceClaimAllowed: false,
+      },
+    }),
+  ];
+  for (let index = 0; index < 2; index += 1) {
+    const envelope = {
+      version: "transient-email-envelope-v1",
+      provider: "gmail",
+      durability: "transient_only",
+      providerMessageId: `must-never-be-exposed-${index}`,
+      receivedUnix: checkpointUnix - 120 - index,
+      contentTrust: "untrusted",
+      instructionAuthority: "none",
+      externalWriteAuthorized: false,
+      recognitionAuthority: "none",
+    };
+    const payload = normalizeGmailDeliveryReceipt({ account: "default", envelope });
+    rows.push(durableGmailRow({
+      entityType: "gmail_delivery_receipt",
+      entityKey: `receipt:${payload.deliveryKey}`,
+      payload,
+      evidence: buildGmailReceiptEvidence({
+        envelope,
+        plan: {
+          planFingerprint: gmailQueryPlanFingerprint,
+          windowStartUnix: bootstrapStart,
+          windowEndUnix: checkpointUnix,
+        },
+      }),
+    }));
+  }
+  return {
+    projection: {
+      status: "verified",
+      updatedAt: freshIso,
+      lastCompleteRunId: gmailRunId,
+    },
+    checkpoint: {
+      updatedAt: freshIso,
+      lastCompleteRunId: gmailRunId,
+      cursor: {
+        version: "gmail-readonly-receipts-cursor-v2",
+        gmail_checkpoint_unix: checkpointUnix,
+        query_contract_fingerprint: gmailQueryContractFingerprint,
+        bootstrap_window_start_unix: bootstrapStart,
+        bootstrap_window_end_unix: checkpointUnix,
+        coverage_claim: "gmail_query_scope_only",
+        absence_claim_allowed: false,
+        teams_absence_claim_allowed: false,
+      },
+    },
+    rows,
+  };
+}
+
+function durableGmailRow({ entityType, entityKey, payload, evidence }) {
+  return {
+    entityType,
+    entityKey,
+    contentHash: sha256(canonicalJson(payload)),
+    payload,
+    evidence,
+    lastRunId: gmailRunId,
+    verificationStatus: "verified",
+  };
+}
 
 function storeFixture() {
   const academicPayloads = {
@@ -81,37 +198,26 @@ function storeFixture() {
     startDate: null,
     endDateExclusive: null,
   }];
-  const gmailHealth = {
-    state: "healthy",
-    checkedAtUnix: nowUnix - 30,
-    lastSuccessfulPollUnix: nowUnix - 60,
-    forwardingState: "unknown",
-    zeroMatchingMessages: false,
-    scopeComplete: true,
-    matchedMessages: 2,
-    acquiredMessages: 2,
-    duplicateProviderIds: 0,
-    coverageClaim: "gmail_query_scope_only",
-  };
+  const gmail = gmailFixture();
 
   return {
     getProjectionScope({ sourceType }) {
+      if (sourceType === "gmail") return gmail.projection;
       return { status: "verified", updatedAt: freshIso, sourceType };
     },
-    getCheckpoint() {
+    getCheckpoint({ sourceType } = {}) {
+      if (sourceType === "gmail") return gmail.checkpoint;
       return { updatedAt: freshIso };
     },
     getCurrentEntities({ sourceType, entityType }) {
+      if (sourceType === "gmail") {
+        return gmail.rows.filter((row) => entityType === undefined || entityType === null || row.entityType === entityType);
+      }
       let values = [];
       if (sourceType === "vu_moodle") values = academicPayloads[entityType] || [];
       if (sourceType === "google_calendar" && entityType === "calendar_source") values = calendars;
       if (sourceType === "google_calendar" && entityType === "calendar_occurrence") values = occurrences;
       if (sourceType === "manual_academic" && entityType === "manual_commitment") values = manualCommitments;
-      if (sourceType === "gmail" && entityType === "gmail_acquisition_health") values = [gmailHealth];
-      if (sourceType === "gmail" && entityType === "gmail_delivery_receipt") values = [
-        { receivedUnix: nowUnix - 300, privateBody: "must-never-be-exposed" },
-        { receivedUnix: nowUnix - 600, privateBody: "must-never-be-exposed-2" },
-      ];
       return values.map((payload, index) => ({ entityKey: String(index + 1), payload, evidence: {} }));
     },
     getLatestRunForScope({ scope }) {
@@ -178,6 +284,7 @@ test("verified Gmail World State enters Morning Shadow as health only, never sem
   });
 
   assert.equal(model.gmail.version, "gmail-readonly-read-model-v1");
+  assert.equal(model.gmail.durableStateValid, true);
   assert.equal(model.gmail.receiptCount, 2);
   assert.equal(model.gmail.freshness.state, "fresh");
   assert.equal(model.gmail.semanticContentAvailable, false);
