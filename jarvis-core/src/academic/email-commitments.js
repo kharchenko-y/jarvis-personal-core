@@ -58,6 +58,7 @@ export function normalizeAcademicEmailCommitment({
   });
 
   return Object.freeze({
+    version: "academic-email-commitment-v1",
     candidateKey,
     account,
     messageId: message.id,
@@ -78,6 +79,8 @@ export function normalizeAcademicEmailCommitment({
     sourceBodyHash: sha256(body),
     sourceUrls: Object.freeze(sourceUrls),
     extractionReason: normalizeReason(candidate.extractionReason),
+    contentTrust: "untrusted",
+    instructionAuthority: "none",
     reviewState: "needs_review",
     taskCreated: false,
     externalWriteAuthorized: false,
