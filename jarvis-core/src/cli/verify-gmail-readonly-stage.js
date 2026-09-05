@@ -1,15 +1,15 @@
 import path from "node:path";
-import {
-  assertGmailReadonlyStageVerificationBoundary,
-  discoverGmailStageAccount,
-  verifyGmailReadonlyStageAfterExecution,
-} from "../academic/gmail-readonly-stage.js";
+import { assertGmailReadonlyStageVerificationBoundary } from "../academic/gmail-readonly-stage-boundary.js";
 
 const VERSION = "gmail-readonly-stage-verifier-cli-v1";
 
 try {
   assertGmailReadonlyStageVerificationBoundary(process.env);
   const args = parseArgs(process.argv.slice(2));
+  const {
+    discoverGmailStageAccount,
+    verifyGmailReadonlyStageAfterExecution,
+  } = await import("../academic/gmail-readonly-stage.js");
   const account = args.account || discoverGmailStageAccount({ stagePath: args.stagePath });
   const result = verifyGmailReadonlyStageAfterExecution({
     stagePath: args.stagePath,
