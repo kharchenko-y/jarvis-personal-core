@@ -63,11 +63,12 @@ function runCli(args, extraEnv = {}, { suppressNodeWarnings = false } = {}) {
   });
 }
 
-test("creates a disposable replay-verified stage without printing local paths or payloads", async (t) => {
+test("creates a disposable source-bound stage without printing local paths or payloads", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-gmail-stage-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const sourcePath = await createSyntheticWorldState(directory);
   const targetPath = path.join(directory, "stage.sqlite");
+  const manifestPath = `${targetPath}.gmail-stage.json`;
 
   const result = runCli(["--source", sourcePath, "--target", targetPath], {}, { suppressNodeWarnings: true });
   assert.equal(result.status, 0, result.stderr);
@@ -77,15 +78,24 @@ test("creates a disposable replay-verified stage without printing local paths or
   assert.equal(output.operationMode, "halt");
   assert.equal(output.allowNetwork, false);
   assert.equal(output.snapshotCreated, true);
+  assert.equal(output.manifestCreated, true);
   assert.equal(output.sourceReplayMatched, true);
   assert.equal(output.stageReplayMatched, true);
   assert.equal(output.replayDigestMatch, true);
+  assert.equal(output.nonGmailStateUnchanged, true);
   assert.equal(output.structuralCounts.activeLocks, 0);
   assert.equal(fs.existsSync(targetPath), true);
+  assert.equal(fs.existsSync(manifestPath), true);
   assert.equal(verifyReplay(sourcePath).matched, true);
   assert.equal(verifyReplay(targetPath).matched, true);
 
-  for (const forbidden of [sourcePath, targetPath, "SYNTHETIC_PRIVATE_PAYLOAD"]) {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.equal(manifest.version, "gmail-readonly-stage-v1");
+  assert.equal(path.resolve(manifest.sourcePath), path.resolve(sourcePath));
+  assert.equal(path.resolve(manifest.stagePath), path.resolve(targetPath));
+  assert.match(manifest.nonGmailDigest, /^[a-f0-9]{64}$/);
+
+  for (const forbidden of [sourcePath, targetPath, manifestPath, "SYNTHETIC_PRIVATE_PAYLOAD"]) {
     assert.equal(result.stdout.includes(forbidden), false, `stage CLI leaked ${forbidden}`);
   }
 });
@@ -124,9 +134,10 @@ test("never overwrites an existing stage target", async (t) => {
   assert.equal(result.status, 1);
   assert.equal(fs.readFileSync(targetPath, "utf8"), "DO_NOT_REPLACE");
   assert.equal(JSON.parse(result.stderr).status, "stage_preflight_failed");
+  assert.equal(fs.existsSync(`${targetPath}.gmail-stage.json`), false);
 });
 
-test("active ingestion locks block staging and no target is created", async (t) => {
+test("active ingestion locks block staging and no target or manifest is created", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-gmail-stage-lock-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const sourcePath = await createSyntheticWorldState(directory);
@@ -151,5 +162,6 @@ test("active ingestion locks block staging and no target is created", async (t) 
   const result = runCli(["--source", sourcePath, "--target", targetPath], {}, { suppressNodeWarnings: true });
   assert.equal(result.status, 1);
   assert.equal(fs.existsSync(targetPath), false);
+  assert.equal(fs.existsSync(`${targetPath}.gmail-stage.json`), false);
   assert.equal(JSON.parse(result.stderr).status, "stage_preflight_failed");
 });
