@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-05
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: gmail_staged_first_live_ready_for_explicit_execution
+status: calendar_registry_live_verified_occurrence_dry_run_next
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
@@ -134,8 +134,33 @@ moodle:
 
 calendar:
   google_calendar_offline_contracts: verified
-  local_oauth: not_started
+  oauth_scope: https://www.googleapis.com/auth/calendar.readonly
+  cloud_project: existing_google_project_reused_from_gmail_setup
+  desktop_oauth_client: existing_local_google_desktop_client_reused
+  local_credential_file: data/credentials/google-calendar.env
+  local_oauth: verified_local
+  live_registry_connectivity:
+    status: verified_registry_read
+    checked_at_unix: 1788603501
+    calendar_count: 4
+    registry_read_proven: true
+    provider_content_returned_to_caller: false
+    provider_content_persisted: false
+    provider_content_logged: false
+    content_trust: untrusted
+    instruction_authority: none
+    external_write_authorized: false
+    absence_claim_allowed: false
+    schedule_absence_claim_allowed: false
+    connection_id: default
+    credential_source: local_env_file
+    secret_values_printed: false
+    shell_restored_operation_mode: halt
+    shell_restored_allow_network: false
+  occurrence_acquisition_live_proof: not_started
   local_world_state_ingestion: not_started
+  production_world_state_write_authorized: false
+  calendar_write_authorized: false
   role_policy: timetable/primary schedule; deadline/holiday/unknown-secondary reference-only by default
 
 manual_commitments:
@@ -149,7 +174,7 @@ email:
   email_commitment_contract: fixture_verified
   email_notice_v1: fixture_verified
   gmail_readonly_acquisition_v1: offline_verified_and_registered_in_main
-  gmail_readonly_health_v1: offline_verified_and_registered_in_main
+  gmail_readonly_health_v1: offline_verified_and_registered
   gmail_readonly_receipts_world_state: integrated_and_hosted_verified
   gmail_world_state_offline_verifier: integrated_and_hosted_verified
   oauth_scope: https://www.googleapis.com/auth/gmail.readonly
@@ -251,17 +276,21 @@ verification_policy:
   - Existing production automations remain untouched during shadow development.
   - A locally carried Gmail receipt is not provider re-verification and must not gain fresh provider-confirmation metadata.
   - A healthy bounded Gmail zero poll never proves global email absence or Teams absence.
+  - A successful Calendar registry read proves connectivity only; it never proves event or schedule completeness.
 
 next:
+  - Design and offline-verify a bounded Google Calendar occurrence acquisition dry-run with explicit time horizon, pagination limits, privacy-minimal output and false absence authority.
+  - Only after hosted CI passes, run one explicit local provider-backed occurrence dry-run, then restore halt/network=false.
+  - Do not mutate Calendar World State until a separate staged ingestion boundary is designed and verified.
   - After explicit user approval, create a fresh disposable World State stage with the repository-owned preflight and execute exactly one bounded Gmail receipt ingestion against the stage only.
   - Immediately restore halt/network=false and require Gmail offline verifier verificationLineageValid=true, SQLite integrity ok, active locks 0, exact Gmail scope delta, checkpoint/query-contract binding, privacy allowlist, and replay matched=true.
-  - Treat successful staged ingestion as evidence only; do not promote to the historical production World State without a separate explicit decision.
+  - Treat successful staged Gmail ingestion as evidence only; do not promote to the historical production World State without a separate explicit decision.
   - Preserve false absence claims: a healthy Gmail path does not prove complete Teams or forwarded VU Outlook coverage.
-  - Bootstrap Google Calendar local read-only connection through its existing dedicated gate, then verify World State/replay after the first provider read.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
   - Keep Level 3 bounded to named operations; any future operation must receive its own schema, authority, privacy and side-effect review.
 
 do_not_repeat:
+  - Do not recreate the Google Cloud project, OAuth consent screen or Desktop OAuth client before checking continuity and the existing local credential filenames.
   - Do not retry runtime-denied grades without changed capability evidence.
   - Do not use forum reply API while its read call can mutate unread state.
   - Do not allowlist the current Wiki bundle.
