@@ -172,7 +172,7 @@ test("healthy recent Gmail scope becomes fresh privacy-minimal Morning Shadow so
   });
 
   assert.equal(model.version, "gmail-readonly-read-model-v1");
-  assert.equal(model.durableStateValid, true);
+  assert.equal(model.durableStateValid, true, JSON.stringify(model.contractFailureCodes));
   assert.deepEqual(model.contractFailureCodes, []);
   assert.equal(model.freshness.policyId, "gmail-morning-v1");
   assert.equal(model.freshness.state, "fresh");
