@@ -130,9 +130,10 @@ test("cross-source morning model keeps source semantics independent and exposes 
   assert.equal(model.morning.calendarRolePolicyId, "calendar-role-v1");
   assert.equal(model.morning.summary.manualRequired, 1);
   assert.deepEqual(model.morning.manualCommitments.required.map((item) => item.id), ["resit-atds"]);
-  assert.equal(model.sourceHealth.overallHealth, "healthy");
-  assert.equal(model.morning.overallHealth, "healthy");
+  assert.equal(model.sourceHealth.overallHealth, "degraded");
+  assert.equal(model.morning.overallHealth, "degraded");
   assert.equal(model.morning.sourceHealth.moodle.status, "fresh_verified");
+  assert.ok(model.morning.sourceHealth.moodle.limitations.length > 0);
   assert.equal(model.morning.sourceHealth.calendar.status, "fresh_verified");
   assert.equal(model.morning.sourceHealth.manual.status, "fresh_verified");
   assert.equal(model.morning.sourceHealth.gmail.status, "not_connected");
