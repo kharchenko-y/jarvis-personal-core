@@ -83,7 +83,7 @@ export class GoogleCalendarClient {
     throw new GoogleCalendarClientError("Google Calendar list exceeded the pagination limit", "pagination_limit_exceeded");
   }
 
-  async listOccurrences({ calendarId, timeMin, timeMax, singleEvents = true } = {}) {
+  async listOccurrences({ calendarId, timeMin, timeMax, singleEvents = true, maxResults = 2500 } = {}) {
     if (!calendarId || typeof calendarId !== "string") {
       throw new GoogleCalendarClientError("calendarId is required", "invalid_argument");
     }
@@ -94,6 +94,9 @@ export class GoogleCalendarClient {
     }
     if (singleEvents !== true) {
       throw new GoogleCalendarClientError("Calendar occurrence reads require singleEvents=true", "read_contract_violation");
+    }
+    if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > 2500) {
+      throw new GoogleCalendarClientError("maxResults must be between 1 and 2500", "invalid_argument");
     }
 
     const items = [];
@@ -106,7 +109,7 @@ export class GoogleCalendarClient {
         singleEvents: "true",
         showDeleted: "true",
         orderBy: "startTime",
-        maxResults: "2500",
+        maxResults: String(maxResults),
       });
       if (pageToken) params.set("pageToken", pageToken);
       const payload = await this.#getJson(`${API_PREFIX}/calendars/${encodedCalendar}/events`, params);
