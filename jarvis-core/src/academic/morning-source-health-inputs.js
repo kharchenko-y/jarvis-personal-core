@@ -46,16 +46,20 @@ export function sourceHealthInputFromGmailReadModel(gmail) {
     ? gmail.freshness.lastVerifiedAtUnix
     : null;
   const freshnessState = normalizeGmailFreshness(gmail.freshness?.state);
+  const projectionMaterialized = typeof gmail.projection?.status === "string"
+    && gmail.projection.status !== "uninitialized";
 
   return Object.freeze({
     connected: true,
-    initialized: gmail.projection?.status !== "uninitialized" && Number.isInteger(lastVerifiedAtUnix),
+    initialized: projectionMaterialized,
     refreshAttempted: false,
     refreshSucceeded: false,
     lastVerifiedAtUnix,
     freshnessState,
-    scopeComplete: gmail.scopeComplete === true,
-    coverageClaim: gmail.coverageClaim === "gmail_query_scope_only" ? "gmail_query_scope_only" : null,
+    scopeComplete: gmail.durableStateValid === true && gmail.scopeComplete === true,
+    coverageClaim: gmail.durableStateValid === true && gmail.coverageClaim === "gmail_query_scope_only"
+      ? "gmail_query_scope_only"
+      : null,
     limitations: boundedLimitationCodes(gmail.healthLimitations),
   });
 }
