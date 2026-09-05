@@ -10,10 +10,11 @@ const nowUnix = 2_000_000_000;
 function fixtureStore({ calendarVerifiedAtUnix = nowUnix - 60, occurrenceProjectionStatus = "verified" } = {}) {
   const moodleIso = new Date((nowUnix - 60) * 1000).toISOString();
   const calendarIso = new Date(calendarVerifiedAtUnix * 1000).toISOString();
+  const deadlineUnix = nowUnix + 10_800;
   const academicPayloads = {
     academic_course: [{ id: 1, name: "Course", endUnix: null }],
-    academic_assignment: [],
-    academic_submission_state: [],
+    academic_assignment: [{ id: 77, courseId: 1, courseName: "Course", name: "Deadline Secret", dueUnix: deadlineUnix }],
+    academic_submission_state: [{ assignmentId: 77, completionState: "not_submitted", providerStatus: "new" }],
     academic_quiz: [],
     academic_activity_completion: [],
     academic_announcement: [],
@@ -66,8 +67,8 @@ function fixtureStore({ calendarVerifiedAtUnix = nowUnix - 60, occurrenceProject
       selfResponseStatus: null,
       allDay: false,
       pointInTime: true,
-      startsUnix: nowUnix + 10_800,
-      endsUnix: nowUnix + 10_800,
+      startsUnix: deadlineUnix,
+      endsUnix: deadlineUnix,
     },
     {
       providerKey: "provider-secret-secondary",
@@ -139,7 +140,7 @@ test("offline boundary rejects provider credentials and external write flags", (
   );
 });
 
-test("verifier proves role and busy-time boundary without leaking provider content", () => {
+test("verifier proves role, busy-time and academic-correlation boundaries without leaking provider content", () => {
   const result = verifyMorningShadowCalendarProductionIntegration({
     store: fixtureStore(),
     moodleAccount: "emokymai.vu.lt",
@@ -147,7 +148,10 @@ test("verifier proves role and busy-time boundary without leaking provider conte
     nowUnix,
   });
 
+  assert.equal(result.version, "morning-shadow-calendar-production-verifier-v2");
   assert.equal(result.status, "verified_calendar_morning_shadow_integration");
+  assert.equal(result.morningShadowVersion, "morning-shadow-v5");
+  assert.equal(result.morningShadowReadModelVersion, "morning-shadow-read-model-v4");
   assert.equal(result.calendarWorldStateConsumed, true);
   assert.equal(result.registryProjectionStatus, "verified");
   assert.equal(result.occurrenceProjectionStatus, "verified");
@@ -164,6 +168,17 @@ test("verifier proves role and busy-time boundary without leaking provider conte
   assert.equal(result.occurrenceRoleCounts.reference, 2);
   assert.equal(result.occurrenceRoleCounts.blocksTime, 1);
   assert.equal(result.busyTimeSemanticsBounded, true);
+  assert.equal(result.crossSourceCorrelationBuilt, true);
+  assert.equal(result.crossSourceCorrelationVersion, "calendar-academic-correlation-v1");
+  assert.equal(result.crossSourceMatchPolicy, "explicit_or_exact_normalized_unique_title_only");
+  assert.equal(result.crossSourceSummary.knownFacts, 1);
+  assert.equal(result.crossSourceSummary.linkedOccurrences, 1);
+  assert.equal(result.crossSourceSummary.unlinkedOccurrences, 2);
+  assert.equal(result.crossSourceSummary.agreements, 1);
+  assert.equal(result.crossSourceSummary.conflicts, 0);
+  assert.equal(result.crossSourceAbsenceClaimAllowed, false);
+  assert.equal(result.crossSourceAutoResolveAuthorized, false);
+  assert.equal(result.crossSourceExternalWriteAuthorized, false);
   assert.equal(result.providerReadPerformed, false);
   assert.equal(result.productionWorldStateMutated, false);
   assert.equal(result.absenceClaimAllowed, false);
@@ -184,12 +199,13 @@ test("verifier proves role and busy-time boundary without leaking provider conte
     "Location Secret",
     "event-secret-1",
     "provider-secret-primary",
+    "provider-secret-deadline",
   ]) {
     assert.equal(serialized.includes(secret), false, `result leaked ${secret}`);
   }
 });
 
-test("expired Calendar evidence remains consumable but degrades source health and never grants absence", () => {
+test("expired Calendar evidence remains consumable but degrades source health and correlation never grants absence", () => {
   const result = verifyMorningShadowCalendarProductionIntegration({
     store: fixtureStore({ calendarVerifiedAtUnix: nowUnix - 7_200 }),
     moodleAccount: "emokymai.vu.lt",
@@ -201,6 +217,9 @@ test("expired Calendar evidence remains consumable but degrades source health an
   assert.equal(result.calendarFreshnessState, "expired");
   assert.equal(result.calendarSourceHealthStatus, "stale_verified");
   assert.ok(result.sourceHealthLimitationCodes.includes("verified_state_stale"));
+  assert.ok(result.crossSourceLimitationCodes.includes("calendar_correlation_uses_retained_state"));
+  assert.equal(result.crossSourceAbsenceClaimAllowed, false);
+  assert.equal(result.crossSourceAutoResolveAuthorized, false);
   assert.equal(result.absenceClaimAllowed, false);
   assert.equal(result.scheduleAbsenceClaimAllowed, false);
 });
