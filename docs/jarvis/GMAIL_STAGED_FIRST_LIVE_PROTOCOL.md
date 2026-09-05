@@ -1,228 +1,313 @@
-# Gmail staged-first-live protocol
+# Gmail staged-first live protocol
 
-Status: **integrity prerequisites closed and hosted-verified; ready for one explicitly approved provider-backed disposable staged run. Production World State ingestion remains unauthorized.**
+Status: **implementation hardening in progress; first provider-backed Gmail World State stage has not yet been executed. Production promotion remains unauthorized.**
 
-This protocol defines the first provider-backed Gmail receipt ingestion as a disposable staging exercise. It does not authorize a write into the historical production World State database.
+This protocol defines the first real Gmail `gmail.readonly` ingestion into Jarvis World State. The first provider-backed run MUST target a fresh disposable stage created from the canonical production World State. A successful stage is evidence only; it is not production promotion authority.
 
-## Safety objective
+## Safety invariants
 
-The first live Gmail receipt ingestion must prove all of the following without risking the real World State:
+The staged-first flow must prove all of the following:
 
-- the source World State is internally healthy and replayable before staging;
-- the stage is created with SQLite backup semantics rather than by copying one WAL-mode file;
-- the source and stage have matching replay digests before provider access;
-- Gmail access remains exact `gmail.readonly` and GET-only;
-- provider content remains transient and untrusted;
-- only privacy-minimal Gmail receipt/health/checkpoint state is durable;
-- locally carried receipts do not gain fabricated provider-verification freshness;
-- Gmail completeness never implies Teams completeness or global absence;
-- the staged database remains integral and replayable after ingestion;
-- any discrepancy results in disposal/quarantine of the stage, not repair of the production database.
+- source World State is replay-valid before staging;
+- stage is a verified SQLite backup, not an unsafe copy of a live WAL file;
+- an exclusive manifest binds the exact source path, stage path, replay digests and non-Gmail durable digest;
+- source and stage are still unchanged from that binding before credentials are loaded;
+- the live process opens only the explicit stage path for writes;
+- Gmail access uses the existing exact `https://www.googleapis.com/auth/gmail.readonly` credential;
+- no Gmail mutation endpoint or external write authority exists;
+- durable Gmail state is privacy-minimal receipt/health/checkpoint state only;
+- provider content is `untrusted`, with `instructionAuthority=none`;
+- after live ingestion, source replay state is unchanged;
+- after live ingestion, all non-Gmail durable state inside the stage is unchanged;
+- stage replay, SQLite integrity, locks, projection, checkpoint, query contract and verification lineage all validate offline;
+- a bounded zero-message result NEVER grants global Gmail absence or Teams absence authority;
+- no stage is promoted automatically.
 
-## Closed execution prerequisites
+`sourceWorldStateUnchanged` means the source replay state remained equal to the preflight-bound replay digests. It is not a claim of byte-for-byte filesystem identity.
 
-The two remaining World State integrity prerequisites are now closed in verified baseline `a1a3077e6aaca3ac1a9ee078b8fc94ae5b26c8ac`, with hosted Windows + Ubuntu CI green:
+## Credential and identity semantics
 
-1. **Atomic ingestion finalization / abandoned-lock consistency — closed.** Complete-scope materialization, projection/checkpoint/scope commit, verified run finalization and ingestion-lock release finalize inside one SQLite transaction. A fault during finalization rolls the scope transition back instead of leaving a committed checkpoint with an attempted run or abandoned lock.
-2. **Truthful carried-receipt freshness — closed.** A historical Gmail receipt carried forward because the current bounded poll did not return it preserves the provider verification timestamp/run that actually established it. Repeated zero polls do not fabricate fresh confirmation. If Gmail returns the same immutable receipt in a later poll, a distinct verification event may advance provider-verification freshness. Replay and the Gmail verifier validate this lineage.
+Reuse the existing local Gmail readonly credential file:
 
-Closing these prerequisites makes the **disposable staged exercise** ready for explicit execution. It does not authorize production ingestion.
-
-## Phase 0 — pin and halt
-
-Before staging:
-
-- pin the exact reviewed Git commit;
-- use a clean working tree;
-- set `JARVIS_OPERATION_MODE=halt`;
-- set `JARVIS_ALLOW_NETWORK=false`;
-- do not load Gmail credentials into the stage-preparation process environment;
-- ensure external write authority is false;
-- ensure no Jarvis process is actively ingesting the source database.
-
-## Phase 1 — create the disposable stage
-
-Use the repository-owned preflight:
-
-```powershell
-$env:JARVIS_OPERATION_MODE = "halt"
-$env:JARVIS_ALLOW_NETWORK = "false"
-
-npm.cmd run prepare:gmail:readonly:stage -- `
-  --source "<ABSOLUTE_SOURCE_WORLD_STATE_PATH>" `
-  --target "<ABSOLUTE_NEW_STAGE_PATH>"
+```text
+data/credentials/gmail-readonly.env
 ```
 
-The command must fail closed when:
+Do not recreate the Google Cloud project, OAuth consent screen or Desktop client. Do not print or paste tokens, client secrets, refresh tokens, authorization URLs or credential-file contents.
 
-- operation mode is not `halt`;
-- networking is not disabled;
-- Gmail credential material is present in the process environment;
-- external-write authority is enabled;
-- source/target paths are missing, relative, identical or otherwise invalid;
-- the source has an active ingestion lock;
-- source replay does not match;
-- the verified SQLite snapshot cannot be created;
-- stage replay does not match;
-- source and stage replay digests differ;
-- the target already exists.
+The runtime binds the credential instance to a stable Jarvis source-account identifier derived from connection/client/refresh-token binding material. This proves credential-instance continuity, not provider mailbox profile identity. Therefore live evidence must remain truthful:
 
-It must never overwrite an existing target.
+```text
+credentialInstanceBound = true
+providerMailboxIdentityVerified = false
+```
 
-Expected successful status:
+## Phase 0 — offline boundary
+
+Requirements:
+
+```text
+JARVIS_OPERATION_MODE=halt
+JARVIS_ALLOW_NETWORK=false
+```
+
+Gmail credential values must not already be present in the process environment. External-write flags must not be enabled. The working tree and Git commit should be pinned before operator execution.
+
+The canonical production source path should be recovered from already retained trusted continuity/stage binding rather than guessed from a filename.
+
+## Phase 1 — fresh source-bound stage preflight
+
+Use a new stage path that does not already exist:
+
+```powershell
+node .\jarvis-core\src\cli\prepare-gmail-readonly-stage.js `
+  --source "<ABSOLUTE_CANONICAL_WORLD_STATE_PATH>" `
+  --stage "<ABSOLUTE_FRESH_GMAIL_STAGE_PATH>"
+```
+
+Optional explicit manifest path:
+
+```text
+--manifest <ABSOLUTE_MANIFEST_PATH>
+```
+
+Default manifest:
+
+```text
+<stage>.gmail-stage.json
+```
+
+Successful status:
 
 ```text
 staged_snapshot_verified
 ```
 
-The CLI output is intentionally privacy-minimal and must not print local database paths, entity payloads, provider identifiers, message content or credentials.
-
-## Phase 2 — provider-backed ingestion against stage only
-
-This phase crosses a real provider/network boundary and writes sanitized semantic state to a disposable local SQLite database. It therefore requires explicit user approval even though production remains untouched.
-
-The live boundary is:
+Required successful evidence includes:
 
 ```text
-halt + network=false
-        ↓
-verified disposable stage
-        ↓
-read_only + network=true
-        ↓
-ONE bounded Gmail receipt ingestion, stage DB only
-        ↓
-finally
-        ↓
-halt + network=false
+snapshotCreated=true
+manifestCreated=true
+sourceReplayMatched=true
+stageReplayMatched=true
+replayDigestMatch=true
+nonGmailStateUnchanged=true
+networkUsed=false
+credentialsLoaded=false
+providerContentRead=false
+productionWorldStateMutated=false
 ```
 
-Requirements:
+The manifest binds:
 
-- exact `gmail.readonly` OAuth scope only;
-- no Gmail mutation endpoints;
-- no attachment downloads;
-- no rendered HTML, link following or tracker fetches;
-- provider content remains `untrusted` with `instructionAuthority=none` and `externalWriteAuthorized=false`;
-- the production World State path is never supplied to the ingestion process for this first run;
-- `JARVIS_DB_PATH` must point to the newly verified disposable stage for the provider-backed process;
-- the provider-backed command executes exactly once before offline validation.
+- source path;
+- stage path;
+- source expected/actual replay digest;
+- stage expected/actual replay digest;
+- non-Gmail durable digest;
+- schema version;
+- creation time.
 
-Do not expect the live count to equal the earlier dry-run count. The inbox can legitimately change. Validate the staged run's own bounded counts and completeness instead.
+The preflight must fail closed for unsafe operation/network/write authority, credential material in process env, invalid/colliding paths, existing stage/manifest, replay mismatch, active locks, snapshot failure or non-Gmail durable-state mismatch.
 
-## Phase 3 — immediate offline validation
+## Phase 2 — exactly one provider-backed stage run
 
-After the one provider-backed stage run, restore `halt` and `network=false` before any validation.
+Before the live run:
 
-Require all of the following:
+```text
+JARVIS_OPERATION_MODE=read_only
+JARVIS_ALLOW_NETWORK=true
+```
 
-- ingestion exit code 0;
-- run status `verified`;
-- active ingestion locks = 0;
-- SQLite `integrity_check = ok`;
-- projection status verified for the exact Gmail receipt scope;
-- exactly one current Gmail acquisition-health entity;
-- every other current entity in that scope is an allowed Gmail delivery receipt;
-- health state healthy;
-- `pollSucceeded=true`;
-- `scopeComplete=true`;
-- `paginationTruncated=false`;
-- `responseTruncated=false`;
-- `bodyCoverageLimited=false`;
-- checkpoint exists and is valid;
-- checkpoint query-contract fingerprint matches the current approved query contract;
-- checkpoint/account binding matches the current credential source identity contract;
-- Gmail-specific offline verifier returns `verified_promotable`;
-- Gmail-specific offline verifier reports `verificationLineageValid=true`;
-- replay verification returns `matched=true` with no unreplayable Gmail scope;
-- only the intended Gmail scope changed relative to the pre-stage baseline;
-- `absenceClaimAllowed=false` and `teamsAbsenceClaimAllowed=false` remain unchanged.
+Run:
 
-Run the Gmail-specific offline verifier against the stage using the exact source-account identifier produced by the approved ingestion boundary.
+```powershell
+node .\jarvis-core\src\cli\ingest-gmail-readonly-stage.js `
+  --stage "<ABSOLUTE_FRESH_GMAIL_STAGE_PATH>"
+```
 
-## Truthful freshness acceptance
+Optional arguments:
 
-A complete scope may contain historical receipts that were not returned by the current bounded Gmail poll. Their presence in the complete materialized scope is **local carry-forward**, not fresh provider evidence.
+```text
+--manifest <ABSOLUTE_MANIFEST_PATH>
+--env <GMAIL_READONLY_ENV_FILE>
+--lookback-days <1..14>
+```
 
-For a carried receipt:
+Defaults:
 
-- durable payload and evidence must exactly match the already stored immutable receipt;
-- `lastVerifiedAt` must remain the time of the provider-backed run that actually established/reverified that receipt;
-- `lastRunId` must remain that provider-backed verification run;
-- the first transition into carried state may record only a privacy-minimal internal `verification-preservation-v1` journal marker;
-- repeated zero polls may reuse that carry lineage and must not create fabricated provider freshness or unbounded carry-event churn.
+```text
+env = ./data/credentials/gmail-readonly.env
+lookback-days = 7
+```
 
-When the provider actually returns the same immutable receipt in a later complete poll:
+Critical ordering: **the CLI verifies source/stage/manifest binding before loading credential material.** If source or stage drifted after preflight, the process fails before provider client construction.
 
-- it may record a distinct `verified` journal event;
-- `lastVerifiedAt` and `lastRunId` may advance to that provider-backed run;
-- any immutable receipt mismatch fails closed before checkpoint advancement.
+The live runtime:
 
-Replay and the Gmail-specific verifier must be able to reconstruct and validate either lineage. A malformed carry marker, a carried timestamp from the future, a non-verified preservation run, or a current row whose freshness cannot be explained by the latest scope commit or valid carry lineage is not acceptable.
+- calls `openStore(stagePath)` only;
+- never routes writes through an implicit production `JARVIS_DB_PATH`;
+- performs one bounded Gmail receipt ingestion;
+- persists only sanitized Gmail World State to the disposable stage;
+- does not download attachments;
+- does not render HTML, follow links or fetch trackers;
+- never grants Gmail write authority;
+- never grants production World State write authority;
+- closes the stage before offline verification.
+
+Run the operator command inside a PowerShell `try/finally` that restores:
+
+```text
+JARVIS_OPERATION_MODE=halt
+JARVIS_ALLOW_NETWORK=false
+```
+
+Do not rerun automatically after any failure.
+
+## Phase 3 — immediate offline stage verification
+
+After returning to `halt` / `network=false`, run:
+
+```powershell
+node .\jarvis-core\src\cli\verify-gmail-readonly-stage.js `
+  --stage "<ABSOLUTE_FRESH_GMAIL_STAGE_PATH>"
+```
+
+Optional:
+
+```text
+--manifest <ABSOLUTE_MANIFEST_PATH>
+--account <SOURCE_ACCOUNT>
+```
+
+If `--account` is omitted, the verifier discovers exactly one Gmail `academic_mail_receipts` source account from the stage and fails closed if that identity is ambiguous.
+
+Successful status:
+
+```text
+verified_stage_evidence
+```
+
+Required evidence:
+
+```text
+sourceWorldStateUnchanged=true
+nonGmailStateUnchanged=true
+stageReplayMatched=true
+databaseIntegrity=ok
+schemaVersion=3
+activeLocks=0
+gmailVerifierStatus=verified_promotable
+checkpointPresent=true
+checkpointValid=true
+queryContractBound=true
+bootstrapProvenancePresent=true
+projectionStatus=verified
+projectionValid=true
+replayEligible=true
+verificationLineageValid=true
+failureCodes=[]
+networkUsed=false
+providerClientInstantiated=false
+credentialsLoaded=false
+absenceClaimAllowed=false
+teamsAbsenceClaimAllowed=false
+externalWriteAuthorized=false
+gmailWriteAuthorized=false
+productionWorldStateWriteAuthorized=false
+stagePromotionAuthorized=false
+```
+
+## Non-Gmail durable-state invariant
+
+Gmail stage execution is allowed to change Gmail durable state only.
+
+The manifest stores a canonical digest over non-Gmail durable rows from the trusted source. The same digest must match:
+
+1. source before live execution;
+2. stage before live execution;
+3. source after live execution;
+4. stage after Gmail live execution.
+
+The digest covers non-Gmail rows in durable replay/World State structures, including runs, events, checkpoints, current entities, projection scopes, scope commits and scope-commit members, plus schema control state.
+
+Any non-Gmail durable mutation causes:
+
+```text
+non_gmail_state_changed
+```
+
+and stage evidence becomes invalid. This prevents an apparently valid Gmail stage from silently carrying unrelated Moodle, Calendar or manual-state changes.
 
 ## Privacy allowlist
 
-Do not accept privacy merely because boolean flags say raw content was not persisted. Inspect the actual durable schema.
+Durable Gmail receipt state must not contain:
 
-For receipt v2, durable receipt payload/evidence must not contain:
-
-- plaintext sender or sender domain;
-- subject or subject fingerprint;
-- raw provider message ID;
-- provider message ID hash as a redundant durable field;
-- thread ID or thread fingerprint;
-- Internet Message-ID or fingerprint;
 - body text;
 - HTML;
+- plaintext sender or recipient addresses;
+- subject text;
 - raw headers;
-- full addresses;
+- raw provider message/thread IDs as content fields;
 - URLs or tracking URLs;
 - attachment names or bytes;
-- routing-family IDs presented as semantic recognition.
+- provider instructions treated as Jarvis instructions.
 
-The stable `deliveryKey` is an opaque World State identity, not semantic content and not Teams recognition.
-
-The internal verification-preservation marker is limited to its journal version plus prior World State verification timestamp/run identity. It must not contain provider message content, addresses, subjects, URLs or provider identifiers.
-
-These properties must remain non-authoritative:
+Operator proof output must not return provider content. Expected flags include:
 
 ```text
-contentTrust = untrusted
-instructionAuthority = none
-externalWriteAuthorized = false
-recognitionAuthority = none
-absenceClaimAllowed = false
-teamsAbsenceClaimAllowed = false
-semanticRecognitionPerformed = false
+providerContentPersistedToStage=true
+providerContentPersistedToProduction=false
+providerContentReturnedToOperator=false
+providerContentLogged=false
+rawBodyPersisted=false
+rawHtmlPersisted=false
+rawHeadersPersisted=false
+rawAddressesPersisted=false
+urlsPersisted=false
+attachmentsDownloaded=false
+contentTrust=untrusted
+instructionAuthority=none
 ```
 
-## Failure / rollback rule
+The stable opaque delivery identity is World State identity, not semantic recognition authority.
 
-If any staged invariant fails:
+## Truthful freshness and bounded absence
 
-1. restore `JARVIS_OPERATION_MODE=halt`;
-2. restore `JARVIS_ALLOW_NETWORK=false`;
-3. do not retry provider ingestion immediately;
-4. preserve only privacy-minimal diagnostics needed for root-cause analysis;
-5. quarantine or delete the disposable stage;
-6. leave the production World State untouched;
-7. fix the root cause and repeat from a newly created stage.
+A complete Gmail scope can include historical receipts carried from an earlier verified provider run. Carry-forward does not refresh `lastVerifiedAt` unless the provider actually re-returned and reverified that immutable receipt.
 
-Do not run replay rebuild merely to make a mismatch disappear.
+A zero-message bounded poll may prove only that the exact approved bounded Gmail query returned zero messages during that run. It does NOT prove:
 
-## Promotion criterion
+- the mailbox globally contains no relevant mail;
+- no older relevant mail exists outside the lookback;
+- Teams has no unread/new activity;
+- another provider path is empty.
 
-A successful staged run is evidence only. It does **not** automatically authorize a production World State write.
+Therefore both remain false:
 
-Production promotion requires a separate explicit decision after:
+```text
+absenceClaimAllowed=false
+teamsAbsenceClaimAllowed=false
+```
 
-- stage preparation succeeds from the trusted source World State;
-- one provider-backed staged ingestion succeeds;
-- offline Gmail verifier returns `verified_promotable` and `verificationLineageValid=true`;
-- SQLite integrity succeeds;
-- replay matches;
-- privacy allowlist inspection succeeds;
-- the exact scope delta is expected;
-- no provider-write, global-absence or Teams-completeness authority was introduced.
+## Failure rule
 
-No staged database, checkpoint or current projection is copied into production automatically. Production ingestion, if ever approved, is a separate operation against a freshly verified production boundary.
+If any stage invariant fails:
+
+1. restore `halt` and `network=false`;
+2. do not rerun provider ingestion immediately;
+3. do not edit/copy/repair the canonical production database;
+4. preserve only privacy-minimal diagnostics;
+5. treat the stage as disposable/quarantined evidence;
+6. fix the root cause;
+7. begin again from a new fresh stage path.
+
+Do not rebuild replay merely to make a mismatch disappear.
+
+## Promotion rule
+
+A successful Gmail staged run is **evidence only**.
+
+It does not authorize copying the stage into production, applying Gmail rows to production, changing Gmail remotely, or claiming global absence. Production promotion requires its own reviewed and hosted-verified gate plus a separate explicit production decision.
+
+At the time of this protocol revision, the first real provider-backed Gmail World State stage has **not** been executed.
