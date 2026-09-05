@@ -1,17 +1,5 @@
 import path from "node:path";
-import { createLogger } from "../logger.js";
-import { deriveGmailCredentialSourceAccount } from "../academic/gmail-credential-source-binding.js";
-import {
-  assertGmailReadonlyStageExecutionBoundary,
-  verifyGmailReadonlyStagePreExecution,
-} from "../academic/gmail-readonly-stage.js";
-import { runGmailReadonlyStagedLive } from "../academic/gmail-readonly-staged-live.js";
-import {
-  createGmailReadonlyClientFromEnv,
-  gmailReadonlySecretValues,
-  loadGmailReadonlyEnvFile,
-  resolveGmailReadonlyConnectionId,
-} from "../connectors/gmail-readonly-runtime.js";
+import { assertGmailReadonlyStageExecutionBoundary } from "../academic/gmail-readonly-stage-boundary.js";
 
 const VERSION = "gmail-readonly-staged-live-cli-v1";
 const DEFAULT_ENV_PATH = "./data/credentials/gmail-readonly.env";
@@ -20,8 +8,29 @@ try {
   assertGmailReadonlyStageExecutionBoundary(process.env);
   const args = parseArgs(process.argv.slice(2));
 
+  // Load SQLite-backed stage code only after the execution boundary is proven safe.
+  const { verifyGmailReadonlyStagePreExecution } = await import("../academic/gmail-readonly-stage.js");
+
   // Fail closed against stage/source drift before any credential material is loaded.
   verifyGmailReadonlyStagePreExecution({ stagePath: args.stagePath, manifestPath: args.manifestPath });
+
+  const [
+    { createLogger },
+    { deriveGmailCredentialSourceAccount },
+    { runGmailReadonlyStagedLive },
+    gmailRuntime,
+  ] = await Promise.all([
+    import("../logger.js"),
+    import("../academic/gmail-credential-source-binding.js"),
+    import("../academic/gmail-readonly-staged-live.js"),
+    import("../connectors/gmail-readonly-runtime.js"),
+  ]);
+  const {
+    createGmailReadonlyClientFromEnv,
+    gmailReadonlySecretValues,
+    loadGmailReadonlyEnvFile,
+    resolveGmailReadonlyConnectionId,
+  } = gmailRuntime;
 
   const credentialEnv = loadGmailReadonlyEnvFile(path.resolve(args.envFile));
   const mergedEnv = Object.freeze({ ...process.env, ...credentialEnv });
