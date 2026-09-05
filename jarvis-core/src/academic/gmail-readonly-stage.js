@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createVerifiedSnapshot } from "../backup.js";
 import { verifyReplay } from "../replay.js";
+import { durableNonGmailDigest } from "./gmail-readonly-stage-digest.js";
 import { verifyGmailReadonlyWorldState } from "./gmail-readonly-world-state-verifier.js";
 
 export const GMAIL_READONLY_STAGE_VERSION = "gmail-readonly-stage-v1";
@@ -90,6 +91,7 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
   if (sourceReplay.matched !== true) {
     throw new GmailReadonlyStageError("Source World State replay mismatch", "source_replay_mismatch");
   }
+  const sourceNonGmailDigest = durableNonGmailDigest(paths.sourcePath);
 
   const snapshot = await createVerifiedSnapshot({
     sourcePath: paths.sourcePath,
@@ -103,6 +105,9 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
   if (!sameReplayDigest(sourceReplay, stageReplay)) {
     throw new GmailReadonlyStageError("Source and stage replay digests differ", "stage_replay_digest_mismatch");
   }
+  if (durableNonGmailDigest(paths.stagePath) !== sourceNonGmailDigest) {
+    throw new GmailReadonlyStageError("Prepared stage changed non-Gmail durable state", "non_gmail_state_changed");
+  }
 
   const manifest = Object.freeze({
     version: GMAIL_READONLY_STAGE_VERSION,
@@ -113,6 +118,7 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
     sourceActualDigest: sourceReplay.actualDigest,
     stageExpectedDigest: stageReplay.expectedDigest,
     stageActualDigest: stageReplay.actualDigest,
+    nonGmailDigest: sourceNonGmailDigest,
     schemaVersion: snapshot.snapshot.schemaVersion,
   });
   try {
@@ -133,6 +139,7 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
     sourceReplayMatched: true,
     stageReplayMatched: true,
     replayDigestMatch: true,
+    nonGmailStateUnchanged: true,
     schemaVersion: snapshot.snapshot.schemaVersion,
     structuralCounts: Object.freeze({
       runs: snapshot.snapshot.runs,
@@ -174,6 +181,10 @@ export function verifyGmailReadonlyStagePreExecution({ stagePath, manifestPath =
   if (sourceReplay.expectedDigest !== manifest.sourceExpectedDigest || sourceReplay.actualDigest !== manifest.sourceActualDigest) {
     throw new GmailReadonlyStageError("Source World State changed after stage preparation", "source_changed_after_preflight");
   }
+  if (durableNonGmailDigest(manifest.sourcePath) !== manifest.nonGmailDigest
+    || durableNonGmailDigest(paths.stagePath) !== manifest.nonGmailDigest) {
+    throw new GmailReadonlyStageError("Non-Gmail durable state changed after stage preparation", "non_gmail_state_changed");
+  }
 
   return Object.freeze({ paths, manifest, stageReplay, sourceReplay });
 }
@@ -198,9 +209,12 @@ export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath
   if (stageReplay.matched !== true) {
     throw new GmailReadonlyStageError("Stage replay mismatch after Gmail execution", "stage_replay_mismatch");
   }
+  const nonGmailStateUnchanged = durableNonGmailDigest(manifest.sourcePath) === manifest.nonGmailDigest
+    && durableNonGmailDigest(paths.stagePath) === manifest.nonGmailDigest;
   const gmail = verifyGmailReadonlyWorldState({ dbPath: paths.stagePath, account });
   const db = inspectDatabase(paths.stagePath);
   const failureCodes = new Set(gmail.failureCodes || []);
+  if (!nonGmailStateUnchanged) failureCodes.add("non_gmail_state_changed");
   if (db.integrity !== "ok") failureCodes.add("database_integrity_failed");
   if (db.schemaVersion !== EXPECTED_SCHEMA_VERSION) failureCodes.add("database_schema_invalid");
   if (db.activeLocks !== 0) failureCodes.add("active_ingestion_locks");
@@ -210,6 +224,7 @@ export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath
     version: GMAIL_READONLY_STAGE_VERSION,
     status: failureCodes.size === 0 ? "verified_stage_evidence" : "invalid_stage_evidence",
     sourceWorldStateUnchanged: sourceUnchanged,
+    nonGmailStateUnchanged,
     stageReplayMatched: true,
     stageReplayDigest: stageReplay.actualDigest,
     databaseIntegrity: db.integrity,
@@ -337,7 +352,8 @@ function readManifest(manifestPath) {
   if (!value || value.version !== GMAIL_READONLY_STAGE_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
     || typeof value.sourcePath !== "string" || typeof value.stagePath !== "string"
     || !SHA256.test(value.sourceExpectedDigest) || !SHA256.test(value.sourceActualDigest)
-    || !SHA256.test(value.stageExpectedDigest) || !SHA256.test(value.stageActualDigest)) {
+    || !SHA256.test(value.stageExpectedDigest) || !SHA256.test(value.stageActualDigest)
+    || !SHA256.test(value.nonGmailDigest)) {
     throw new GmailReadonlyStageError("Gmail stage manifest contract is invalid", "stage_manifest_invalid");
   }
   return Object.freeze(value);
