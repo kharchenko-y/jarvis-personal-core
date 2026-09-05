@@ -4,16 +4,16 @@
 project: Jarvis
 updated_at: 2026-09-05
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: calendar_registry_live_verified_occurrence_dry_run_next
+status: calendar_staged_world_state_live_verified_production_promotion_gate_next
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  verified_code_baseline_commit: a1a3077e6aaca3ac1a9ee078b8fc94ae5b26c8ac
+  verified_code_baseline_commit: 3797b6e8034e61d00098af05134193bfb2010691
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
-    workflow_run_id: 33953871863
+    workflow_run_id: 33963437349
     ubuntu: pass
     windows: pass
   safety:
@@ -30,6 +30,7 @@ verified_world_state:
   platform: windows-x64
   node: 24.18.0
   database_file: smoke-fallback.sqlite
+  trusted_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint\\data\\smoke-fallback.sqlite
   schema_version: 3
   integrity: ok
   runs: 34
@@ -38,6 +39,7 @@ verified_world_state:
   current_entities: 298
   projection_scopes: 18
   scope_commits: 26
+  scope_commit_members: 518
   stale_scopes: 0
   active_locks: 0
   replay_matched: true
@@ -49,7 +51,7 @@ verified_world_state:
   operation_mode: halt
   allow_network: false
   verifier_exit_code: 0
-  note: this is the latest trusted local historical World State proof; later code-baseline CI does not imply a later live local database refresh.
+  note: this remains the trusted historical production World State; the verified Calendar stage is evidence only and has not been promoted.
 
 level2_self_hosted_world_state:
   status: previously_verified_live
@@ -157,9 +159,93 @@ calendar:
     secret_values_printed: false
     shell_restored_operation_mode: halt
     shell_restored_allow_network: false
-  occurrence_acquisition_live_proof: not_started
-  local_world_state_ingestion: not_started
+  occurrence_acquisition_live_proof:
+    status: verified_occurrence_read
+    checked_at_unix: 1788607142
+    eligible_calendars: 4
+    calendars_read: 4
+    occurrence_count: 17
+    horizon_days: 14
+    lookback_seconds: 86400
+    page_size: 100
+    max_pages_per_read: 1
+    scope_complete_within_bound: true
+    provider_content_returned_to_caller: false
+    provider_content_persisted: false
+    provider_content_logged: false
+    absence_claim_allowed: false
+    schedule_absence_claim_allowed: false
+    world_state_mutation_authorized: false
+    calendar_write_authorized: false
+  staged_first_world_state:
+    protocol: integrated_and_hosted_verified
+    source_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint\\data\\smoke-fallback.sqlite
+    stage_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint\\data\\stages\\google-calendar-first-live-2026-09-05.sqlite
+    preflight:
+      status: staged_snapshot_verified
+      source_replay_matched: true
+      stage_replay_matched: true
+      replay_digest_match: true
+      schema_version: 3
+      source_runs: 34
+      source_events: 343
+      source_checkpoints: 18
+      source_current_entities: 298
+      source_projection_scopes: 18
+      source_scope_commits: 26
+      source_scope_commit_members: 518
+      active_locks: 0
+      network_used: false
+      provider_content_read: false
+      production_world_state_mutated: false
+    live_ingestion:
+      status: verified_stage_evidence
+      source_account: default
+      registry_count: 4
+      occurrence_count: 17
+      horizon_days: 14
+      lookback_seconds: 86400
+      page_size: 100
+      max_pages_per_read: 1
+      source_world_state_unchanged: true
+      stage_replay_matched: true
+      database_integrity: ok
+      active_locks: 0
+      provider_content_persisted_to_stage: true
+      provider_content_persisted_to_production: false
+      provider_content_returned_to_operator: false
+      provider_content_logged: false
+      content_trust: untrusted
+      instruction_authority: none
+      absence_claim_allowed: false
+      schedule_absence_claim_allowed: false
+      external_write_authorized: false
+      calendar_write_authorized: false
+      production_world_state_write_authorized: false
+      stage_promotion_authorized: false
+      shell_restored_operation_mode: halt
+      shell_restored_allow_network: false
+    offline_verifier:
+      status: verified_stage_evidence
+      stage_replay_digest: 1f16d95dacbef86f92d55eb60182f2d06a7247d716e1aac4a4070e10915881d6
+      source_world_state_unchanged: true
+      stage_replay_matched: true
+      database_integrity: ok
+      schema_version: 3
+      active_locks: 0
+      registry_projection_status: verified
+      occurrence_projection_status: verified
+      registry_checkpoint_present: true
+      occurrence_checkpoint_present: true
+      registry_commit_aligned: true
+      occurrence_commit_aligned: true
+      failure_codes: []
+      network_used: false
+      credentials_loaded: false
+    immutable_proof: docs/jarvis/proofs/GOOGLE_CALENDAR_STAGED_WORLD_STATE_LIVE_PROOF_2026-09-05.md
+  production_world_state_ingestion: not_started
   production_world_state_write_authorized: false
+  stage_promotion_authorized: false
   calendar_write_authorized: false
   role_policy: timetable/primary schedule; deadline/holiday/unknown-secondary reference-only by default
 
@@ -277,11 +363,13 @@ verification_policy:
   - A locally carried Gmail receipt is not provider re-verification and must not gain fresh provider-confirmation metadata.
   - A healthy bounded Gmail zero poll never proves global email absence or Teams absence.
   - A successful Calendar registry read proves connectivity only; it never proves event or schedule completeness.
+  - A successful Calendar staged-first World State proof is evidence only; it never authorizes production promotion.
 
 next:
-  - Design and offline-verify a bounded Google Calendar occurrence acquisition dry-run with explicit time horizon, pagination limits, privacy-minimal output and false absence authority.
-  - Only after hosted CI passes, run one explicit local provider-backed occurrence dry-run, then restore halt/network=false.
-  - Do not mutate Calendar World State until a separate staged ingestion boundary is designed and verified.
+  - Design and offline-verify a Google Calendar production promotion gate that binds the trusted production source, verified stage, exact Calendar scope delta and a fresh production backup.
+  - Promotion must use halt/network=false only, perform no provider read, preserve all non-Calendar scopes, and fail closed if source or stage changed after the verified staged proof.
+  - Do not execute production Calendar promotion until the promotion gate is hosted-verified and the user explicitly approves that separate mutation.
+  - After Calendar production promotion is separately verified, integrate Calendar into Morning Shadow with source-role policy and conflict handling before treating it as authoritative schedule context.
   - After explicit user approval, create a fresh disposable World State stage with the repository-owned preflight and execute exactly one bounded Gmail receipt ingestion against the stage only.
   - Immediately restore halt/network=false and require Gmail offline verifier verificationLineageValid=true, SQLite integrity ok, active locks 0, exact Gmail scope delta, checkpoint/query-contract binding, privacy allowlist, and replay matched=true.
   - Treat successful staged Gmail ingestion as evidence only; do not promote to the historical production World State without a separate explicit decision.
@@ -291,6 +379,8 @@ next:
 
 do_not_repeat:
   - Do not recreate the Google Cloud project, OAuth consent screen or Desktop OAuth client before checking continuity and the existing local credential filenames.
+  - Do not recreate or rerun the first Calendar disposable stage proof unless a specific new reason requires a fresh stage.
+  - Do not use jarvis-core/data/smoke-fallback.sqlite as the trusted production source for the Calendar promotion gate.
   - Do not retry runtime-denied grades without changed capability evidence.
   - Do not use forum reply API while its read call can mutate unread state.
   - Do not allowlist the current Wiki bundle.
