@@ -114,6 +114,14 @@ function normalizeEvent(item, context) {
   if (!item || typeof item.entityType !== "string" || typeof item.entityKey !== "string") {
     throw new IngestionError("Adapter item lacks entityType or entityKey", "invalid_adapter_item");
   }
+  const preserveVerification = item.preserveVerification === true;
+  const recordVerificationEvent = item.recordVerificationEvent === true;
+  if (preserveVerification && recordVerificationEvent) {
+    throw new IngestionError(
+      "Adapter item cannot preserve and renew verification in the same read",
+      "invalid_adapter_item",
+    );
+  }
   const payloadJson = canonicalJson(item.payload);
   const contentHash = sha256(payloadJson);
   const fingerprint = sha256({
@@ -129,6 +137,8 @@ function normalizeEvent(item, context) {
     fingerprint,
     payloadJson,
     evidenceJson: canonicalJson(item.evidence || {}),
+    preserveVerification,
+    recordVerificationEvent,
   };
 }
 
