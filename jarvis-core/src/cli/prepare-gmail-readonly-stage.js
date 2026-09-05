@@ -65,6 +65,8 @@ function safeErrorCode(error) {
     "invalid_stage_path",
     "invalid_stage_time",
     "network_not_disabled",
+    "non_gmail_digest_failed",
+    "non_gmail_state_changed",
     "provider_credentials_present",
     "source_replay_mismatch",
     "stage_manifest_exists",
