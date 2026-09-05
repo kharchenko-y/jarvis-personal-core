@@ -119,8 +119,23 @@ Even successful production Calendar state keeps:
 
 Calendar data can then be integrated into Morning Shadow according to source-role and conflict policy, but a bounded Calendar refresh still cannot establish global schedule absence.
 
+## Hosted verification
+
+PR `#4` merged the gate into `main`.
+
+- integration head: `26a1d8d4db1e553db3d2b3c81ea44641edfd05c6`
+- pre-merge verification run: `33969285020`
+  - Ubuntu / Node 22.16.0: pass
+  - Windows / Node 22.16.0: pass
+- merge commit: `222322728bb4b24b9d9e7ec92a7a4a7ac137ce45`
+- post-merge `main` verification run: `33969366762`
+  - Ubuntu / Node 22.16.0: pass
+  - Windows / Node 22.16.0: pass
+
+The hosted tests include the successful whole-file promotion path, non-Calendar drift rejection, forced post-swap verification failure with automatic rollback, offline authority boundaries, and inert SQLite sidecar cleanup on both operating systems.
+
 ## Current execution status
 
-Implementation branch: `integration/google-calendar-production-promotion-gate-v1`.
+The gate is **merged and hosted-verified on `main`**.
 
-Production promotion has **not** been executed or authorized. Hosted CI must pass before an operator command is offered, and the actual `--apply` remains a separate explicit user decision.
+Production Calendar promotion has **not** been executed and `--apply` has **not** been authorized. The next local step is the offline production-promotion preflight only. Preflight must finish with production unchanged; any later `--apply` remains a separate explicit operator decision.
