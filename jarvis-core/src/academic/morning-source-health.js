@@ -108,7 +108,7 @@ function deriveOverallHealth(sources) {
   const required = records.filter((record) => record.status !== "not_connected");
   if (required.length === 0) return "insufficient";
   if (required.some((record) => record.status === "uninitialized")) return "insufficient";
-  if (required.some((record) => record.status !== "fresh_verified")) return "degraded";
+  if (required.some((record) => record.status !== "fresh_verified" || record.limitations.length > 0)) return "degraded";
   return "healthy";
 }
 
