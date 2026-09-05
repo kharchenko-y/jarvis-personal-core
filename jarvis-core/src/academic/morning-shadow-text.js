@@ -14,6 +14,7 @@ export function renderAcademicMorningShadowText(model, {
   if (model.schedule) renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
   if (model.referenceSchedule) renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
   renderManualCommitments(lines, model.manualCommitments, locale, timeZone);
+  renderCrossSourceAcademic(lines, model.crossSourceAcademic, locale, timeZone);
 
   lines.push("");
   lines.push("Next actions:");
@@ -100,6 +101,37 @@ function renderManualCommitments(lines, manual, locale, timeZone) {
     for (const item of manual.unknownObligation) lines.push(`  - ${manualCommitmentLine(item, locale, timeZone)}`);
     if (manual.totalUnknownObligation > manual.unknownObligation.length) lines.push(`  ... ${manual.totalUnknownObligation - manual.unknownObligation.length} more unclassified commitments not shown.`);
   }
+}
+
+function renderCrossSourceAcademic(lines, view, locale, timeZone) {
+  if (!view || (view.conflicts || []).length === 0) return;
+  lines.push("");
+  lines.push("Cross-source academic conflicts:");
+  for (const item of view.conflicts) {
+    const severity = displayText(item.severity, "review").toUpperCase();
+    const target = item.courseName
+      ? `${displayText(item.courseName)}: ${displayText(item.title, "Untitled")}`
+      : displayText(item.title, "Untitled");
+    const sources = `${displayText(item.factSourceType, "known")} ↔ ${displayText(item.candidateSourceType, "candidate")}`;
+    const change = crossSourceChangeText(item, locale, timeZone);
+    lines.push(`  ! [${severity}] ${target} | ${sources} | ${change} | review required`);
+  }
+  if (view.totalConflicts > view.conflicts.length) {
+    lines.push(`  ... ${view.totalConflicts - view.conflicts.length} more cross-source conflicts not shown.`);
+  }
+}
+
+function crossSourceChangeText(item, locale, timeZone) {
+  if (item.changeType === "cancellation") return "cancellation reported";
+  if (item.field === "startsUnix" || item.field === "deadlineUnix") {
+    const known = Number.isInteger(item.knownValue) ? formatDateTime(item.knownValue, locale, timeZone) : "unknown";
+    const candidate = Number.isInteger(item.candidateValue) ? formatDateTime(item.candidateValue, locale, timeZone) : "unknown";
+    return `${displayText(item.changeType, "change")}: ${known} → ${candidate} (${displayText(item.direction, "changed")})`;
+  }
+  if (item.field === "location") {
+    return `location: ${displayText(item.knownValue, "unknown")} → ${displayText(item.candidateValue, "unknown")}`;
+  }
+  return displayText(item.changeType, "conflicting change");
 }
 
 function renderSchedule(lines, heading, schedule, locale, timeZone, referenceOnly) {
