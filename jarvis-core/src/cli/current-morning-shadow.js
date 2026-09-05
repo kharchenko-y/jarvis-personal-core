@@ -40,6 +40,7 @@ try {
       networkUsed: false,
       externalWriteAuthorized: false,
       version: model.morning.version,
+      readModelVersion: model.version,
       generatedAt: iso(model.generatedAtUnix),
       horizonDays,
       sources: {
@@ -67,6 +68,7 @@ try {
       schedule: model.morning.schedule,
       referenceSchedule: model.morning.referenceSchedule,
       manualCommitments: model.morning.manualCommitments,
+      crossSourceAcademic: model.morning.crossSourceAcademic,
       nextActions: model.morning.nextActions.map(formatAction),
       urgentItems: model.morning.urgentItems.map(formatAction),
       announcements: model.morning.announcements,
