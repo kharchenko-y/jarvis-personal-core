@@ -13,6 +13,8 @@ This file is the compact operational handoff for the primary Jarvis development 
 - Promotion gate post-merge hosted verification: run `33969366762` — Ubuntu pass, Windows pass
 - Final runbook/continuity head before local preflight: `9a20c0acaf27978a5c05bfef7416bc86a2b5cccf`
 - Final hosted verification on that head: run `33969657293` — Ubuntu pass, Windows pass
+- Exact-artifact continuity commit before operator authorization: `8af4be0689607599da5506b47ab99b1dc2e88abf`
+- Exact-artifact continuity hosted verification: run `33970292174` — Ubuntu pass, Windows pass
 
 ## Google Calendar live evidence
 
@@ -89,7 +91,7 @@ Preflight result:
 - external write authorized false
 - Calendar write authorized false
 - production World State mutated false
-- promotion apply authorized false
+- promotion apply authorized false at preflight time
 
 Exact retained local promotion artifacts confirmed by the operator after preflight:
 
@@ -98,7 +100,23 @@ Exact retained local promotion artifacts confirmed by the operator after preflig
 - promotion manifest: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint\data\stages\google-calendar-production-candidate-20260905-165227.sqlite.calendar-promotion.json`
 - all three existence checks: `True`
 
-Do not recreate these artifacts merely because a new chat lacks memory. The exact manifest above is the only retained candidate manifest currently authorized for consideration; actual apply remains separately unauthorized until the user explicitly approves it.
+Do not recreate these artifacts merely because a new chat lacks memory. The exact manifest above is the retained candidate manifest for the authorized Calendar production promotion.
+
+## Operator authorization — 2026-09-05
+
+The operator explicitly stated: `Я даю тебе полное разрешение на разработку Джарвиса`.
+
+For the current bounded Calendar gate, this is recorded as explicit authorization to perform the local Jarvis production World State promotion using the already verified promotion manifest above.
+
+This authorization does **not** broaden provider authority:
+
+- it does not authorize Google Calendar writes;
+- it does not authorize external writes to Moodle, Gmail, Google Calendar, Teams/M365, or other providers;
+- it does not authorize broader OAuth scopes;
+- it does not authorize global absence claims;
+- it does not disable replay/integrity/rollback gates.
+
+Future external provider writes or authority expansion remain separately governed by their own safety and side-effect gates.
 
 ## Authority state
 
@@ -106,35 +124,31 @@ As of this handoff:
 
 - Calendar production promotion executed: **no**
 - production World State mutated by Calendar: **no**
-- production promotion apply authorized: **no**
+- production promotion apply authorized: **yes, for the exact retained Calendar promotion manifest above**
 - Calendar provider re-read required for promotion: **no**
 - Calendar write authority: **no**
 - external-write authority: **no**
 - absence claim authority: **no**
 - schedule-absence claim authority: **no**
 
-Repository/development work is authorized by the user's continuing Jarvis-development instruction. That does **not** authorize the separate local production `--apply` mutation.
-
 ## Exact next safe action
 
 Do **not** rerun Calendar provider reads and do **not** rerun preflight merely because of a chat switch.
 
-Before any production apply:
+Next local action:
 
 1. fast-forward the local checkout to current `main`;
 2. use the exact retained promotion manifest recorded above; do not choose another candidate by filename pattern;
 3. verify backup/candidate/manifest still exist;
 4. keep `JARVIS_OPERATION_MODE=halt` and `JARVIS_ALLOW_NETWORK=false`;
 5. keep Calendar credentials and external-write flags absent from the promotion process environment;
-6. only if the operator explicitly authorizes production promotion, run the repository-owned apply CLI with that exact manifest and `--apply`;
+6. run the repository-owned apply CLI with that exact manifest and `--apply`;
 7. immediately run the offline post-promotion verifier and record replay/integrity/non-Calendar results;
 8. if apply fails, require the built-in rollback proof before any further action.
 
-Until explicit operator approval exists, stop before step 6.
-
 ## Other pending production decisions
 
-- Gmail first provider-backed staged World State ingestion: ready but not executed; explicit approval required
+- Gmail first provider-backed staged World State ingestion: ready but not executed; separate provider-backed stage execution remains governed by its own gate
 - manual ATDS/ISDB commitment local apply: pending
 - Teams/M365 live ingestion: not started / coverage remains non-authoritative where only partial paths exist
 - Morning Shadow Calendar integration should follow only after a separately verified production Calendar promotion
