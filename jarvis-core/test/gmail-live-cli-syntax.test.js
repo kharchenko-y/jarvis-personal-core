@@ -9,6 +9,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 for (const relativePath of [
   "jarvis-core/src/cli/bootstrap-gmail-readonly-oauth.js",
   "jarvis-core/src/cli/probe-gmail-readonly.js",
+  "jarvis-core/src/cli/prepare-gmail-readonly-stage.js",
+  "jarvis-core/src/cli/ingest-gmail-readonly-stage.js",
+  "jarvis-core/src/cli/verify-gmail-readonly-stage.js",
   "jarvis-core/src/cli/bootstrap-google-calendar-oauth.js",
   "jarvis-core/src/cli/probe-google-calendar-readonly.js",
   "jarvis-core/src/cli/probe-google-calendar-occurrences.js",

@@ -1,85 +1,21 @@
-import path from "node:path";
+import { assertGmailReadonlyStagePreparationBoundary } from "../academic/gmail-readonly-stage-boundary.js";
 
-const VERSION = "gmail-readonly-stage-preflight-v1";
-const PROVIDER_CREDENTIAL_NAMES = [
-  "GMAIL_READONLY_ACCESS_TOKEN",
-  "GMAIL_ACCESS_TOKEN",
-  "GMAIL_OAUTH_CLIENT_ID",
-  "GMAIL_OAUTH_CLIENT_SECRET",
-  "GMAIL_READONLY_REFRESH_TOKEN",
-  "GMAIL_REFRESH_TOKEN",
-  "GOOGLE_GMAIL_ACCESS_TOKEN",
-  "GOOGLE_GMAIL_REFRESH_TOKEN",
-];
-const WRITE_AUTHORITY_NAMES = [
-  "JARVIS_EXTERNAL_WRITE_AUTHORIZED",
-  "JARVIS_ALLOW_WRITES",
-  "JARVIS_ALLOW_EXTERNAL_WRITES",
-];
-
-class GmailStagePreflightError extends Error {
-  constructor(message, code) {
-    super(message);
-    this.name = "GmailStagePreflightError";
-    this.code = code;
-  }
-}
+const VERSION = "gmail-readonly-stage-preflight-v2";
 
 try {
-  assertExecutionBoundary(process.env);
+  assertGmailReadonlyStagePreparationBoundary(process.env);
   const args = parseArgs(process.argv.slice(2));
-  const [{ createVerifiedSnapshot }, { verifyReplay }] = await Promise.all([
-    import("../backup.js"),
-    import("../replay.js"),
-  ]);
-
-  const sourceReplay = verifyReplay(args.sourcePath);
-  if (sourceReplay.matched !== true) {
-    throw new GmailStagePreflightError("Source World State replay did not match", "source_replay_mismatch");
-  }
-
-  const snapshot = await createVerifiedSnapshot({
+  const { prepareGmailReadonlyStage } = await import("../academic/gmail-readonly-stage.js");
+  const result = await prepareGmailReadonlyStage({
     sourcePath: args.sourcePath,
-    targetPath: args.targetPath,
-    replace: false,
+    stagePath: args.stagePath,
+    manifestPath: args.manifestPath,
   });
-
-  const stageReplay = verifyReplay(args.targetPath);
-  if (stageReplay.matched !== true) {
-    throw new GmailStagePreflightError("Staged World State replay did not match", "stage_replay_mismatch");
-  }
-  if (sourceReplay.expectedDigest !== stageReplay.expectedDigest
-    || sourceReplay.actualDigest !== stageReplay.actualDigest) {
-    throw new GmailStagePreflightError("Source and stage replay digests differ", "stage_replay_digest_mismatch");
-  }
-
   process.stdout.write(`${JSON.stringify({
     version: VERSION,
-    status: "staged_snapshot_verified",
+    ...result,
     operationMode: "halt",
     allowNetwork: false,
-    networkUsed: false,
-    providerClientInstantiated: false,
-    credentialsLoaded: false,
-    providerContentRead: false,
-    providerContentPersisted: false,
-    externalWriteAuthorized: false,
-    snapshotCreated: true,
-    sourceReplayMatched: true,
-    stageReplayMatched: true,
-    replayDigestMatch: true,
-    schemaVersion: snapshot.snapshot.schemaVersion,
-    structuralCounts: {
-      runs: snapshot.snapshot.runs,
-      events: snapshot.snapshot.events,
-      checkpoints: snapshot.snapshot.checkpoints,
-      currentEntities: snapshot.snapshot.currentEntities,
-      projectionScopes: snapshot.snapshot.projectionScopes,
-      scopeCommits: snapshot.snapshot.scopeCommits,
-      scopeCommitMembers: snapshot.snapshot.scopeCommitMembers,
-      staleProjectionScopes: snapshot.snapshot.staleProjectionScopes,
-      activeLocks: snapshot.snapshot.activeLocks,
-    },
   })}\n`);
 } catch (error) {
   process.stderr.write(`${JSON.stringify({
@@ -96,41 +32,28 @@ try {
   process.exitCode = 1;
 }
 
-function assertExecutionBoundary(env) {
-  if (env.JARVIS_OPERATION_MODE !== "halt") {
-    throw new GmailStagePreflightError("Stage preflight requires halt mode", "unsafe_operation_mode");
-  }
-  if (env.JARVIS_ALLOW_NETWORK !== "false") {
-    throw new GmailStagePreflightError("Stage preflight requires disabled networking", "network_not_disabled");
-  }
-  if (PROVIDER_CREDENTIAL_NAMES.some((name) => hasValue(env[name]))) {
-    throw new GmailStagePreflightError("Provider credentials are forbidden", "provider_credentials_present");
-  }
-  if (WRITE_AUTHORITY_NAMES.some((name) => hasTruthyValue(env[name]))) {
-    throw new GmailStagePreflightError("Write authority is forbidden", "external_write_authorized");
-  }
-}
-
 function parseArgs(args) {
   let sourcePath = null;
-  let targetPath = null;
+  let stagePath = null;
+  let manifestPath = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--source" && sourcePath === null) sourcePath = args[++index] || null;
-    else if (arg === "--target" && targetPath === null) targetPath = args[++index] || null;
-    else throw new GmailStagePreflightError("Unknown or duplicate stage argument", "invalid_stage_argument");
+    else if ((arg === "--target" || arg === "--stage") && stagePath === null) stagePath = args[++index] || null;
+    else if (arg === "--manifest" && manifestPath === null) manifestPath = args[++index] || null;
+    else throw new ErrorWithCode("Unknown or duplicate Gmail stage argument", "invalid_stage_argument");
   }
-  if (!sourcePath || !targetPath) {
-    throw new GmailStagePreflightError("Both --source and --target are required", "invalid_stage_argument");
+  if (!sourcePath || !stagePath) {
+    throw new ErrorWithCode("Both --source and --stage/--target are required", "invalid_stage_argument");
   }
-  if (!path.isAbsolute(sourcePath) || !path.isAbsolute(targetPath)
-    || sourcePath.length > 4_096 || targetPath.length > 4_096) {
-    throw new GmailStagePreflightError("Stage paths must be bounded absolute paths", "invalid_stage_path");
+  return { sourcePath, stagePath, manifestPath };
+}
+
+class ErrorWithCode extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
   }
-  if (samePath(sourcePath, targetPath)) {
-    throw new GmailStagePreflightError("Stage target must differ from source", "stage_path_collision");
-  }
-  return { sourcePath, targetPath };
 }
 
 function safeErrorCode(error) {
@@ -138,27 +61,19 @@ function safeErrorCode(error) {
     "external_write_authorized",
     "invalid_stage_argument",
     "invalid_stage_path",
+    "invalid_stage_time",
     "network_not_disabled",
+    "non_gmail_digest_failed",
+    "non_gmail_state_changed",
     "provider_credentials_present",
     "source_replay_mismatch",
+    "stage_manifest_exists",
+    "stage_manifest_path_collision",
+    "stage_manifest_write_failed",
     "stage_path_collision",
     "stage_replay_digest_mismatch",
     "stage_replay_mismatch",
     "unsafe_operation_mode",
   ]);
   return allowed.has(error?.code) ? error.code : "gmail_stage_preflight_error";
-}
-
-function samePath(left, right) {
-  const a = path.resolve(left);
-  const b = path.resolve(right);
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
-function hasValue(value) {
-  return typeof value === "string" && value.length > 0;
-}
-
-function hasTruthyValue(value) {
-  return hasValue(value) && !["0", "false", "no", "off"].includes(value.trim().toLowerCase());
 }
