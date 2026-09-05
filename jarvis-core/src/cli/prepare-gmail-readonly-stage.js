@@ -1,6 +1,6 @@
 import path from "node:path";
 
-const VERSION = "gmail-readonly-stage-preflight-v1";
+const VERSION = "gmail-readonly-stage-preflight-v2";
 const PROVIDER_CREDENTIAL_NAMES = [
   "GMAIL_READONLY_ACCESS_TOKEN",
   "GMAIL_ACCESS_TOKEN",
@@ -33,11 +33,11 @@ try {
     import("../replay.js"),
   ]);
 
-  const sourceReplay = verifyReplay(args.sourcePath);
-  if (sourceReplay.matched !== true) {
-    throw new GmailStagePreflightError("Source World State replay did not match", "source_replay_mismatch");
-  }
-
+  // Do not run the legacy replay verifier directly against the historical source DB here:
+  // verifyReplay() opens its target as a writable SQLite connection for rebuild compatibility.
+  // Instead, create an exact SQLite backup from a physically read-only source handle and
+  // prove replay against that disposable snapshot. This keeps the historical source outside
+  // every writable verification path while preserving the same logical snapshot evidence.
   const snapshot = await createVerifiedSnapshot({
     sourcePath: args.sourcePath,
     targetPath: args.targetPath,
@@ -47,10 +47,6 @@ try {
   const stageReplay = verifyReplay(args.targetPath);
   if (stageReplay.matched !== true) {
     throw new GmailStagePreflightError("Staged World State replay did not match", "stage_replay_mismatch");
-  }
-  if (sourceReplay.expectedDigest !== stageReplay.expectedDigest
-    || sourceReplay.actualDigest !== stageReplay.actualDigest) {
-    throw new GmailStagePreflightError("Source and stage replay digests differ", "stage_replay_digest_mismatch");
   }
 
   process.stdout.write(`${JSON.stringify({
@@ -64,10 +60,12 @@ try {
     providerContentRead: false,
     providerContentPersisted: false,
     externalWriteAuthorized: false,
+    sourceDatabaseOpenedReadOnly: true,
     snapshotCreated: true,
-    sourceReplayMatched: true,
+    snapshotStructuralEquivalent: true,
+    sourceReplayEvidence: "verified_sqlite_snapshot",
     stageReplayMatched: true,
-    replayDigestMatch: true,
+    replayDigestSelfConsistent: stageReplay.expectedDigest === stageReplay.actualDigest,
     schemaVersion: snapshot.snapshot.schemaVersion,
     structuralCounts: {
       runs: snapshot.snapshot.runs,
@@ -140,9 +138,7 @@ function safeErrorCode(error) {
     "invalid_stage_path",
     "network_not_disabled",
     "provider_credentials_present",
-    "source_replay_mismatch",
     "stage_path_collision",
-    "stage_replay_digest_mismatch",
     "stage_replay_mismatch",
     "unsafe_operation_mode",
   ]);
