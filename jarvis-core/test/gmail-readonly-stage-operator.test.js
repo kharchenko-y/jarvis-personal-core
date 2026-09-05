@@ -86,12 +86,17 @@ test("operator boundary requires offline credential-free parent and absent write
   );
 });
 
-test("child environment is sanitized and live authority exists only in the live child", () => {
+test("child environment is allowlisted and live authority exists only in the live child", () => {
   const parent = {
     ...safeParentEnv,
-    GMAIL_READONLY_ACCESS_TOKEN: "should-be-removed",
+    GMAIL_READONLY_ACCESS_TOKEN: "gmail-secret",
+    GOOGLE_CALENDAR_REFRESH_TOKEN: "calendar-secret",
+    VU_MOODLE_TOKEN: "moodle-secret",
+    GITHUB_TOKEN: "github-secret",
     JARVIS_ALLOW_WRITES: "false",
     PATH: process.env.PATH,
+    TEMP: process.env.TEMP,
+    HTTPS_PROXY: "http://proxy.invalid:8080",
   };
   const live = sanitizedGmailStageChildEnv(parent, { live: true });
   const offline = sanitizedGmailStageChildEnv(parent, { live: false });
@@ -100,10 +105,19 @@ test("child environment is sanitized and live authority exists only in the live 
   assert.equal(live.JARVIS_ALLOW_NETWORK, "true");
   assert.equal(offline.JARVIS_OPERATION_MODE, "halt");
   assert.equal(offline.JARVIS_ALLOW_NETWORK, "false");
-  assert.equal("GMAIL_READONLY_ACCESS_TOKEN" in live, false);
-  assert.equal("JARVIS_ALLOW_WRITES" in live, false);
-  assert.equal("GMAIL_READONLY_ACCESS_TOKEN" in offline, false);
-  assert.equal("JARVIS_ALLOW_WRITES" in offline, false);
+  assert.equal(live.HTTPS_PROXY, "http://proxy.invalid:8080");
+  assert.equal(offline.HTTPS_PROXY, "http://proxy.invalid:8080");
+
+  for (const forbidden of [
+    "GMAIL_READONLY_ACCESS_TOKEN",
+    "GOOGLE_CALENDAR_REFRESH_TOKEN",
+    "VU_MOODLE_TOKEN",
+    "GITHUB_TOKEN",
+    "JARVIS_ALLOW_WRITES",
+  ]) {
+    assert.equal(forbidden in live, false, `${forbidden} leaked to live child`);
+    assert.equal(forbidden in offline, false, `${forbidden} leaked to verifier child`);
+  }
 });
 
 test("prepared stage gate runs one staged-live flow then independent verifier without changing source", async () => {
