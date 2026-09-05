@@ -70,7 +70,7 @@ function manualView() {
 test("morning shadow selects at most three next actions without changing total work", () => {
   const model = buildAcademicMorningShadowBrief({ academicBrief: academicBrief() });
 
-  assert.equal(model.version, "morning-shadow-v4");
+  assert.equal(model.version, "morning-shadow-v5");
   assert.equal(model.summary.actionRequired, 35);
   assert.deepEqual(model.nextActions.map((item) => item.id), [1, 2, 3]);
   assert.equal(model.nextActions[0].sourceQueue, "dated");
