@@ -2,6 +2,7 @@ import { sha256 } from "../canonical.js";
 
 const RECEIPT_VERSION = "gmail-readonly-delivery-receipt-v2";
 const MAX_PROVIDER_ID = 512;
+const MAX_HEADER = 998;
 
 export class GmailReadonlyReceiptError extends Error {
   constructor(message, code = "invalid_gmail_receipt_source") {
@@ -50,9 +51,9 @@ export function buildGmailReceiptEvidence({ envelope, plan } = {}) {
     queryPlanFingerprint: plan.planFingerprint,
     acquisitionWindowStartUnix: plan.windowStartUnix,
     acquisitionWindowEndUnix: plan.windowEndUnix,
+    routingFamilyEvidencePersisted: false,
     coverageClaim: "gmail_query_scope_only",
     semanticRecognitionPerformed: false,
-    routingFamilyEvidencePersisted: false,
     contentTrust: "untrusted",
     instructionAuthority: "none",
     externalWriteAuthorized: false,
