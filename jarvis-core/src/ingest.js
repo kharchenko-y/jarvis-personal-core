@@ -67,7 +67,8 @@ export async function runIngestion({
       sourceAccount: adapter.sourceAccount,
       scope,
     }));
-    const stats = store.commitCompleteScope({
+    const finishedAt = now().toISOString();
+    const committed = store.commitCompleteScope({
       runId,
       sourceType: adapter.sourceType,
       sourceAccount: adapter.sourceAccount,
@@ -75,8 +76,12 @@ export async function runIngestion({
       observedAt,
       cursor: result.cursor || { observed_at: observedAt },
       events,
+      finalizeRun: { finishedAt, lockKey },
     });
-    store.finishRun({ id: runId, status: "verified", finishedAt: now().toISOString(), stats });
+    const { runFinalized = false, ...stats } = committed;
+    if (!runFinalized) {
+      store.finishRun({ id: runId, status: "verified", finishedAt, stats });
+    }
     logger.info("ingestion_verified", { run_id: runId, ...stats });
     return { runId, status: "verified", ...stats };
   } catch (cause) {
