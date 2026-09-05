@@ -11,6 +11,7 @@ import { createGmailReadonlyReceiptsAdapter } from "../src/adapters/gmail-readon
 import { assertMorningShadowGmailProductionOfflineBoundary } from "../src/academic/morning-shadow-gmail-production-boundary.js";
 import { verifyMorningShadowGmailProductionIntegration } from "../src/academic/morning-shadow-gmail-production-verifier.js";
 import { runIngestion } from "../src/ingest.js";
+import { openReadOnlySnapshotGuard } from "../src/read-only-snapshot-guard.js";
 import { openStore } from "../src/store.js";
 
 const fixture = JSON.parse(await readFile(new URL("./fixtures/gmail-readonly-hostile.json", import.meta.url), "utf8"));
@@ -82,6 +83,31 @@ test("offline boundary rejects networking, Gmail credentials and write flags", (
   );
 });
 
+test("snapshot guard detects a concurrent durable SQLite commit", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "jarvis-gmail-snapshot-guard-"));
+  const dbPath = path.join(dir, "synthetic.sqlite");
+  const store = openStore(dbPath);
+  store.close();
+
+  const guard = openReadOnlySnapshotGuard(dbPath);
+  const writer = new DatabaseSync(dbPath, { timeout: 5_000 });
+  try {
+    writer.prepare("UPDATE replay_control SET suppress_scope_commit = 1 WHERE id = 1").run();
+  } finally {
+    writer.close();
+  }
+
+  try {
+    assert.throws(
+      () => guard.verifyAndClose(),
+      (error) => error.code === "world_state_changed_during_verification",
+    );
+  } finally {
+    guard.abortAndClose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("verified Gmail production state enters Morning Shadow only as health and does not change semantic output", async () => {
   await withSyntheticGmailState(async ({ dbPath, nowUnix }) => {
     const before = createHash("sha256").update(await readFile(dbPath)).digest("hex");
@@ -99,7 +125,8 @@ test("verified Gmail production state enters Morning Shadow only as health and d
     assert.equal(result.verificationLineageValid, true);
     assert.equal(result.durableContractAligned, true);
     assert.equal(result.databaseReadOnly, true);
-    assert.equal(result.storageEvidenceUnchanged, true);
+    assert.equal(result.snapshotConsistencyVerified, true);
+    assert.equal(result.concurrentCommitDetected, false);
     assert.equal(before, after);
     assert.equal(result.receiptCount, 1);
     assert.equal(result.healthState, "healthy");
@@ -133,7 +160,8 @@ test("healthy zero-message poll remains bounded health evidence and never grants
     assert.equal(result.status, "verified_gmail_morning_shadow_health_integration");
     assert.equal(result.receiptCount, 1);
     assert.equal(result.zeroMatchingMessages, true);
-    assert.equal(result.storageEvidenceUnchanged, true);
+    assert.equal(result.snapshotConsistencyVerified, true);
+    assert.equal(result.concurrentCommitDetected, false);
     assert.equal(result.semanticSurfaceUnchanged, true);
     assert.equal(result.absenceClaimAllowed, false);
     assert.equal(result.teamsAbsenceClaimAllowed, false);
@@ -181,7 +209,8 @@ test("CLI emits bounded privacy-minimal verification evidence", async () => {
     const output = JSON.parse(result.stdout);
     assert.equal(output.status, "verified_gmail_morning_shadow_health_integration");
     assert.equal(output.databaseReadOnly, true);
-    assert.equal(output.storageEvidenceUnchanged, true);
+    assert.equal(output.snapshotConsistencyVerified, true);
+    assert.equal(output.concurrentCommitDetected, false);
     assert.equal(output.semanticSurfaceUnchanged, true);
     assert.equal(output.providerReadPerformed, false);
     assert.equal(output.networkUsed, false);
