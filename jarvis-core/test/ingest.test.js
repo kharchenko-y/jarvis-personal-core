@@ -223,7 +223,10 @@ test("run finalization failure rolls back scope state checkpoint commit and lock
   faultDb.close();
 
   version = 2;
-  await assert.rejects(() => runIngestion(args), { code: "connector_failure" });
+  await assert.rejects(
+    () => runIngestion(args),
+    (error) => error?.name === "IngestionError" && error?.code === "ERR_SQLITE_ERROR",
+  );
 
   assert.equal(fixture.store.countEvents(), eventsBefore);
   assert.equal(fixture.store.countScopeCommits(), commitsBefore);
