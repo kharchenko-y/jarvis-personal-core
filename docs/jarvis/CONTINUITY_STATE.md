@@ -2,23 +2,20 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-04
+updated_at: 2026-09-05
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: gmail_live_provider_verified_acquisition_dry_run_prepared
+status: gmail_staged_first_live_ready_for_explicit_execution
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  verified_code_baseline_commit: 88b1dfc4600d1115dee8b76d4ba30998203f2438
+  verified_code_baseline_commit: a1a3077e6aaca3ac1a9ee078b8fc94ae5b26c8ac
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
-    workflow_run_id: 33915470323
+    workflow_run_id: 33953871863
     ubuntu: pass
     windows: pass
-    connector_tests: 88
-    core_tests: 463
-    tests_total: 551
   safety:
     operation_mode: halt
     network: false
@@ -52,6 +49,7 @@ verified_world_state:
   operation_mode: halt
   allow_network: false
   verifier_exit_code: 0
+  note: this is the latest trusted local historical World State proof; later code-baseline CI does not imply a later live local database refresh.
 
 level2_self_hosted_world_state:
   status: previously_verified_live
@@ -152,6 +150,8 @@ email:
   email_notice_v1: fixture_verified
   gmail_readonly_acquisition_v1: offline_verified_and_registered_in_main
   gmail_readonly_health_v1: offline_verified_and_registered_in_main
+  gmail_readonly_receipts_world_state: integrated_and_hosted_verified
+  gmail_world_state_offline_verifier: integrated_and_hosted_verified
   oauth_scope: https://www.googleapis.com/auth/gmail.readonly
   live_oauth_bootstrap: verified_local
   live_provider_connectivity: verified_body_read
@@ -160,9 +160,40 @@ email:
   provider_content_returned_to_operator: false
   provider_content_persisted_by_connectivity_probe: false
   provider_content_logged_by_connectivity_probe: false
-  live_acquisition_dry_run: prepared_awaiting_trusted_local_proof
-  authoritative_world_state_ingestion: blocked
-  checkpoint_persistence: blocked_until_complete_bounded_scope_proof
+  live_acquisition_dry_run:
+    status: verified_healthy
+    lookback_days: 7
+    matched_messages: 4
+    acquired_messages: 4
+    duplicate_provider_ids: 0
+    scope_complete: true
+    pagination_truncated: false
+    body_coverage_limited: false
+    checkpoint_candidate_eligible: true
+    checkpoint_persisted: false
+    provider_content_persisted: false
+    provider_content_logged: false
+  integrity_findings:
+    H1_privacy_minimal_receipts: closed
+    H2_source_account_binding: closed
+    H3_query_contract_checkpoint_binding: closed
+    H4_atomic_world_state_finalization: closed
+    H5_truthful_carried_receipt_freshness: closed
+  truthful_freshness:
+    carried_receipt_not_returned_by_current_poll: preserves_prior_last_verified_at_and_last_run_id
+    repeated_zero_poll: does_not_fabricate_provider_verification_freshness
+    provider_returned_receipt: may_record_verification_event_and_advance_freshness
+    replay: reconstructs_carried_or_reverified_lineage
+    verifier_requires: verificationLineageValid
+  staged_first_live:
+    preflight: integrated_and_hosted_verified
+    source_snapshot_method: verified_sqlite_backup
+    source_and_stage_replay_digest_match_required: true
+    provider_backed_stage_execution: ready_but_not_executed
+    explicit_user_approval_required: true
+    production_world_state_write_authorized: false
+  authoritative_world_state_ingestion: not_started
+  production_checkpoint_persistence: not_started
   absence_claim_allowed: false
   teams_absence_claim_allowed: false
   content_trust: untrusted
@@ -218,10 +249,13 @@ verification_policy:
   - Replays must match after every authoritative refresh.
   - Parent process returns to halt/network=false after every live read.
   - Existing production automations remain untouched during shadow development.
+  - A locally carried Gmail receipt is not provider re-verification and must not gain fresh provider-confirmation metadata.
+  - A healthy bounded Gmail zero poll never proves global email absence or Teams absence.
 
 next:
-  - Run the prepared bounded Gmail live acquisition dry-run on the trusted local host with the existing local credential file; do not persist provider content or a checkpoint.
-  - If the dry-run is complete and healthy, design the separate authoritative Gmail normalization/checkpoint/World-State gate; require replay verification after the first authoritative refresh.
+  - After explicit user approval, create a fresh disposable World State stage with the repository-owned preflight and execute exactly one bounded Gmail receipt ingestion against the stage only.
+  - Immediately restore halt/network=false and require Gmail offline verifier verificationLineageValid=true, SQLite integrity ok, active locks 0, exact Gmail scope delta, checkpoint/query-contract binding, privacy allowlist, and replay matched=true.
+  - Treat successful staged ingestion as evidence only; do not promote to the historical production World State without a separate explicit decision.
   - Preserve false absence claims: a healthy Gmail path does not prove complete Teams or forwarded VU Outlook coverage.
   - Bootstrap Google Calendar local read-only connection through its existing dedicated gate, then verify World State/replay after the first provider read.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
@@ -239,4 +273,5 @@ do_not_repeat:
   - Do not treat Teams mail/notifications/UI individually as complete coverage.
   - Do not silently resolve critical cross-source disagreements.
   - Do not broaden Level 3 into arbitrary host command execution.
+  - Do not run first Gmail provider-backed ingestion against the production World State; use a fresh disposable verified stage first.
 ```
