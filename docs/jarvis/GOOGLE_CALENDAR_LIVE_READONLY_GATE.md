@@ -104,15 +104,21 @@ Recommended live sequence:
 
 ## Current status
 
-Implementation branch: `integration/google-calendar-live-gate-v1`
+Integrated into `main` through PR #1 on **2026-09-05**.
 
-At creation of this document:
+Hosted verification for the integrated implementation passed on both repository runners before merge:
 
-- OAuth/read-only client: already offline verified;
-- credential env loader: implemented in branch;
-- privacy-minimal registry connectivity probe: implemented in branch;
-- offline tests: implemented in branch;
-- hosted CI: pending;
+- Ubuntu / Node 22.16.0: **pass**;
+- Windows / Node 22.16.0: **pass**.
+
+Current evidence state:
+
+- OAuth/read-only client: offline verified;
+- bounded credential env loader: integrated and hosted verified;
+- privacy-minimal registry connectivity probe: integrated and hosted verified;
+- negative-claim boundary tests: integrated and hosted verified;
 - live OAuth/provider registry proof: **not executed**;
 - occurrence acquisition live proof: **not started**;
 - Calendar World State live ingestion: **not started**.
+
+The next Calendar capability transition is therefore **not more implementation authority**. It is an explicitly approved local provider-backed registry probe under the existing read-only gate. A successful registry probe would prove connectivity only and would not authorize occurrence ingestion or World State mutation.
