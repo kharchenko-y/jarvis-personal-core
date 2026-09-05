@@ -8,13 +8,14 @@ This is the compact operational handoff for the primary Jarvis development chat.
 
 - Repository: `MarilynMonroe11/jarvis-personal-core`
 - Canonical branch: `main`
-- Latest fully hosted-verified runtime merge: `f1f95804cc5c8f2a16bd0a5f92273bb226d8b705`
+- Latest fully hosted-verified runtime merge: `1900063aaf9b9ea3e1166efa2593c51579d849fe`
 - PR #7 Gmail staged-first hardening merge: `20002c2582fa949e8c05ada7207aeadcece7bde1`
 - PR #8 Gmail production-promotion gate merge: `e2d7a18faa0e01ac42f11f1c1bd6aff4930f4797`
 - PR #9 Gmail health-only Morning Shadow merge: `17a0d842615b99e6340e5cd4741087c348a49196`
 - PR #10 Gmail production → Morning Shadow verifier merge: `f1f95804cc5c8f2a16bd0a5f92273bb226d8b705`
-- PR #10 final pre-merge CI: `33988285825` — Ubuntu pass, Windows pass
-- PR #10 post-merge CI: `33988388037` — Ubuntu pass, Windows pass
+- PR #12 bounded Gmail first-live operator gate merge: `1900063aaf9b9ea3e1166efa2593c51579d849fe`
+- PR #12 final pre-merge CI: `33990697988` — Ubuntu pass, Windows pass
+- PR #12 post-merge CI: `33990861139` — Ubuntu pass, Windows pass
 - Local Windows checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
 ## Canonical World State
@@ -80,7 +81,7 @@ Rules remain:
 - no silent overwrite or auto-resolution
 - stale/partial evidence remains visible
 
-## Gmail architecture — code complete through future Morning Shadow verification
+## Gmail architecture — code complete through bounded first-live operator execution
 
 ### Provider/acquisition evidence already proven
 
@@ -153,6 +154,34 @@ Runbook:
 
 `docs/jarvis/GMAIL_MORNING_SHADOW_PRODUCTION_VERIFIER.md`
 
+### PR #12 — bounded first-live Gmail operator gate
+
+Integrated and fully hosted-verified on Ubuntu + Windows.
+
+Protocol:
+
+`docs/jarvis/GMAIL_STAGE_OPERATOR_GATE.md`
+
+The operator shell remains `halt + network=false`. The repository gate itself launches exactly two fixed child processes:
+
+1. one live staged child with `read_only + network=true`;
+2. one independent verifier child with `halt + network=false`.
+
+Safety properties:
+
+- parent Gmail credential variables and external-write flags must be absent;
+- child environments are allowlist-based and do not inherit unrelated secrets;
+- stage/source replay and non-Gmail durable-state binding are re-proved before credential loading;
+- exactly one live child is attempted; no automatic provider retry;
+- live evidence and offline verifier evidence must agree;
+- provider-derived state is persisted only to the disposable stage;
+- production World State write authority remains false;
+- stage promotion remains false;
+- Gmail/Teams/global absence authority remains false;
+- provider content remains untrusted with no instruction authority.
+
+CI regression found and fixed before merge: the synthetic test harness bypassed the real staged-live CLI wrapper and therefore omitted `secretValuesPrinted=false`. The strict production evidence validator was preserved; only the harness was changed to model the real CLI-shaped evidence.
+
 ## Real Gmail execution state — critical
 
 **No real provider-backed Gmail World State stage has yet been executed against the user's canonical local World State.**
@@ -165,25 +194,28 @@ Do not claim otherwise.
 
 ## Exact next local operation
 
-Next gate is **first real Gmail disposable staged evidence**, not production promotion.
+The next technical gate is **first real Gmail disposable staged evidence**. It includes a real external Gmail provider read, so generic development instructions do not silently authorize it. Execute it only after the user explicitly approves the bounded live Gmail staged read.
 
-Sequence:
+Once explicitly approved:
 
 1. pull current `main`; require clean working tree;
-2. parent shell: `JARVIS_OPERATION_MODE=halt`, `JARVIS_ALLOW_NETWORK=false`;
-3. remove Gmail credential variables and external-write flags from process env;
+2. parent shell must remain `JARVIS_OPERATION_MODE=halt`, `JARVIS_ALLOW_NETWORK=false`;
+3. remove Gmail credential variables and external-write flags from the parent process env;
 4. confirm canonical source and `data\credentials\gmail-readonly.env` exist;
 5. create a fresh stage path under `data\stages`; do not reuse an existing stage/manifest;
 6. run `prepare-gmail-readonly-stage.js --source <canonical> --stage <fresh-absolute-stage>`;
-7. require source/stage replay match, replay digest equality and non-Gmail state unchanged;
-8. switch only the live step to `read_only + network=true`;
-9. run exactly one `ingest-gmail-readonly-stage.js --stage <stage>`; the CLI verifies stage/source drift before loading credential material;
-10. in `finally`, restore parent shell to `halt + network=false`;
-11. run `verify-gmail-readonly-stage.js --stage <stage>` offline; exactly one staged Gmail account may be discovered automatically;
-12. review privacy-minimal stage evidence before any separate promotion decision;
-13. do not run production promotion in the same step.
+7. review preflight and require source/stage replay match, replay digest equality, non-Gmail state unchanged, integrity `ok`, schema 3, active locks 0;
+8. while the **parent remains `halt + network=false`**, run exactly one repository-owned operator command:
 
-If the live/stage gate fails, do not blindly rerun. Diagnose the bounded error code first. A zero or failed acquisition never proves Gmail-global or Teams absence.
+   `node .\jarvis-core\src\cli\execute-gmail-readonly-stage-gate.js --stage <fresh-absolute-stage> --env .\data\credentials\gmail-readonly.env --lookback-days 7`
+
+9. require final operator status `verified_stage_evidence`, independent live/verifier agreement, source/non-Gmail unchanged, and all production/write/absence authorities false;
+10. retain the disposable stage + manifest for review;
+11. do **not** run Gmail production promotion in the same step.
+
+Do not manually toggle the parent shell to live mode anymore; PR #12 owns the bounded child authority transition.
+
+If the operator gate fails, do not blindly rerun. Diagnose the bounded error code first. A zero or failed acquisition never proves Gmail-global or Teams absence.
 
 ## Authority state
 
@@ -193,6 +225,7 @@ This does **not** silently broaden external provider authority:
 
 - local repository/development work: authorized
 - bounded local Jarvis World State development mutations: authorized subject to repository gates
+- real Gmail provider read for first staged persistence: requires explicit user approval
 - Google Calendar writes: not authorized
 - Gmail/Moodle/Teams/M365 external writes: not authorized
 - broader OAuth scopes: not authorized
@@ -201,7 +234,7 @@ This does **not** silently broaden external provider authority:
 
 ## Other pending areas
 
-- Gmail first real staged World State ingestion: next
+- Gmail first real staged World State ingestion: technically ready; explicit live-read approval pending
 - Gmail production promotion: after separately reviewed stage proof only
 - Gmail production Morning Shadow verifier: after verified Gmail production promotion only
 - manual ATDS/ISDB commitment local apply: pending
