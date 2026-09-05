@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { verifyGmailReadonlyWorldState } from "../src/academic/gmail-readonly-world-state-verifier.js";
 import { createGmailReadonlyReceiptsAdapter } from "../src/adapters/gmail-readonly-receipts.js";
 import { runIngestion } from "../src/ingest.js";
 import { verifyReplay } from "../src/replay.js";
@@ -97,6 +98,11 @@ test("carried Gmail receipts keep their provider-verification freshness until Gm
   assert.deepEqual(carried.evidence, firstEvidence);
   assert.deepEqual(carried.payload, firstPayload);
   const firstCarriedEventId = carried.lastEventId;
+  const firstZeroVerification = verifyGmailReadonlyWorldState({ dbPath, account: ACCOUNT });
+  assert.equal(firstZeroVerification.status, "verified_promotable");
+  assert.equal(firstZeroVerification.verificationLineageValid, true);
+  assert.equal(firstZeroVerification.absenceClaimAllowed, false);
+  assert.equal(firstZeroVerification.teamsAbsenceClaimAllowed, false);
 
   nowMs += 600_000;
   await ingest();
@@ -105,6 +111,11 @@ test("carried Gmail receipts keep their provider-verification freshness until Gm
   assert.equal(carriedAgain.lastRunId, firstReceipt.lastRunId);
   assert.equal(carriedAgain.lastEventId, firstCarriedEventId);
   assert.equal(verifyReplay(dbPath).matched, true);
+  const repeatedZeroVerification = verifyGmailReadonlyWorldState({ dbPath, account: ACCOUNT });
+  assert.equal(repeatedZeroVerification.status, "verified_promotable");
+  assert.equal(repeatedZeroVerification.verificationLineageValid, true);
+  assert.equal(repeatedZeroVerification.absenceClaimAllowed, false);
+  assert.equal(repeatedZeroVerification.teamsAbsenceClaimAllowed, false);
 
   state.mode = "one";
   nowMs += 300_000;
@@ -116,6 +127,9 @@ test("carried Gmail receipts keep their provider-verification freshness until Gm
   assert.deepEqual(reverified.evidence, firstEvidence);
   assert.deepEqual(reverified.payload, firstPayload);
   assert.equal(verifyReplay(dbPath).matched, true);
+  const reverifiedState = verifyGmailReadonlyWorldState({ dbPath, account: ACCOUNT });
+  assert.equal(reverifiedState.status, "verified_promotable");
+  assert.equal(reverifiedState.verificationLineageValid, true);
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
