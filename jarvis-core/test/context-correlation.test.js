@@ -1,15 +1,63 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sha256 } from "../src/canonical.js";
 import {
   buildCourseCorrelationGraph,
   createCourseExternalRefs,
   normalizeCourseName,
 } from "../src/academic/context-correlation.js";
+import {
+  createEmailSemanticReviewDecision,
+  resolveEmailSemanticReview,
+} from "../src/academic/email-semantic-review.js";
 
 const moodleCourses = [
   { id: 1553, name: "WWW Development Technologies", shortName: "WWW" },
   { id: 1543, name: "Mobile Applications Development Techniques", shortName: "MADT" },
 ];
+
+function emailCommitment(overrides = {}) {
+  return {
+    version: "academic-email-commitment-v1",
+    candidateKey: "email-candidate-1",
+    account: "gmail.test",
+    receivedUnix: 1_000,
+    subjectHash: sha256("Course notice"),
+    senderDomain: "vu.lt",
+    senderAddressHash: sha256("teacher@vu.lt"),
+    kind: "deadline",
+    title: "Submit task",
+    courseHint: "WWW Development Technologies",
+    location: null,
+    dueUnix: 2_000,
+    startsUnix: null,
+    endsUnix: null,
+    evidenceHash: sha256("submit by Friday"),
+    sourceBodyHash: sha256("source body"),
+    sourceUrls: [],
+    extractionReason: "explicit deadline",
+    reviewState: "needs_review",
+    contentTrust: "untrusted",
+    instructionAuthority: "none",
+    taskCreated: false,
+    externalWriteAuthorized: false,
+    ...overrides,
+  };
+}
+
+function reviewedEmail(candidate = emailCommitment(), reviewedUnix = 1_100) {
+  const decision = createEmailSemanticReviewDecision({
+    candidate,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user-explicit",
+    reviewedUnix,
+  });
+  return Object.freeze({
+    candidate,
+    review: resolveEmailSemanticReview({ candidate, reviewDecisions: [decision] }),
+  });
+}
 
 test("exact normalized course name creates an explainable deterministic link", () => {
   const graph = buildCourseCorrelationGraph({
@@ -77,14 +125,30 @@ test("ambiguous exact aliases are surfaced instead of silently selecting a cours
   assert.deepEqual(graph.unlinked[0].candidateCourseIds, [1, 2]);
 });
 
-test("source helpers produce common refs without inventing course hints", () => {
+test("source helpers preserve Teams/manual refs and require reviewed wrappers for email", () => {
+  const reviewed = reviewedEmail();
   const refs = createCourseExternalRefs({
     teamsSignals: [{ signalKey: "t1", teamName: "WWW Development Technologies", title: "Post" }],
     manualCommitments: [{ id: "m1", courseName: "Mobile Applications Development Techniques", title: "Exam" }],
-    emailCommitments: [{ candidateKey: "e1", courseHint: null, title: "Generic admin message" }],
+    emailCommitments: [reviewed],
   });
-  assert.deepEqual(refs.map((item) => item.refKey), ["teams:t1", "manual:m1", "email:e1"]);
-  assert.equal(refs[2].courseName, null);
+  assert.deepEqual(refs.map((item) => item.refKey), ["teams:t1", "manual:m1", "email:email-candidate-1"]);
+  assert.equal(refs[2].courseName, "WWW Development Technologies");
+});
+
+test("raw needs-review email candidates cannot bypass semantic review into course correlation", () => {
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: [emailCommitment()],
+  }), (error) => error.code === "email_semantic_review_required");
+});
+
+test("a reviewed wrapper becomes stale if the candidate changes afterward", () => {
+  const original = emailCommitment();
+  const reviewed = reviewedEmail(original);
+  const changed = { ...original, dueUnix: original.dueUnix - 100 };
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: [{ candidate: changed, review: reviewed.review }],
+  }), (error) => error.code === "email_semantic_review_stale");
 });
 
 test("normalization is Unicode-safe and deterministic without semantic guessing", () => {
