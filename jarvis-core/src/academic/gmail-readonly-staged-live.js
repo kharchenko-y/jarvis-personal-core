@@ -77,6 +77,7 @@ export async function runGmailReadonlyStagedLive({
     restored: result.restored || 0,
     removed: result.removed || 0,
     sourceWorldStateUnchanged: verified.sourceWorldStateUnchanged,
+    nonGmailStateUnchanged: verified.nonGmailStateUnchanged,
     stageReplayMatched: verified.stageReplayMatched,
     stageReplayDigest: verified.stageReplayDigest,
     databaseIntegrity: verified.databaseIntegrity,
