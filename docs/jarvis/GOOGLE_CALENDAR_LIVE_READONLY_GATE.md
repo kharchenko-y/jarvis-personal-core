@@ -37,6 +37,8 @@ Unknown keys, duplicate keys, missing required keys, unsafe connection identifie
 
 The bootstrap writes the credential file with exclusive-create semantics. Refresh credentials remain local and must stay outside the tracked repository. Access tokens are obtained transiently and are not persisted by the bootstrap.
 
+The Calendar OAuth connection was bootstrapped locally on the trusted Windows host using the same existing Google Desktop OAuth client configuration already used by the Gmail integration, while receiving its own Calendar-specific refresh credential and local `google-calendar.env` file. No new Google Cloud project or broader OAuth client authority was required.
+
 ## Connectivity proof
 
 The v1 connectivity probe performs exactly one logical operation:
@@ -65,6 +67,35 @@ The machine result may contain:
 
 It must not return or persist calendar ids, calendar names, descriptions, event titles, locations, attendees or other provider content.
 
+### Trusted local provider proof — 2026-09-05
+
+A real provider-backed registry read was executed on the trusted local Windows checkout after the repository was confirmed current and clean.
+
+Observed privacy-minimal evidence:
+
+- state: `verified_registry_read`;
+- OAuth scope: exact `https://www.googleapis.com/auth/calendar.readonly`;
+- registry read proven: true;
+- calendar count: 4;
+- provider content returned to caller: false;
+- provider content persisted: false;
+- provider content logged: false;
+- content trust: `untrusted`;
+- instruction authority: `none`;
+- external write authorized: false;
+- absence claim allowed: false;
+- schedule absence claim allowed: false;
+- connection id: `default`;
+- credential source: `local_env_file`;
+- secret values printed: false.
+
+After the live read, the operator shell was explicitly verified back at:
+
+- `JARVIS_OPERATION_MODE=halt`;
+- `JARVIS_ALLOW_NETWORK=false`.
+
+This closes the Calendar registry-connectivity gate only. It does not establish event/occurrence completeness, calendar-selection policy, schedule absence authority, World State mutation authority or any Calendar write authority.
+
 ## Negative-claim boundary
 
 Even a successful registry read has:
@@ -90,17 +121,16 @@ This gate does not authorize:
 
 Offline integration is accepted only after the repository verification gate is green on Ubuntu and Windows with network disabled and operation mode `halt`.
 
-The first actual provider-backed registry probe remains a separate explicit local action. After that proof, a second bounded design/review step should cover occurrence acquisition before any Calendar World State ingestion is executed live.
+The provider-backed registry probe has now been completed successfully. A second bounded design/review step must cover occurrence acquisition before any Calendar World State ingestion is executed live.
 
-Recommended live sequence:
+Recommended transition sequence from this point:
 
-1. verify the repository checkout is clean and current;
-2. bootstrap local OAuth using the exact read-only scope, if not already configured;
-3. switch only the probe process to `read_only + network=true`;
-4. run the registry connectivity probe;
-5. confirm that no provider content or secrets were printed or persisted;
-6. restore `halt + network=false` immediately;
-7. record the proof as registry connectivity evidence only.
+1. design a bounded occurrence acquisition contract with explicit time horizon, pagination limits and calendar-role policy;
+2. keep returned event content transient and privacy-minimal in the dry-run result;
+3. execute a separate local provider-backed occurrence dry-run only after its offline tests and hosted CI pass;
+4. restore `halt + network=false` immediately after the live read;
+5. treat the dry-run as acquisition evidence only;
+6. design and verify a disposable staged World State ingestion boundary before any production Calendar mutation.
 
 ## Current status
 
@@ -117,8 +147,11 @@ Current evidence state:
 - bounded credential env loader: integrated and hosted verified;
 - privacy-minimal registry connectivity probe: integrated and hosted verified;
 - negative-claim boundary tests: integrated and hosted verified;
-- live OAuth/provider registry proof: **not executed**;
+- local Calendar OAuth bootstrap: **verified**;
+- live OAuth/provider registry proof: **verified_registry_read**;
+- trusted registry count at proof time: **4**;
+- shell safety state after live read: **halt + network=false verified**;
 - occurrence acquisition live proof: **not started**;
 - Calendar World State live ingestion: **not started**.
 
-The next Calendar capability transition is therefore **not more implementation authority**. It is an explicitly approved local provider-backed registry probe under the existing read-only gate. A successful registry probe would prove connectivity only and would not authorize occurrence ingestion or World State mutation.
+The next Calendar capability transition is a bounded event/occurrence acquisition dry-run designed and tested offline first. That next transition still does not authorize World State mutation or Calendar writes.
