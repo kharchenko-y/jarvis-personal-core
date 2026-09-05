@@ -15,7 +15,7 @@ const message = {
   bodyText: "Please submit the seminar task by 20 September. Details: https://example.edu/task?token=secret&view=1",
 };
 
-test("normalizes a source-grounded deadline without retaining the email body", () => {
+test("normalizes a source-grounded deadline without retaining the email body or granting authority", () => {
   const commitment = normalizeAcademicEmailCommitment({
     account: "student@example.com",
     message,
@@ -32,7 +32,10 @@ test("normalizes a source-grounded deadline without retaining the email body", (
     },
   });
 
+  assert.equal(commitment.version, "academic-email-commitment-v1");
   assert.equal(commitment.kind, "deadline");
+  assert.equal(commitment.contentTrust, "untrusted");
+  assert.equal(commitment.instructionAuthority, "none");
   assert.equal(commitment.reviewState, "needs_review");
   assert.equal(commitment.taskCreated, false);
   assert.equal(commitment.externalWriteAuthorized, false);
