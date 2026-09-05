@@ -1,8 +1,13 @@
+import { canonicalJson, sha256 } from "../canonical.js";
 import {
   GMAIL_HEALTH_TYPE,
   GMAIL_RECEIPT_TYPE,
   GMAIL_WORLD_STATE_SCOPE,
   GMAIL_WORLD_STATE_SOURCE,
+  gmailHealthPromotable,
+  validateGmailCheckpoint,
+  validateGmailDurableEntity,
+  validateGmailHealthCheckpointConsistency,
 } from "./gmail-readonly-durable-state-contract.js";
 
 const HOUR = 3_600;
@@ -31,11 +36,25 @@ export function buildLocalGmailReadonlyReadModel({
   });
   const projection = store.getProjectionScope(identity);
   const checkpoint = store.getCheckpoint(identity);
-  const healthRows = store.getCurrentEntities({ ...identity, entityType: GMAIL_HEALTH_TYPE });
-  const receiptRows = store.getCurrentEntities({ ...identity, entityType: GMAIL_RECEIPT_TYPE });
+  const rows = store.getCurrentEntities(identity);
+  const healthRows = rows.filter((row) => row.entityType === GMAIL_HEALTH_TYPE);
+  const receiptRows = rows.filter((row) => row.entityType === GMAIL_RECEIPT_TYPE);
   const health = healthRows.length === 1 && isObject(healthRows[0]?.payload) ? healthRows[0].payload : null;
-  const freshness = evaluateGmailMorningFreshness({ projection, health, nowUnix, policy });
-  const healthLimitations = buildHealthLimitations({ projection, healthRows, health, freshness });
+  const contract = validateDurableSnapshot({ rows, projection, checkpoint, healthRows, health });
+  const trustedHealth = contract.valid ? health : null;
+  const freshness = evaluateGmailMorningFreshness({
+    projection,
+    health: trustedHealth,
+    nowUnix,
+    policy,
+  });
+  const healthLimitations = buildHealthLimitations({
+    projection,
+    healthRows,
+    health: trustedHealth,
+    freshness,
+    durableStateValid: contract.valid,
+  });
   const capabilityLimitations = Object.freeze([
     Object.freeze({
       source: "gmail",
@@ -43,7 +62,7 @@ export function buildLocalGmailReadonlyReadModel({
       message: "Gmail World State currently contains privacy-minimal delivery receipts and health only; message semantics cannot become tasks, deadlines or announcements.",
     }),
   ]);
-  const coverageLimitations = buildCoverageLimitations(health);
+  const coverageLimitations = buildCoverageLimitations(trustedHealth);
 
   return Object.freeze({
     version: "gmail-readonly-read-model-v1",
@@ -51,17 +70,19 @@ export function buildLocalGmailReadonlyReadModel({
     projection,
     checkpoint,
     freshness,
-    receiptCount: receiptRows.length,
-    healthState: safeHealthState(health?.state),
-    lastSuccessfulPollUnix: optionalUnix(health?.lastSuccessfulPollUnix),
-    checkedAtUnix: optionalUnix(health?.checkedAtUnix),
-    currentPollMatchedMessages: nonNegativeIntegerOrZero(health?.matchedMessages),
-    currentPollAcquiredMessages: nonNegativeIntegerOrZero(health?.acquiredMessages),
-    currentPollDuplicateProviderIds: nonNegativeIntegerOrZero(health?.duplicateProviderIds),
-    zeroMatchingMessages: health?.zeroMatchingMessages === true,
-    scopeComplete: health?.scopeComplete === true,
-    coverageClaim: health?.coverageClaim === policy.coverageClaim ? policy.coverageClaim : null,
-    forwardingState: safeForwardingState(health?.forwardingState),
+    durableStateValid: contract.valid,
+    contractFailureCodes: contract.failureCodes,
+    receiptCount: contract.valid ? receiptRows.length : null,
+    healthState: safeHealthState(trustedHealth?.state),
+    lastSuccessfulPollUnix: optionalUnix(trustedHealth?.lastSuccessfulPollUnix),
+    checkedAtUnix: optionalUnix(trustedHealth?.checkedAtUnix),
+    currentPollMatchedMessages: optionalNonNegativeInteger(trustedHealth?.matchedMessages),
+    currentPollAcquiredMessages: optionalNonNegativeInteger(trustedHealth?.acquiredMessages),
+    currentPollDuplicateProviderIds: optionalNonNegativeInteger(trustedHealth?.duplicateProviderIds),
+    zeroMatchingMessages: trustedHealth ? trustedHealth.zeroMatchingMessages === true : null,
+    scopeComplete: trustedHealth ? trustedHealth.scopeComplete === true : null,
+    coverageClaim: trustedHealth?.coverageClaim === policy.coverageClaim ? policy.coverageClaim : null,
+    forwardingState: safeForwardingState(trustedHealth?.forwardingState),
     semanticContentAvailable: false,
     semanticRecognitionAuthorized: false,
     contentTrust: "untrusted",
@@ -100,8 +121,53 @@ export function evaluateGmailMorningFreshness({ projection, health, nowUnix, pol
   });
 }
 
-function buildHealthLimitations({ projection, healthRows, health, freshness }) {
+function validateDurableSnapshot({ rows, projection, checkpoint, healthRows, health }) {
+  const failures = new Set();
+  if (!projection || !["verified", "stale"].includes(projection.status)
+    || typeof projection.lastCompleteRunId !== "string" || projection.lastCompleteRunId.length === 0
+    || !isTimestamp(projection.updatedAt)) {
+    failures.add("projection_invalid");
+  }
+
+  const checkpointResult = validateGmailCheckpoint(checkpoint);
+  for (const code of checkpointResult.failures) failures.add(code);
+
+  for (const row of rows) {
+    if (!row || typeof row !== "object"
+      || typeof row.contentHash !== "string"
+      || !isObject(row.payload)
+      || sha256(canonicalJson(row.payload)) !== row.contentHash) {
+      failures.add("entity_content_hash_invalid");
+    }
+    if (row?.verificationStatus !== "verified") failures.add("entity_contract_invalid");
+    for (const code of validateGmailDurableEntity(row)) failures.add(code);
+  }
+
+  if (healthRows.length !== 1) failures.add("health_entity_count_invalid");
+  if (health && checkpointResult.valid && projection && ["verified", "stale"].includes(projection.status)) {
+    for (const code of validateGmailHealthCheckpointConsistency({
+      health,
+      healthRow: healthRows[0],
+      checkpoint,
+      projection,
+    })) failures.add(code);
+  }
+  if (!health || !gmailHealthPromotable(health)) failures.add("health_not_promotable");
+
+  return Object.freeze({
+    valid: failures.size === 0,
+    failureCodes: Object.freeze([...failures].sort()),
+  });
+}
+
+function buildHealthLimitations({ projection, healthRows, health, freshness, durableStateValid }) {
   const limitations = [];
+  if (!durableStateValid) {
+    limitations.push(limitation(
+      "gmail_durable_state_invalid",
+      "Gmail durable state failed its privacy, integrity, checkpoint or health contract and cannot be treated as verified source health.",
+    ));
+  }
   if (!projection || projection.status === "uninitialized") {
     limitations.push(limitation("gmail_projection_uninitialized", "Gmail World State has not been verified yet."));
   } else if (projection.status === "stale") {
@@ -111,10 +177,10 @@ function buildHealthLimitations({ projection, healthRows, health, freshness }) {
   }
   if (healthRows.length !== 1) {
     limitations.push(limitation("gmail_health_entity_count_invalid", "Exactly one Gmail acquisition health entity is required for bounded source health."));
-  } else if (!health || health.state !== "healthy") {
+  } else if (durableStateValid && (!health || health.state !== "healthy")) {
     limitations.push(limitation("gmail_health_not_healthy", "The latest durable Gmail acquisition health is not healthy."));
   }
-  if (health && health.scopeComplete !== true) {
+  if (durableStateValid && health && health.scopeComplete !== true) {
     limitations.push(limitation("gmail_scope_incomplete", "The latest Gmail query scope was not completely acquired."));
   }
   if (freshness.state === "expired") {
@@ -160,10 +226,14 @@ function optionalUnix(value) {
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
-function nonNegativeIntegerOrZero(value) {
-  return Number.isInteger(value) && value >= 0 ? value : 0;
+function optionalNonNegativeInteger(value) {
+  return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isTimestamp(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
