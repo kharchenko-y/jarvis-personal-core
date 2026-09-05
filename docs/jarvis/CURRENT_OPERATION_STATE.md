@@ -2,16 +2,17 @@
 
 Updated: **2026-09-06**
 
-This is the highest-precedence compact operational handoff for the primary Jarvis development chat. It overrides older status/next-step statements when they conflict. Immutable proof documents remain authoritative for evidence they record.
+This is the highest-precedence compact operational handoff for the primary Jarvis development chat. It overrides older status/next-step statements when they conflict. Immutable proof documents remain authoritative for the evidence they record.
 
 ## Repository
 
 - Repository: `MarilynMonroe11/jarvis-personal-core`
 - Canonical branch: `main`
 - Latest fully hosted-verified runtime merge: `1900063aaf9b9ea3e1166efa2593c51579d849fe` (PR #12 Gmail first-live operator gate)
-- Latest canonical main pulled before real Gmail stage: `5e515c6608846d3f3c6c115ca5d9fc7c791bf0eb`
+- First real Gmail staged proof merge: `fc917e3485789e2f4dbd495d20bb62801c3c7aed`
 - PR #12 pre-merge CI `33990697988`: Ubuntu pass, Windows pass
 - PR #12 post-merge CI `33990861139`: Ubuntu pass, Windows pass
+- Gmail staged-proof post-merge CI `33993035816`: Ubuntu pass, Windows pass
 - Local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
 ## Canonical production World State
@@ -55,7 +56,7 @@ Calendar ↔ Moodle ↔ manual academic correlation is integrated. Identity rema
 
 ### PR #8 — production promotion gate
 
-Integrated and hosted-verified, but **not yet applied to the real Gmail stage**.
+Integrated and hosted-verified.
 
 - verified source backup
 - stage-derived candidate
@@ -114,27 +115,11 @@ Protocol:
 
 **Do not rerun the first Gmail provider-backed stage merely because chat context is missing.**
 
-User explicitly approved the first real Gmail staged read, and the repository-owned PR #12 operator gate was executed successfully against a fresh disposable stage derived from the canonical production World State.
-
 Immutable proof:
 
 `docs/jarvis/proofs/GMAIL_STAGED_WORLD_STATE_LIVE_PROOF_2026-09-06.md`
 
-Preflight evidence:
-
-- status: `staged_snapshot_verified`
-- source replay matched: true
-- stage replay matched: true
-- replay digest match: true
-- non-Gmail durable state unchanged: true
-- schema: 3
-- active locks: 0
-- network used: false
-- credentials loaded: false
-- production World State mutated: false
-- structural counts before Gmail stage: runs 36, events 364, checkpoints 20, currentEntities 319, projectionScopes 20, scopeCommits 28, scopeCommitMembers 539, staleProjectionScopes 0
-
-First real bounded Gmail staged evidence:
+Verified real staged evidence:
 
 - status: `verified_stage_evidence`
 - source account: `gmail.8bd6868c905077d10772a7d9`
@@ -148,73 +133,102 @@ First real bounded Gmail staged evidence:
 - health state: `healthy`
 - zero matching messages: false
 - scope complete: true
-- projection status: `verified`
 - stage replay digest: `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
 - source World State unchanged: true
 - non-Gmail durable state unchanged: true
 - SQLite integrity: `ok`
 - schema: 3
 - active locks: 0
-- checkpoint present/valid: true/true
-- query contract bound: true
-- bootstrap provenance present: true
-- projection valid: true
-- replay eligible: true
-- verification lineage valid: true
+- checkpoint/query/bootstrap/projection/replay lineage: verified
 - failure codes: empty
+- provider content persisted only to disposable stage
+- no raw body/HTML/headers/addresses/URLs persisted
+- attachments not downloaded
+- content trust `untrusted`; instruction authority `none`
+- external/Gmail/production write authority: false/false/false
+- stage promotion authority: false
+- Gmail-global / Teams absence authority: false/false
+- final parent shell: `halt + network=false`
 
-Privacy / authority remained bounded:
+## Gmail production-promotion preflight — COMPLETED
 
-- provider content persisted to disposable stage: true
-- provider content persisted to production: false
-- raw body/HTML/headers/addresses/URLs: not persisted
-- attachments: not downloaded
-- provider content returned/logged: false/false
-- content trust: `untrusted`
-- instruction authority: `none`
-- external/Gmail/production writes authorized: false/false/false
-- stage promotion authorized: false
-- Gmail-global absence authority: false
-- Teams absence authority: false
-- parent environment mutation attempted: false
-- secret values printed: false
+**Do not recreate the promotion preflight merely because chat context is missing.**
 
-Final parent shell state was verified:
+Immutable proof:
 
-- `JARVIS_OPERATION_MODE=halt`
-- `JARVIS_ALLOW_NETWORK=false`
+`docs/jarvis/proofs/GMAIL_PRODUCTION_PROMOTION_PREFLIGHT_PROOF_2026-09-06.md`
 
-### Retained disposable stage
+The retained real Gmail stage was independently re-verified immediately before promotion preparation:
 
-The real Gmail disposable stage and `.gmail-stage.json` manifest were retained under local `data\stages` as instructed. The exact path was intentionally not printed in privacy-minimal operator evidence.
+- status: `verified_stage_evidence`
+- source account: `gmail.8bd6868c905077d10772a7d9`
+- stage replay digest unchanged: `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
+- Gmail verifier status: `verified_promotable`
+- source World State unchanged: true
+- non-Gmail durable state unchanged: true
+- integrity `ok`, schema 3, active locks 0
+- checkpoint/query/bootstrap/projection/replay lineage valid
+- network/credentials/provider client absent
+- all write/promotion/absence authorities false
 
-If the current PowerShell session still exists, reuse its exact `$stage` value. If not, do **not** guess by filename alone: locate candidate `gmail-first-live-*.sqlite` + manifest pairs and run the repository verifier/preflight binding before using one.
+Promotion preflight result:
+
+- status: `promotion_candidate_verified`
+- source account: `gmail.8bd6868c905077d10772a7d9`
+- entity/receipt/health counts: 5 / 4 / 1
+- health state: `healthy`
+- zero matching messages: false
+- source/stage/backup/candidate replay matched: true
+- source↔backup digest match: true
+- stage↔candidate digest match: true
+- Gmail evidence digest match: true
+- non-Gmail durable state unchanged: true
+- production backup created: true
+- promotion candidate created: true
+- promotion manifest created: true
+- source/candidate integrity: `ok` / `ok`
+- source/candidate active locks: 0 / 0
+- network/provider/credentials: false/false/false
+- production World State mutated: false
+- promotion apply authority: false
+- Gmail-global / Teams absence authority: false/false
+
+Retained local promotion artifacts under `data\stages`:
+
+- backup: `gmail-production-backup-20260906-002718.sqlite`
+- candidate: `gmail-production-candidate-20260906-002718.sqlite`
+- manifest: `gmail-production-candidate-20260906-002718.sqlite.gmail-promotion.json`
 
 ## Exact next operation
 
-Next gate is **offline Gmail production-promotion preflight only**.
+Next gate is **offline Gmail production promotion APPLY + independent verification** using the already-created promotion manifest.
 
-Do not perform another Gmail provider read. Do not promote in the same command as preflight.
+No additional Gmail provider read is required or authorized by this step.
 
 Required boundary:
 
 - parent `JARVIS_OPERATION_MODE=halt`
 - parent `JARVIS_ALLOW_NETWORK=false`
 - no Gmail credential variables in process env
-- no external-write flags
-- exact retained verified Gmail stage + manifest
-- canonical production source unchanged since stage proof
+- no external-write flags with truthy values
+- use the exact retained promotion manifest from the verified preflight
+- do not recreate stage/preflight artifacts
 
-Next sequence:
+Apply sequence:
 
-1. identify the exact retained verified Gmail stage without guessing;
-2. run the repository-owned Gmail production-promotion **prepare/preflight** CLI offline;
-3. require stage evidence still `verified_promotable`, source unchanged, non-Gmail durable state unchanged, integrity `ok`, schema 3, active locks 0;
-4. create/verify backup and candidate only as allowed by the existing protocol;
-5. review promotion preflight evidence;
-6. **do not run `--apply` until that preflight evidence has been reviewed as a separate decision**.
+1. pull current `main`; require clean working tree;
+2. keep shell `halt + network=false` and remove Gmail credential variables;
+3. resolve the exact retained promotion manifest created by the successful preflight;
+4. run `apply-gmail-readonly-production-promotion.js --manifest <exact manifest> --apply`;
+5. the implementation must re-verify source/stage/backup/candidate replay, non-Gmail digest, Gmail evidence, integrity and WAL conditions before swap;
+6. candidate is installed only after all checks pass;
+7. post-swap verification must return `verified_production_gmail_state`;
+8. if apply fails after swap begins, automatic rollback must restore and verify the original production World State;
+9. after successful apply, run `verify-gmail-readonly-production-promotion.js --manifest <same manifest>` independently;
+10. retain backup, stage evidence, promotion manifest, and rollback archive;
+11. then run the production Gmail → Morning Shadow verifier before claiming Gmail is consumed by production Morning Shadow.
 
-No provider/network access is required for promotion preflight.
+Do not perform a new provider read as part of apply or verification.
 
 ## Authority state
 
@@ -224,7 +238,8 @@ Standing development authority covers repository work and bounded local Jarvis d
 - bounded local Jarvis World State development mutations: authorized subject to verified gates
 - first real Gmail staged provider read: completed under explicit approval
 - repeat Gmail provider read: not authorized by this proof; do not rerun without a new reason/decision
-- Gmail production promotion: not yet executed; separate gate/preflight review required
+- Gmail production-promotion preflight: completed successfully
+- Gmail production promotion apply: next bounded local mutation under standing development authority
 - Google Calendar writes: not authorized
 - Gmail/Moodle/Teams/M365 external writes: not authorized
 - broader OAuth scopes: not authorized
@@ -233,8 +248,7 @@ Standing development authority covers repository work and bounded local Jarvis d
 
 ## Other pending areas
 
-- Gmail offline production-promotion preflight: next
-- Gmail production promotion: after verified preflight review
+- Gmail production promotion apply + independent verifier: next
 - Gmail production Morning Shadow verifier: after successful production promotion
 - manual ATDS/ISDB commitment local apply: pending
 - Teams/M365 live ingestion: not started; current partial paths remain non-authoritative
