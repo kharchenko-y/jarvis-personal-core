@@ -1,4 +1,7 @@
-import { fingerprintEmailSemanticCandidate } from "./email-semantic-review.js";
+import {
+  normalizeEmailSemanticReviewDecision,
+  resolveEmailSemanticReview,
+} from "./email-semantic-review.js";
 
 const SOURCE_TYPES = new Set(["teams", "calendar", "email", "manual", "local_file", "moodle"]);
 
@@ -103,7 +106,7 @@ export function createCourseExternalRefs({
   }
   for (const reviewedItem of emailCommitments) {
     const item = requireReviewedEmailCorrelationInput(reviewedItem);
-    const key = item.candidateKey || item.noticeKey;
+    const key = item.candidateKey;
     refs.push({
       refKey: `email:${requiredKey(key, "email candidate key")}`,
       sourceType: "email",
@@ -127,14 +130,39 @@ export function normalizeCourseName(value) {
 }
 
 function requireReviewedEmailCorrelationInput(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || !value.candidate || !value.review) {
-    throw new CorrelationError("Email candidate requires an explicit reviewed correlation wrapper", "email_semantic_review_required");
+  if (!value || typeof value !== "object" || Array.isArray(value) || !value.candidate || !value.reviewDecision) {
+    throw new CorrelationError("Email candidate requires an explicit review decision", "email_semantic_review_required");
   }
+
   const candidate = value.candidate;
-  const review = value.review;
-  if (review.version !== "email-semantic-review-resolution-v1"
-      || review.candidateFamily !== "academic_email_commitment"
-      || review.state !== "approved_for_correlation"
+  let decision;
+  try {
+    decision = normalizeEmailSemanticReviewDecision(value.reviewDecision);
+  } catch (error) {
+    throw new CorrelationError(
+      "Email review decision failed integrity validation",
+      error?.code === "email_semantic_review_integrity_mismatch"
+        ? "email_semantic_review_integrity_mismatch"
+        : "email_semantic_review_required",
+    );
+  }
+
+  const candidateKey = typeof candidate.candidateKey === "string" ? candidate.candidateKey : null;
+  if (!candidateKey || decision.candidateFamily !== "academic_email_commitment" || decision.candidateKey !== candidateKey) {
+    throw new CorrelationError("Email review does not target this academic commitment", "email_semantic_review_mismatch");
+  }
+
+  let review;
+  try {
+    review = resolveEmailSemanticReview({ candidate, reviewDecisions: [decision] });
+  } catch (error) {
+    throw new CorrelationError("Email candidate failed semantic review validation", error?.code || "email_semantic_review_required");
+  }
+
+  if (review.state === "stale_review") {
+    throw new CorrelationError("Email candidate changed after review", "email_semantic_review_stale");
+  }
+  if (review.state !== "approved_for_correlation"
       || review.semanticReferenceAuthorized !== true
       || review.academicCorrelationAuthorized !== true
       || review.externalWriteAuthorized !== false
@@ -146,19 +174,7 @@ function requireReviewedEmailCorrelationInput(value) {
       || review.instructionAuthority !== "none") {
     throw new CorrelationError("Email candidate is not authorized for academic correlation", "email_semantic_review_required");
   }
-  const candidateKey = candidate.candidateKey || candidate.noticeKey;
-  if (!candidateKey || review.candidateKey !== candidateKey) {
-    throw new CorrelationError("Email review does not target this candidate", "email_semantic_review_mismatch");
-  }
-  const currentFingerprint = fingerprintEmailSemanticCandidate(candidate);
-  if (review.candidateFingerprint !== currentFingerprint) {
-    throw new CorrelationError("Email candidate changed after review", "email_semantic_review_stale");
-  }
-  if (typeof review.reviewDecisionKey !== "string" || review.reviewDecisionKey.length === 0
-      || typeof review.reviewedBy !== "string" || review.reviewedBy.length === 0
-      || !Number.isInteger(review.reviewedUnix) || review.reviewedUnix < 0) {
-    throw new CorrelationError("Email review provenance is incomplete", "email_semantic_review_required");
-  }
+
   return candidate;
 }
 
