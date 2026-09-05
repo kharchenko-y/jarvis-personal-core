@@ -20,12 +20,12 @@ function verified(overrides = {}) {
   };
 }
 
-test("fresh verified source produces healthy bounded source record", () => {
+test("fresh verified source produces healthy bounded source record without source-level absence authority", () => {
   const result = deriveMorningSourceHealth({ sourceId: "moodle", nowUnix: NOW, input: verified() });
   assert.equal(result.status, "fresh_verified");
   assert.equal(result.ageSeconds, 300);
   assert.equal(result.refreshSucceeded, true);
-  assert.equal(result.absenceClaimAllowed, true);
+  assert.equal(result.absenceClaimAllowed, false);
   assert.equal(result.teamsAbsenceClaimAllowed, false);
 });
 
@@ -174,4 +174,9 @@ test("contradictory refresh states fail closed", () => {
     nowUnix: NOW,
     input: verified({ refreshSucceeded: true, refreshUnavailable: true }),
   }), /successful refresh/);
+  assert.throws(() => deriveMorningSourceHealth({
+    sourceId: "calendar",
+    nowUnix: NOW,
+    input: verified({ refreshAttempted: false, refreshSucceeded: true }),
+  }), /refreshAttempted=true/);
 });
