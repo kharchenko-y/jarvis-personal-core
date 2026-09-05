@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { canonicalJson, sha256 } from "../canonical.js";
+import { openReadOnlySnapshotGuard } from "../read-only-snapshot-guard.js";
 import { openReadOnlyStore } from "../read-only-store.js";
 import { verifyGmailReadonlyWorldState } from "./gmail-readonly-world-state-verifier.js";
 import { buildLocalMorningShadowReadModel } from "./morning-shadow-read-model.js";
@@ -21,16 +20,15 @@ export class MorningShadowGmailProductionVerificationError extends Error {
  * Verify that a fully verified/promotable production Gmail World State scope is
  * consumed by Morning Shadow only as privacy-minimal source health.
  *
- * The verifier opens World State through a read-only facade and compares the
+ * The verifier opens World State through read-only readers and compares the
  * Morning Shadow model with and without Gmail. Gmail is allowed to change only
  * source-health / overall-health surfaces; all semantic academic surfaces must
  * remain identical.
  *
- * A private storage fingerprint over the SQLite database plus any WAL/rollback
- * journal is sampled before, between and after the two independent read paths.
- * The fingerprint is never returned; only equality is exposed. This prevents a
- * concurrent durable change from silently binding verifier evidence to a later
- * Morning Shadow snapshot.
+ * A separate read-only SQLite transaction is held open across both independent
+ * read paths. PRAGMA data_version is checked on that same connection after the
+ * snapshot closes, so any concurrent SQLite commit during the verification
+ * window fails closed without treating empty WAL/SHM housekeeping as mutation.
  */
 export function verifyMorningShadowGmailProductionIntegration({
   dbPath,
@@ -48,148 +46,150 @@ export function verifyMorningShadowGmailProductionIntegration({
     throw new RangeError("horizonDays must be between 1 and 90");
   }
 
-  const storageBefore = storageEvidenceFingerprint(dbPath);
-  const worldStateVerification = verifyGmailReadonlyWorldState({ dbPath, account: gmailAccount });
-  assertWorldStateVerifierEvidence(worldStateVerification);
-  const storageAfterWorldStateVerifier = storageEvidenceFingerprint(dbPath);
-  assertStorageEvidenceStable(storageBefore, storageAfterWorldStateVerifier);
-
-  const store = openReadOnlyStore(dbPath);
-  let evidence;
+  const snapshotGuard = openReadOnlySnapshotGuard(dbPath);
   try {
-    const status = store.getStatus();
-    if (status.integrity !== "ok" || status.schemaVersion !== 3 || status.activeLocks !== 0) {
-      throw new MorningShadowGmailProductionVerificationError(
-        "Production World State is not safe for Morning Shadow verification",
-        "production_world_state_not_readable",
-      );
+    const worldStateVerification = verifyGmailReadonlyWorldState({ dbPath, account: gmailAccount });
+    assertWorldStateVerifierEvidence(worldStateVerification);
+
+    const store = openReadOnlyStore(dbPath);
+    let evidence;
+    try {
+      const status = store.getStatus();
+      if (status.integrity !== "ok" || status.schemaVersion !== 3 || status.activeLocks !== 0) {
+        throw new MorningShadowGmailProductionVerificationError(
+          "Production World State is not safe for Morning Shadow verification",
+          "production_world_state_not_readable",
+        );
+      }
+
+      const baseline = buildLocalMorningShadowReadModel({
+        store,
+        moodleAccount,
+        nowUnix,
+        horizonDays,
+      });
+      const integrated = buildLocalMorningShadowReadModel({
+        store,
+        moodleAccount,
+        gmailAccount,
+        nowUnix,
+        horizonDays,
+      });
+
+      const gmail = integrated.gmail;
+      const gmailHealth = integrated.morning?.sourceHealth?.gmail || null;
+      if (!gmail || gmail.version !== "gmail-readonly-read-model-v1" || !gmailHealth) {
+        throw new MorningShadowGmailProductionVerificationError(
+          "Gmail World State is not connected to the expected Morning Shadow health path",
+          "gmail_morning_shadow_unavailable",
+        );
+      }
+
+      const durableContractAligned = gmail.durableStateValid === true
+        && Array.isArray(gmail.contractFailureCodes)
+        && gmail.contractFailureCodes.length === 0
+        && gmail.receiptCount === worldStateVerification.receiptCount
+        && gmail.healthState === worldStateVerification.healthState
+        && gmail.zeroMatchingMessages === worldStateVerification.zeroMatchingMessages
+        && gmail.scopeComplete === worldStateVerification.scopeComplete;
+      if (!durableContractAligned) {
+        throw new MorningShadowGmailProductionVerificationError(
+          "Gmail read model disagrees with the full World State verifier",
+          "gmail_durable_contract_mismatch",
+        );
+      }
+
+      const authorityBounded = gmail.semanticContentAvailable === false
+        && gmail.semanticRecognitionAuthorized === false
+        && gmail.contentTrust === "untrusted"
+        && gmail.instructionAuthority === "none"
+        && gmail.absenceClaimAllowed === false
+        && gmail.teamsAbsenceClaimAllowed === false
+        && gmail.externalWriteAuthorized === false
+        && gmailHealth.absenceClaimAllowed === false
+        && gmailHealth.teamsAbsenceClaimAllowed === false;
+      if (!authorityBounded) {
+        throw new MorningShadowGmailProductionVerificationError(
+          "Gmail Morning Shadow authority boundary expanded",
+          "gmail_authority_boundary_mismatch",
+        );
+      }
+
+      const semanticSurfaceUnchanged = morningSemanticFingerprint(baseline.morning)
+        === morningSemanticFingerprint(integrated.morning);
+      if (!semanticSurfaceUnchanged) {
+        throw new MorningShadowGmailProductionVerificationError(
+          "Gmail changed Morning Shadow semantic academic output",
+          "gmail_semantic_surface_changed",
+        );
+      }
+
+      evidence = {
+        version: MORNING_SHADOW_GMAIL_PRODUCTION_VERIFIER_VERSION,
+        status: "verified_gmail_morning_shadow_health_integration",
+        sourceAccount: gmailAccount,
+        generatedAtUnix: nowUnix,
+        horizonDays,
+        morningShadowVersion: integrated.morning.version,
+        morningShadowReadModelVersion: integrated.version,
+        gmailReadModelVersion: gmail.version,
+        gmailWorldStateVerifierVersion: worldStateVerification.version,
+        gmailWorldStateVerifierStatus: worldStateVerification.status,
+        worldStateReplayEligible: worldStateVerification.replayEligible === true,
+        verificationLineageValid: worldStateVerification.verificationLineageValid === true,
+        checkpointValid: worldStateVerification.checkpointValid === true,
+        projectionValid: worldStateVerification.projectionValid === true,
+        durableContractAligned,
+        databaseIntegrity: status.integrity,
+        schemaVersion: status.schemaVersion,
+        activeLocks: status.activeLocks,
+        databaseReadOnly: store.databaseReadOnly === true && snapshotGuard.databaseReadOnly === true,
+        receiptCount: gmail.receiptCount,
+        healthState: gmail.healthState,
+        zeroMatchingMessages: gmail.zeroMatchingMessages,
+        scopeComplete: gmail.scopeComplete,
+        coverageClaim: gmail.coverageClaim,
+        gmailFreshnessPolicyId: gmail.freshness?.policyId || null,
+        gmailFreshnessState: gmail.freshness?.state || "unknown",
+        gmailLastVerifiedAtUnix: Number.isInteger(gmail.freshness?.lastVerifiedAtUnix)
+          ? gmail.freshness.lastVerifiedAtUnix
+          : null,
+        gmailAgeSeconds: Number.isInteger(gmail.freshness?.ageSeconds)
+          ? gmail.freshness.ageSeconds
+          : null,
+        gmailSourceHealthStatus: gmailHealth.status,
+        gmailSourceHealthFreshnessState: gmailHealth.freshnessState,
+        healthLimitationCodes: boundedLimitationCodes(gmail.healthLimitations),
+        capabilityLimitationCodes: boundedLimitationCodes(gmail.capabilityLimitations),
+        coverageLimitationCodes: boundedLimitationCodes(gmail.coverageLimitations),
+        sourceHealthLimitationCodes: boundedLimitationCodes(gmailHealth.limitations),
+        semanticSurfaceUnchanged,
+        semanticContentAvailable: false,
+        semanticRecognitionAuthorized: false,
+        contentTrust: "untrusted",
+        instructionAuthority: "none",
+        providerReadPerformed: false,
+        networkUsed: false,
+        providerClientInstantiated: false,
+        credentialsLoaded: false,
+        providerContentReturnedToOperator: false,
+        providerContentLogged: false,
+        productionWorldStateMutated: false,
+        externalWriteAuthorized: false,
+        gmailWriteAuthorized: false,
+        absenceClaimAllowed: false,
+        teamsAbsenceClaimAllowed: false,
+      };
+    } finally {
+      store.close();
     }
 
-    const baseline = buildLocalMorningShadowReadModel({
-      store,
-      moodleAccount,
-      nowUnix,
-      horizonDays,
-    });
-    const integrated = buildLocalMorningShadowReadModel({
-      store,
-      moodleAccount,
-      gmailAccount,
-      nowUnix,
-      horizonDays,
-    });
-
-    const gmail = integrated.gmail;
-    const gmailHealth = integrated.morning?.sourceHealth?.gmail || null;
-    if (!gmail || gmail.version !== "gmail-readonly-read-model-v1" || !gmailHealth) {
-      throw new MorningShadowGmailProductionVerificationError(
-        "Gmail World State is not connected to the expected Morning Shadow health path",
-        "gmail_morning_shadow_unavailable",
-      );
-    }
-
-    const durableContractAligned = gmail.durableStateValid === true
-      && Array.isArray(gmail.contractFailureCodes)
-      && gmail.contractFailureCodes.length === 0
-      && gmail.receiptCount === worldStateVerification.receiptCount
-      && gmail.healthState === worldStateVerification.healthState
-      && gmail.zeroMatchingMessages === worldStateVerification.zeroMatchingMessages
-      && gmail.scopeComplete === worldStateVerification.scopeComplete;
-    if (!durableContractAligned) {
-      throw new MorningShadowGmailProductionVerificationError(
-        "Gmail read model disagrees with the full World State verifier",
-        "gmail_durable_contract_mismatch",
-      );
-    }
-
-    const authorityBounded = gmail.semanticContentAvailable === false
-      && gmail.semanticRecognitionAuthorized === false
-      && gmail.contentTrust === "untrusted"
-      && gmail.instructionAuthority === "none"
-      && gmail.absenceClaimAllowed === false
-      && gmail.teamsAbsenceClaimAllowed === false
-      && gmail.externalWriteAuthorized === false
-      && gmailHealth.absenceClaimAllowed === false
-      && gmailHealth.teamsAbsenceClaimAllowed === false;
-    if (!authorityBounded) {
-      throw new MorningShadowGmailProductionVerificationError(
-        "Gmail Morning Shadow authority boundary expanded",
-        "gmail_authority_boundary_mismatch",
-      );
-    }
-
-    const semanticSurfaceUnchanged = morningSemanticFingerprint(baseline.morning)
-      === morningSemanticFingerprint(integrated.morning);
-    if (!semanticSurfaceUnchanged) {
-      throw new MorningShadowGmailProductionVerificationError(
-        "Gmail changed Morning Shadow semantic academic output",
-        "gmail_semantic_surface_changed",
-      );
-    }
-
-    evidence = {
-      version: MORNING_SHADOW_GMAIL_PRODUCTION_VERIFIER_VERSION,
-      status: "verified_gmail_morning_shadow_health_integration",
-      sourceAccount: gmailAccount,
-      generatedAtUnix: nowUnix,
-      horizonDays,
-      morningShadowVersion: integrated.morning.version,
-      morningShadowReadModelVersion: integrated.version,
-      gmailReadModelVersion: gmail.version,
-      gmailWorldStateVerifierVersion: worldStateVerification.version,
-      gmailWorldStateVerifierStatus: worldStateVerification.status,
-      worldStateReplayEligible: worldStateVerification.replayEligible === true,
-      verificationLineageValid: worldStateVerification.verificationLineageValid === true,
-      checkpointValid: worldStateVerification.checkpointValid === true,
-      projectionValid: worldStateVerification.projectionValid === true,
-      durableContractAligned,
-      databaseIntegrity: status.integrity,
-      schemaVersion: status.schemaVersion,
-      activeLocks: status.activeLocks,
-      databaseReadOnly: store.databaseReadOnly === true,
-      receiptCount: gmail.receiptCount,
-      healthState: gmail.healthState,
-      zeroMatchingMessages: gmail.zeroMatchingMessages,
-      scopeComplete: gmail.scopeComplete,
-      coverageClaim: gmail.coverageClaim,
-      gmailFreshnessPolicyId: gmail.freshness?.policyId || null,
-      gmailFreshnessState: gmail.freshness?.state || "unknown",
-      gmailLastVerifiedAtUnix: Number.isInteger(gmail.freshness?.lastVerifiedAtUnix)
-        ? gmail.freshness.lastVerifiedAtUnix
-        : null,
-      gmailAgeSeconds: Number.isInteger(gmail.freshness?.ageSeconds)
-        ? gmail.freshness.ageSeconds
-        : null,
-      gmailSourceHealthStatus: gmailHealth.status,
-      gmailSourceHealthFreshnessState: gmailHealth.freshnessState,
-      healthLimitationCodes: boundedLimitationCodes(gmail.healthLimitations),
-      capabilityLimitationCodes: boundedLimitationCodes(gmail.capabilityLimitations),
-      coverageLimitationCodes: boundedLimitationCodes(gmail.coverageLimitations),
-      sourceHealthLimitationCodes: boundedLimitationCodes(gmailHealth.limitations),
-      semanticSurfaceUnchanged,
-      semanticContentAvailable: false,
-      semanticRecognitionAuthorized: false,
-      contentTrust: "untrusted",
-      instructionAuthority: "none",
-      providerReadPerformed: false,
-      networkUsed: false,
-      providerClientInstantiated: false,
-      credentialsLoaded: false,
-      providerContentReturnedToOperator: false,
-      providerContentLogged: false,
-      productionWorldStateMutated: false,
-      externalWriteAuthorized: false,
-      gmailWriteAuthorized: false,
-      absenceClaimAllowed: false,
-      teamsAbsenceClaimAllowed: false,
-    };
-  } finally {
-    store.close();
+    const snapshotEvidence = snapshotGuard.verifyAndClose();
+    return Object.freeze({ ...evidence, ...snapshotEvidence });
+  } catch (cause) {
+    snapshotGuard.abortAndClose();
+    throw cause;
   }
-
-  const storageAfterMorningShadow = storageEvidenceFingerprint(dbPath);
-  assertStorageEvidenceStable(storageBefore, storageAfterMorningShadow);
-  return Object.freeze({ ...evidence, storageEvidenceUnchanged: true });
 }
 
 function assertWorldStateVerifierEvidence(evidence) {
@@ -230,45 +230,6 @@ function morningSemanticFingerprint(morning) {
     ...semanticSurface
   } = morning;
   return sha256(canonicalJson(semanticSurface));
-}
-
-function storageEvidenceFingerprint(dbPath) {
-  try {
-    const hash = createHash("sha256");
-    for (const [label, filePath] of [
-      ["database", dbPath],
-      ["wal", `${dbPath}-wal`],
-      ["rollback_journal", `${dbPath}-journal`],
-    ]) {
-      hash.update(label);
-      hash.update("\0");
-      if (!existsSync(filePath)) {
-        hash.update("absent");
-        hash.update("\0");
-        continue;
-      }
-      hash.update("present");
-      hash.update("\0");
-      hash.update(readFileSync(filePath));
-      hash.update("\0");
-    }
-    return hash.digest("hex");
-  } catch (cause) {
-    throw new MorningShadowGmailProductionVerificationError(
-      "Could not bind verifier reads to stable SQLite storage evidence",
-      "storage_evidence_unavailable",
-      cause,
-    );
-  }
-}
-
-function assertStorageEvidenceStable(expected, actual) {
-  if (expected !== actual) {
-    throw new MorningShadowGmailProductionVerificationError(
-      "World State storage changed during Gmail Morning Shadow verification",
-      "world_state_changed_during_verification",
-    );
-  }
 }
 
 function boundedLimitationCodes(limitations) {
