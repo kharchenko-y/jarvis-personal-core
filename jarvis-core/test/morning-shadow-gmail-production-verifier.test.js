@@ -99,6 +99,7 @@ test("verified Gmail production state enters Morning Shadow only as health and d
     assert.equal(result.verificationLineageValid, true);
     assert.equal(result.durableContractAligned, true);
     assert.equal(result.databaseReadOnly, true);
+    assert.equal(result.storageEvidenceUnchanged, true);
     assert.equal(before, after);
     assert.equal(result.receiptCount, 1);
     assert.equal(result.healthState, "healthy");
@@ -132,6 +133,7 @@ test("healthy zero-message poll remains bounded health evidence and never grants
     assert.equal(result.status, "verified_gmail_morning_shadow_health_integration");
     assert.equal(result.receiptCount, 1);
     assert.equal(result.zeroMatchingMessages, true);
+    assert.equal(result.storageEvidenceUnchanged, true);
     assert.equal(result.semanticSurfaceUnchanged, true);
     assert.equal(result.absenceClaimAllowed, false);
     assert.equal(result.teamsAbsenceClaimAllowed, false);
@@ -179,6 +181,7 @@ test("CLI emits bounded privacy-minimal verification evidence", async () => {
     const output = JSON.parse(result.stdout);
     assert.equal(output.status, "verified_gmail_morning_shadow_health_integration");
     assert.equal(output.databaseReadOnly, true);
+    assert.equal(output.storageEvidenceUnchanged, true);
     assert.equal(output.semanticSurfaceUnchanged, true);
     assert.equal(output.providerReadPerformed, false);
     assert.equal(output.networkUsed, false);
