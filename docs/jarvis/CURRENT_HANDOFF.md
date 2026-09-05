@@ -8,12 +8,13 @@ This file is the compact cross-chat handoff. A new primary Jarvis development ch
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - primary branch: `main`
-- current canonical runtime merge: `17a0d842615b99e6340e5cd4741087c348a49196`
+- current canonical runtime merge: `f1f95804cc5c8f2a16bd0a5f92273bb226d8b705`
 - PR #7 Gmail staged-first hardening merge: `20002c2582fa949e8c05ada7207aeadcece7bde1`
 - PR #8 Gmail production-promotion merge: `e2d7a18faa0e01ac42f11f1c1bd6aff4930f4797`
 - PR #9 Gmail health-only Morning Shadow merge: `17a0d842615b99e6340e5cd4741087c348a49196`
-- PR #9 pre-merge verification run: `33986643194`
-- PR #9 post-merge verification run: `33986809221`
+- PR #10 Gmail production → Morning Shadow independent verifier merge: `f1f95804cc5c8f2a16bd0a5f92273bb226d8b705`
+- PR #10 final pre-merge verification run: `33988285825`
+- PR #10 post-merge verification run: `33988388037`
 - Ubuntu / Node 22.16.0: pass
 - Windows / Node 22.16.0: pass
 - local Windows checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
@@ -235,6 +236,39 @@ Current contract:
 Important hosted-CI finding fixed before merge: the only red after the v5 model bump was a stale Calendar regression expectation (`morning-shadow-read-model-v4`); runtime logic was not weakened. The final branch and post-merge `main` both pass Ubuntu and Windows.
 
 **This integration does not mean Gmail has been staged or promoted locally.** It only defines how already-verified future production Gmail World State may be consumed safely.
+
+## Gmail production → Morning Shadow independent verifier — integrated
+
+PR #10 is merged at `f1f95804cc5c8f2a16bd0a5f92273bb226d8b705`.
+
+Hosted proof:
+
+- final pre-merge head `04631626f372f86ef68fa6e8ac215f34dbc71cf5`
+- final pre-merge run `33988285825`: Ubuntu pass, Windows pass
+- post-merge `main` run `33988388037`: Ubuntu pass, Windows pass
+
+Runbook:
+
+`docs/jarvis/GMAIL_MORNING_SHADOW_PRODUCTION_VERIFIER.md`
+
+Current verifier contract:
+
+1. offline boundary requires `halt + network=false`, no provider credentials and no external-write flags before SQLite-backed verifier imports;
+2. the full Gmail World State verifier must first return `verified_promotable` with valid checkpoint, projection, replay eligibility and verification lineage;
+3. Morning Shadow then reads the same configured production database through a true read-only facade with no migrations, WAL-mode configuration, directory creation or write API;
+4. Morning Shadow is built with Gmail and without Gmail; the semantic academic surface must be identical, while only source-health / overall-health may differ;
+5. a separate read-only SQLite snapshot guard stays open across the independent full-verifier and Morning Shadow reads;
+6. the guard materializes a read transaction and checks `PRAGMA data_version` on the same connection before and after the bounded verification window;
+7. any concurrent SQLite commit fails closed as `world_state_changed_during_verification`;
+8. successful evidence reports `snapshotConsistencyVerified=true` and `concurrentCommitDetected=false`;
+9. Gmail semantic content remains unavailable, semantic recognition unauthorized, provider content untrusted, instruction authority none, and all Gmail/Teams absence/write authority false;
+10. privacy-minimal operator evidence exposes bounded counts/health/freshness/limitation codes only;
+11. synthetic regression performs a real commit through a second SQLite connection and requires fail-closed detection;
+12. successful regression also verifies the main SQLite file SHA256 is unchanged by the verifier flow.
+
+Important CI finding: an earlier hardening attempt fingerprinted DB + WAL + rollback journal and failed on both hosted OSes because a read-only Node SQLite connection to a WAL-mode database can legitimately create an empty `-wal` and `-shm`. The main database bytes were not the issue. The final contract therefore does **not** claim sidecar byte immutability; it proves a stable SQLite verification snapshot with no detected concurrent SQLite commit. WAL/SHM are not simply ignored as a race defense.
+
+**This verifier has not been run against real Gmail production state because no real Gmail stage or promotion exists yet.**
 
 ## Exact next local Gmail gate
 
