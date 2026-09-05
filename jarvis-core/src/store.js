@@ -387,7 +387,7 @@ export function openStore(dbPath) {
       SET status = 'stale', updated_at = ?
       WHERE source_type = ? AND source_account = ? AND scope = ?
     `).run(updatedAt, sourceType, sourceAccount, scope),
-    commitCompleteScope: ({ runId, sourceType, sourceAccount, scope, observedAt, cursor, events }) => {
+    commitCompleteScope: ({ runId, sourceType, sourceAccount, scope, observedAt, cursor, events, finalizeRun = null }) => {
       db.exec("BEGIN IMMEDIATE");
       try {
         const insertObservation = db.prepare(`
@@ -538,8 +538,28 @@ export function openStore(dbPath) {
             updated_at = excluded.updated_at
         `).run(sourceType, sourceAccount, scope, JSON.stringify(cursor), runId, observedAt);
 
+        const stats = { inserted, duplicates, changed, restored, removed };
+        if (finalizeRun !== null) {
+          if (!finalizeRun || typeof finalizeRun.finishedAt !== "string" || typeof finalizeRun.lockKey !== "string") {
+            throw new TypeError("Atomic run finalization requires finishedAt and lockKey");
+          }
+          const finalized = db.prepare(`
+            UPDATE automation_run
+            SET status = 'verified', finished_at = ?, error_code = NULL, stats_json = ?
+            WHERE id = ? AND status = 'attempted'
+          `).run(finalizeRun.finishedAt, JSON.stringify(stats), runId);
+          if (Number(finalized.changes) !== 1) {
+            throw new Error("Verified run could not be atomically finalized");
+          }
+          const released = db.prepare("DELETE FROM ingestion_lock WHERE lock_key = ? AND run_id = ?")
+            .run(finalizeRun.lockKey, runId);
+          if (Number(released.changes) !== 1) {
+            throw new Error("Ingestion lock could not be atomically released");
+          }
+        }
+
         db.exec("COMMIT");
-        return { inserted, duplicates, changed, restored, removed };
+        return { ...stats, runFinalized: finalizeRun !== null };
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;

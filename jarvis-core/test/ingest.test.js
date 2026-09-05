@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { runIngestion } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
@@ -73,6 +74,10 @@ test("identical complete reads are idempotent and refresh one projection", async
       activeLocks: 0,
     },
   );
+  assert.equal(fixture.store.getRun(first.runId).status, "verified");
+  assert.ok(fixture.store.getRun(first.runId).finished_at);
+  assert.equal(fixture.store.getRun(second.runId).status, "verified");
+  assert.equal(fixture.store.getStatus().activeLocks, 0);
 });
 
 test("changed content creates a new observation and replaces current state", async (t) => {
@@ -193,14 +198,58 @@ test("a concurrent trigger for the same source scope is blocked", async (t) => {
   assert.equal(fixture.store.countCurrentEntities(), 1);
 });
 
+test("run finalization failure rolls back scope state checkpoint commit and lock atomically", async (t) => {
+  const fixture = createFixture(t);
+  let version = 1;
+  const adapter = fakeAdapter(async () => complete([
+    { entityType: "course", entityKey: "1", payload: { version } },
+  ]));
+  const args = ingestionArgs(fixture, adapter, "courses");
+  const first = await runIngestion(args);
+  const checkpointBefore = fixture.store.getCheckpoint(scopeIdentity(fixture));
+  const entityBefore = currentEntities(fixture)[0];
+  const eventsBefore = fixture.store.countEvents();
+  const commitsBefore = fixture.store.countScopeCommits();
+
+  const faultDb = new DatabaseSync(fixture.dbPath);
+  faultDb.exec(`
+    CREATE TRIGGER synthetic_fail_verified_run
+    BEFORE UPDATE OF status ON automation_run
+    WHEN NEW.status = 'verified'
+    BEGIN
+      SELECT RAISE(ABORT, 'synthetic verified-run finalization failure');
+    END;
+  `);
+  faultDb.close();
+
+  version = 2;
+  await assert.rejects(
+    () => runIngestion(args),
+    (error) => error?.name === "IngestionError" && error?.code === "ERR_SQLITE_ERROR",
+  );
+
+  assert.equal(fixture.store.countEvents(), eventsBefore);
+  assert.equal(fixture.store.countScopeCommits(), commitsBefore);
+  assert.deepEqual(fixture.store.getCheckpoint(scopeIdentity(fixture)), checkpointBefore);
+  const entityAfter = currentEntities(fixture)[0];
+  assert.deepEqual(entityAfter.payload, entityBefore.payload);
+  assert.equal(entityAfter.lastEventId, entityBefore.lastEventId);
+  assert.equal(entityAfter.lastRunId, entityBefore.lastRunId);
+  assert.equal(scopeState(fixture).status, "stale");
+  assert.equal(scopeState(fixture).lastCompleteRunId, first.runId);
+  assert.equal(fixture.store.getStatus().activeLocks, 0);
+  assert.equal(fixture.store.getStatus().latestRun.status, "failed");
+});
+
 function createFixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-core-test-"));
-  const store = openStore(path.join(directory, "state.sqlite"));
+  const dbPath = path.join(directory, "state.sqlite");
+  const store = openStore(dbPath);
   t.after(() => {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });
   });
-  return { store };
+  return { store, dbPath };
 }
 
 function ingestionArgs(fixture, adapter, scope) {
