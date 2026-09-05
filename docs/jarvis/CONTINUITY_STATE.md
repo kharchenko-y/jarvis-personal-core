@@ -4,16 +4,16 @@
 project: Jarvis
 updated_at: 2026-09-05
 phase: Phase 3 academic shadow operation / maximum-context expansion
-status: calendar_staged_world_state_live_verified_production_promotion_gate_next
+status: gmail_morning_shadow_production_verifier_integrated_real_gmail_stage_next
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
-  verified_code_baseline_commit: 3797b6e8034e61d00098af05134193bfb2010691
+  verified_code_baseline_commit: f1f95804cc5c8f2a16bd0a5f92273bb226d8b705
   windows_path: C:\\Users\\Yaroslav\\Downloads\\Jarvis-Phase1\\Jarvis_Phase1_Checkpoint
 
 verified_code_baseline:
   hosted_ci:
-    workflow_run_id: 33963437349
+    workflow_run_id: 33988388037
     ubuntu: pass
     windows: pass
   safety:
@@ -51,7 +51,7 @@ verified_world_state:
   operation_mode: halt
   allow_network: false
   verifier_exit_code: 0
-  note: this remains the trusted historical production World State; the verified Calendar stage is evidence only and has not been promoted.
+  note: this remains the trusted historical production World State; verified Calendar/Gmail architecture or staged evidence never implies a production mutation.
 
 level2_self_hosted_world_state:
   status: previously_verified_live
@@ -303,6 +303,43 @@ email:
     provider_backed_stage_execution: ready_but_not_executed
     explicit_user_approval_required: true
     production_world_state_write_authorized: false
+  production_promotion_gate:
+    status: integrated_and_hosted_verified_not_executed_locally
+    merge_commit: e2d7a18faa0e01ac42f11f1c1bd6aff4930f4797
+    protocol: docs/jarvis/GMAIL_PRODUCTION_PROMOTION_PROTOCOL.md
+    requires_verified_stage_evidence: true
+    provider_read_performed: false
+    explicit_apply_required: true
+    rollback_verified: true
+  morning_shadow_health_consumption:
+    status: integrated_and_hosted_verified
+    merge_commit: 17a0d842615b99e6340e5cd4741087c348a49196
+    read_model_version: morning-shadow-read-model-v5
+    semantic_content_available: false
+    semantic_recognition_authorized: false
+    absence_claim_allowed: false
+    teams_absence_claim_allowed: false
+  morning_shadow_production_verifier:
+    status: integrated_and_hosted_verified_not_executed_on_real_gmail_state
+    merge_commit: f1f95804cc5c8f2a16bd0a5f92273bb226d8b705
+    pre_merge_ci: 33988285825
+    post_merge_ci: 33988388037
+    runbook: docs/jarvis/GMAIL_MORNING_SHADOW_PRODUCTION_VERIFIER.md
+    full_gmail_verifier_required: verified_promotable
+    database_read_only: true
+    snapshot_guard: sqlite_read_only_transaction_data_version
+    concurrent_sqlite_commit: fail_closed_world_state_changed_during_verification
+    success_snapshot_consistency_verified: true
+    success_concurrent_commit_detected: false
+    raw_wal_sidecar_byte_immutability_claimed: false
+    semantic_surface_must_remain_unchanged: true
+    provider_read_performed: false
+    network_used: false
+    credentials_loaded: false
+    external_write_authorized: false
+    gmail_write_authorized: false
+    absence_claim_allowed: false
+    teams_absence_claim_allowed: false
   authoritative_world_state_ingestion: not_started
   production_checkpoint_persistence: not_started
   absence_claim_allowed: false
@@ -364,23 +401,27 @@ verification_policy:
   - A healthy bounded Gmail zero poll never proves global email absence or Teams absence.
   - A successful Calendar registry read proves connectivity only; it never proves event or schedule completeness.
   - A successful Calendar staged-first World State proof is evidence only; it never authorizes production promotion.
+  - Gmail Morning Shadow health integration never grants semantic recognition, absence authority or write authority.
+  - Gmail production Morning Shadow verification requires the full promotable Gmail verifier plus a stable read-only SQLite snapshot with no detected concurrent commit.
+  - Empty WAL/SHM coordination files created by read-only SQLite access are not themselves durable World State mutation evidence.
 
 next:
-  - Design and offline-verify a Google Calendar production promotion gate that binds the trusted production source, verified stage, exact Calendar scope delta and a fresh production backup.
-  - Promotion must use halt/network=false only, perform no provider read, preserve all non-Calendar scopes, and fail closed if source or stage changed after the verified staged proof.
-  - Do not execute production Calendar promotion until the promotion gate is hosted-verified and the user explicitly approves that separate mutation.
-  - After Calendar production promotion is separately verified, integrate Calendar into Morning Shadow with source-role policy and conflict handling before treating it as authoritative schedule context.
-  - After explicit user approval, create a fresh disposable World State stage with the repository-owned preflight and execute exactly one bounded Gmail receipt ingestion against the stage only.
-  - Immediately restore halt/network=false and require Gmail offline verifier verificationLineageValid=true, SQLite integrity ok, active locks 0, exact Gmail scope delta, checkpoint/query-contract binding, privacy allowlist, and replay matched=true.
-  - Treat successful staged Gmail ingestion as evidence only; do not promote to the historical production World State without a separate explicit decision.
-  - Preserve false absence claims: a healthy Gmail path does not prove complete Teams or forwarded VU Outlook coverage.
+  - Pull the current main locally and confirm a clean tree before any real Gmail World State operation.
+  - After explicit user approval, create a fresh disposable Gmail World State stage from the trusted root data/smoke-fallback.sqlite using the repository-owned preflight; do not overwrite an existing stage or manifest.
+  - Execute exactly one bounded provider-backed Gmail receipt ingestion against that stage only in read_only + network=true, restoring the parent shell to halt/network=false in finally.
+  - Immediately require the independent Gmail offline stage verifier: verificationLineageValid=true, SQLite integrity ok, active locks 0, exact Gmail scope delta, checkpoint/query-contract binding, privacy allowlist, non-Gmail durable digest preserved, and replay matched=true.
+  - Treat successful staged Gmail ingestion as evidence only; do not promote to production in the same step.
+  - Only after staged evidence is separately reviewed, use the already-hosted-verified offline Gmail production promotion gate as its own explicit apply decision.
+  - Only after a real verified promotion, run the Gmail → Morning Shadow production verifier and require snapshotConsistencyVerified=true, concurrentCommitDetected=false and semanticSurfaceUnchanged=true.
+  - Preserve false absence claims throughout: healthy or zero Gmail results do not prove complete Gmail-global, Teams or forwarded VU Outlook absence.
+  - Calendar production-promotion architecture remains pending; when resumed it must preserve all non-Calendar scopes, use halt/network=false only, fail closed on source/stage drift and require a separate explicit mutation decision.
   - Import confirmed manual ATDS/ISDB commitments through the explicit local apply gate.
   - Keep Level 3 bounded to named operations; any future operation must receive its own schema, authority, privacy and side-effect review.
 
 do_not_repeat:
   - Do not recreate the Google Cloud project, OAuth consent screen or Desktop OAuth client before checking continuity and the existing local credential filenames.
   - Do not recreate or rerun the first Calendar disposable stage proof unless a specific new reason requires a fresh stage.
-  - Do not use jarvis-core/data/smoke-fallback.sqlite as the trusted production source for the Calendar promotion gate.
+  - Do not use jarvis-core/data/smoke-fallback.sqlite as the trusted production source for Calendar or Gmail staged-first gates.
   - Do not retry runtime-denied grades without changed capability evidence.
   - Do not use forum reply API while its read call can mutate unread state.
   - Do not allowlist the current Wiki bundle.
@@ -393,4 +434,6 @@ do_not_repeat:
   - Do not silently resolve critical cross-source disagreements.
   - Do not broaden Level 3 into arbitrary host command execution.
   - Do not run first Gmail provider-backed ingestion against the production World State; use a fresh disposable verified stage first.
+  - Do not run the Gmail production Morning Shadow verifier before a real Gmail production promotion exists.
+  - Do not reintroduce raw WAL/SHM sidecar presence as a byte-level mutation invariant; use the snapshot/data_version contract for concurrent SQLite commits.
 ```
