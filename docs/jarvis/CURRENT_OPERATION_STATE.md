@@ -91,7 +91,14 @@ Preflight result:
 - production World State mutated false
 - promotion apply authorized false
 
-The exact generated timestamped backup/candidate/manifest paths were not included in the captured operator transcript. They must be re-confirmed from the existing shell variables or otherwise recovered safely before any apply; do not guess an arbitrary candidate.
+Exact retained local promotion artifacts confirmed by the operator after preflight:
+
+- backup: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint\data\stages\google-calendar-production-backup-20260905-165227.sqlite`
+- candidate: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint\data\stages\google-calendar-production-candidate-20260905-165227.sqlite`
+- promotion manifest: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint\data\stages\google-calendar-production-candidate-20260905-165227.sqlite.calendar-promotion.json`
+- all three existence checks: `True`
+
+Do not recreate these artifacts merely because a new chat lacks memory. The exact manifest above is the only retained candidate manifest currently authorized for consideration; actual apply remains separately unauthorized until the user explicitly approves it.
 
 ## Authority state
 
@@ -115,8 +122,8 @@ Do **not** rerun Calendar provider reads and do **not** rerun preflight merely b
 Before any production apply:
 
 1. fast-forward the local checkout to current `main`;
-2. re-confirm the already-created `$backup`, `$candidate`, and especially `$promotionManifest` paths from the existing PowerShell session, or recover them through a bounded existence check without guessing;
-3. verify those artifacts still exist;
+2. use the exact retained promotion manifest recorded above; do not choose another candidate by filename pattern;
+3. verify backup/candidate/manifest still exist;
 4. keep `JARVIS_OPERATION_MODE=halt` and `JARVIS_ALLOW_NETWORK=false`;
 5. keep Calendar credentials and external-write flags absent from the promotion process environment;
 6. only if the operator explicitly authorizes production promotion, run the repository-owned apply CLI with that exact manifest and `--apply`;
