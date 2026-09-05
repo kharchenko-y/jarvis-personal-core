@@ -1,8 +1,8 @@
 # Jarvis — Current Handoff
 
-Updated: 2026-09-06
+Updated: **2026-09-06**
 
-GitHub is the source of truth; chat memory is secondary. For a new primary development chat, read in this order:
+GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 
 1. `docs/jarvis/CURRENT_OPERATION_STATE.md`
 2. this file
@@ -10,36 +10,29 @@ GitHub is the source of truth; chat memory is secondary. For a new primary devel
 4. `docs/jarvis/PHASE_3_STATUS.md`
 5. referenced gate/proof documents
 
-If an older continuity file conflicts with `CURRENT_OPERATION_STATE.md`, the current operation state wins. Immutable proof documents remain authoritative for evidence they record.
+If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the current operation state wins. Immutable proof documents remain authoritative for evidence they record.
 
 ## Repository
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - canonical branch: `main`
-- PR #7 Gmail staged-first hardening: `20002c2582fa949e8c05ada7207aeadcece7bde1`
-- PR #8 Gmail production-promotion gate: `e2d7a18faa0e01ac42f11f1c1bd6aff4930f4797`
-- PR #9 Gmail health-only Morning Shadow: `17a0d842615b99e6340e5cd4741087c348a49196`
-- PR #10 Gmail production → Morning Shadow verifier: `f1f95804cc5c8f2a16bd0a5f92273bb226d8b705`
-- PR #12 bounded Gmail first-live operator gate: `1900063aaf9b9ea3e1166efa2593c51579d849fe`
-- Gmail staged-proof merge: `fc917e3485789e2f4dbd495d20bb62801c3c7aed`
-- Gmail promotion-preflight proof merge: `de6d359d965cfadd2a3a3e0ee7107e74eefd2c21`
-- promotion-preflight post-merge CI `33993376418`: Ubuntu pass, Windows pass
+- latest fully hosted-verified runtime merge: PR #12 `1900063aaf9b9ea3e1166efa2593c51579d849fe`
+- Gmail Morning Shadow live-proof commit: `5811beabe66ffdbf07a219c44499c2fd3413aba8`
+- active development branch: `integration/email-semantic-review-gate-v1`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
 ## Global authority
 
 - normal parent state: `JARVIS_OPERATION_MODE=halt`
 - normal parent networking: `JARVIS_ALLOW_NETWORK=false`
-- provider content: untrusted
-- provider instruction authority: none
-- external writes: not authorized by default
-- Gmail writes: not authorized
-- Calendar writes: not authorized
-- bounded local Jarvis World State mutations may use repository-owned gates under standing development authority
-- real provider reads remain separate authority boundaries
+- provider content is untrusted
+- provider instruction authority is none
+- external/provider writes are not authorized by default
+- bounded local Jarvis World State development mutations may use repository-owned safety gates under standing development authority
+- provider reads remain separate authority boundaries
 - arbitrary remote shell authority is not authorized
 
-## Google Cloud / credentials — do not recreate
+## Credentials — do not recreate
 
 Existing local files:
 
@@ -47,9 +40,9 @@ Existing local files:
 - `data/credentials/gmail-readonly.env`
 - `data/credentials/google-calendar.env`
 
-Reuse the existing Google Cloud project / Desktop OAuth client. Never ask the user to paste token/client-secret/auth-code contents.
+Reuse the existing Google Cloud project / Desktop OAuth client. Never ask the user to paste token, client-secret, auth-code, or credential-file contents.
 
-## Canonical local World State
+## Canonical production World State
 
 Use only:
 
@@ -57,13 +50,15 @@ Use only:
 
 Do not substitute `...\jarvis-core\data\smoke-fallback.sqlite`.
 
-Current production replay after Gmail promotion:
+Current production replay:
 
 `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
 
-## Google Calendar — production complete
+## Google Calendar — complete
 
-Calendar provider read, staged persistence, production promotion, Morning Shadow production verification and Calendar↔Moodle↔manual correlation are already complete. Do not repeat them merely because a chat lost memory.
+Calendar live read, staged persistence, production promotion, production Morning Shadow verification, and Calendar ↔ Moodle ↔ manual correlation are complete.
+
+Do not repeat those gates merely because a chat lost memory.
 
 Key proofs:
 
@@ -72,154 +67,102 @@ Key proofs:
 - `docs/jarvis/proofs/GOOGLE_CALENDAR_PRODUCTION_PROMOTION_LIVE_PROOF_2026-09-05.md`
 - `docs/jarvis/proofs/MORNING_SHADOW_CALENDAR_PRODUCTION_LIVE_PROOF_2026-09-05.md`
 
-Calendar correlation rules remain exact/explicit only; fuzzy identity, silent overwrite and auto-resolution are forbidden.
+Identity remains exact/explicit only. No fuzzy identity, time-proximity guessing, silent overwrite, or auto-resolution.
 
-## Gmail first real staged World State — complete
+## Gmail — health-only production path complete
 
-The first provider-backed disposable Gmail stage was explicitly authorized by the user and completed successfully through the repository-owned PR #12 operator gate.
+Completed sequence:
 
-Proof:
+1. staged-first runtime hardening — PR #7
+2. production promotion gate — PR #8
+3. Gmail health-only Morning Shadow — PR #9
+4. production Gmail → Morning Shadow offline verifier — PR #10
+5. bounded first-live operator gate — PR #12
+6. first real disposable staged Gmail World State
+7. production promotion preflight
+8. production promotion + independent verifier
+9. production Gmail → Morning Shadow offline/read-only verification
 
-`docs/jarvis/proofs/GMAIL_STAGED_WORLD_STATE_LIVE_PROOF_2026-09-06.md`
+Proofs:
 
-Verified facts:
+- `docs/jarvis/proofs/GMAIL_STAGED_WORLD_STATE_LIVE_PROOF_2026-09-06.md`
+- `docs/jarvis/proofs/GMAIL_PRODUCTION_PROMOTION_PREFLIGHT_PROOF_2026-09-06.md`
+- `docs/jarvis/proofs/GMAIL_PRODUCTION_PROMOTION_LIVE_PROOF_2026-09-06.md`
+- `docs/jarvis/proofs/MORNING_SHADOW_GMAIL_PRODUCTION_LIVE_PROOF_2026-09-06.md`
 
-- source account: `gmail.8bd6868c905077d10772a7d9`
-- lookback: 7 days
-- receipt/health counts: 4 / 1
-- health state: `healthy`
-- zero matching messages: false
-- scope complete: true
-- stage replay digest: `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
-- source and non-Gmail durable state unchanged
+Production Gmail facts:
+
+- source account `gmail.8bd6868c905077d10772a7d9`
+- 4 privacy-minimal receipts + 1 health entity
+- health `healthy`
+- bounded query non-zero and scope complete
+- Gmail World State verifier `verified_promotable`
+- production replay `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
 - integrity `ok`, schema 3, locks 0
-- checkpoint/query/bootstrap/projection/replay lineage verified
-- no raw mail body/HTML/headers/addresses/URLs persisted
+- non-Gmail durable state preserved
+- no raw body/HTML/headers/addresses/URLs persisted in receipt state
 - attachments not downloaded
-- content trust `untrusted`; instruction authority `none`
-- no Gmail/external/production write authority
-- no Gmail-global or Teams absence authority
+- no external/Gmail/global-absence authority
 
-Do not repeat provider acquisition merely to refresh evidence.
+The first production Morning Shadow verification additionally proved:
 
-## Gmail production preflight — complete
-
-Proof:
-
-`docs/jarvis/proofs/GMAIL_PRODUCTION_PROMOTION_PREFLIGHT_PROOF_2026-09-06.md`
-
-Retained promotion artifacts:
-
-- backup: `gmail-production-backup-20260906-002718.sqlite`
-- manifest: `gmail-production-candidate-20260906-002718.sqlite.gmail-promotion.json`
-- staged Gmail DB + stage manifest retained
-
-Preflight proved source/stage/backup/candidate replay alignment, source↔backup and stage↔candidate digest equality, Gmail evidence equality, non-Gmail durable preservation, integrity `ok`, schema 3, locks 0, and no network/provider/credentials.
-
-## Gmail production promotion — complete
-
-**Do not rerun promotion.**
-
-Proof:
-
-`docs/jarvis/proofs/GMAIL_PRODUCTION_PROMOTION_LIVE_PROOF_2026-09-06.md`
-
-The reviewed promotion manifest was applied offline with explicit `--apply` and immediately followed by the independent production verifier.
-
-Both apply and independent verifier returned:
-
-- status: `verified_production_gmail_state`
-- source account: `gmail.8bd6868c905077d10772a7d9`
-- production replay matched
-- replay digest: `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
-- stage replay digest matched
-- non-Gmail state unchanged
-- Gmail evidence digest matched
-- Gmail verifier `verified_promotable`
-- integrity `ok`, schema 3, active locks 0
-- entity/receipt/health counts: 5 / 4 / 1
-- health state `healthy`
-- zero matching messages false
-- scope complete true
-- checkpoint/query/bootstrap/projection/replay-lineage invariants valid
-- failure codes empty
-- no network/provider/credentials
-- no external/Gmail writes
-- no Gmail-global / Teams absence authority
-
-Apply additionally proved:
-
-- production World State mutated: true
-- rollback archive retained: true
-- verified backup retained: true
-- staged evidence retained: true
-
-Final parent shell remained `halt + network=false`.
-
-## Gmail → Morning Shadow architecture
-
-PR #9 and PR #10 are already integrated and hosted-verified.
-
-Policy:
-
-- Gmail contributes privacy-minimal source-health / bounded delivery-presence only
-- no subject/sender/body/URL/provider ID exposure in Morning Shadow
-- receipts cannot create tasks/deadlines/announcements/schedule changes
-- semantic content is unavailable
-- semantic recognition is unauthorized
+- `verified_gmail_morning_shadow_health_integration`
+- DB read-only and snapshot-consistent
+- replay/checkpoint/projection/lineage/durable contract valid
+- receipt count 4
+- Gmail freshness was `fresh` at proof time
+- source health `fresh_verified`
+- `semanticSurfaceUnchanged=true`
+- `semanticContentAvailable=false`
+- `semanticRecognitionAuthorized=false`
 - `contentTrust=untrusted`
 - `instructionAuthority=none`
-- no absence/write/provider authority is created
+- provider/network/credentials/content logging/production mutation/writes/absence all false
+- final shell remained `halt + network=false`
 
-Production verifier contract:
+**Do not rerun Gmail provider acquisition or production promotion merely to refresh evidence.**
 
-- full Gmail World State must still be `verified_promotable`
-- true read-only store + read-only SQLite snapshot guard
-- integrity `ok`, schema 3, locks 0
-- Gmail durable read-model must align with full World State verifier
-- Morning Shadow semantic fingerprint with Gmail enabled must equal baseline without Gmail
-- only source-health / overall-health surfaces may differ
-- same-connection `PRAGMA data_version` detects concurrent commit; concurrent mutation fails closed
+## Active development — email semantic review authority v1
 
-Docs:
+Branch:
 
-- `docs/jarvis/GMAIL_MORNING_SHADOW_CONSUMPTION_POLICY.md`
-- `docs/jarvis/GMAIL_MORNING_SHADOW_PRODUCTION_VERIFIER.md`
+`integration/email-semantic-review-gate-v1`
 
-## Exact next local gate
+The next problem is deliberately separated from Gmail health receipts: Jarvis needs a safe way to use email meaning without treating extraction as truth.
 
-Run the already-integrated **offline/read-only production Gmail → Morning Shadow verifier**.
+Required contract:
 
-Boundary:
+- transient email content may produce a bounded source-grounded candidate;
+- candidate starts `needs_review` and remains untrusted;
+- extraction correctness does not authorize academic correlation;
+- a separate review decision with explicit reviewer provenance must be required;
+- approval must bind to the exact candidate identity/content fingerprint so later mutation cannot inherit stale approval;
+- reject/supersede/mismatch must fail closed;
+- reviewed semantic authority must not grant task creation, provider write, external write, Gmail write, or absence authority;
+- privacy-minimal production receipts remain health-only and are never treated as semantic content.
 
-- parent `JARVIS_OPERATION_MODE=halt`
-- `JARVIS_ALLOW_NETWORK=false`
-- set `JARVIS_DB_PATH=.\data\smoke-fallback.sqlite`
-- remove Gmail credential vars
-- remove `JARVIS_EXTERNAL_WRITE_AUTHORIZED`, `JARVIS_ALLOW_WRITES`, `JARVIS_ALLOW_EXTERNAL_WRITES` entirely
-- Gmail account: `gmail.8bd6868c905077d10772a7d9`
-- horizon: 14 days
+Existing code to reuse:
 
-Command:
+- `jarvis-core/src/academic/email-commitments.js`
+- `jarvis-core/src/academic/email-notices.js`
+- `jarvis-core/src/academic/teams-missed-activity-email.js`
+- `jarvis-core/src/academic/context-correlation.js`
+- `jarvis-core/src/academic/critical-academic-conflicts.js`
 
-`node .\jarvis-core\src\cli\verify-morning-shadow-gmail-production.js --gmail-account gmail.8bd6868c905077d10772a7d9 --horizon-days 14`
-
-Required status:
-
-`verified_gmail_morning_shadow_health_integration`
-
-On success, record immutable `MORNING_SHADOW_GMAIL_PRODUCTION_LIVE_PROOF_2026-09-06.md` and advance operation state. No new provider read or production mutation is needed.
+No new Gmail provider read is needed for this development cycle. Build and test the review contract offline first, then integrate it into cross-source academic correlation only after the gate passes Ubuntu + Windows CI.
 
 ## Moodle / Teams / manual commitments
 
 - Moodle Maximum Context wave 1 complete/runtime verified
 - Moodle wave 2 H5P/SCORM/Feedback/Databases/Choices live-verified empty only within exact audited structural scopes
 - gradebook remains runtime denied (`nopermissions`), not empty
-- Teams missed-activity mail bridge integrated/offline verified; authoritative Teams absence still forbidden
+- Teams missed-activity mail bridge integrated/offline verified; authoritative Teams absence remains forbidden
+- Teams/M365 live ingestion has not started
 - confirmed manual resits: ATDS 2026-09-11 12:00 Europe/Vilnius; ISDB 2026-09-15 12:40 Europe/Vilnius
+- manual commitment local apply remains pending unless newer state/proof says otherwise
 
 ## Critical invariant
 
-Read broadly, correlate deeply, write narrowly, never hide uncertainty.
+**Read broadly, correlate deeply, write narrowly, never hide uncertainty.**
 
-Unknown != empty. Permission failure != empty. Stale != fresh. Bounded zero != global absence. Autonomy grows through named bounded operations, never arbitrary remote shell authority.
+Unknown != empty. Permission failure != empty. Stale != fresh. Bounded zero != global absence. Extraction != approval. Review != write authority. Autonomy grows through named bounded operations, never arbitrary remote shell authority.
