@@ -67,6 +67,7 @@ Do **not** recreate or rerun this first-live stage merely because a new chat lac
 Merged implementation:
 
 - `docs/jarvis/GOOGLE_CALENDAR_PRODUCTION_PROMOTION_GATE.md`
+- `docs/jarvis/GOOGLE_CALENDAR_PRODUCTION_PROMOTION_RUNBOOK.md`
 - `jarvis-core/src/academic/google-calendar-production-promotion.js`
 - `jarvis-core/src/cli/prepare-google-calendar-production-promotion.js`
 - `jarvis-core/src/cli/apply-google-calendar-production-promotion.js`
@@ -105,15 +106,17 @@ The user's instruction to continue Jarvis development authorizes repository/deve
 
 The next local action is **offline production-promotion preflight only**, not `--apply`.
 
-Before providing the preflight command, the primary chat must:
+Use `docs/jarvis/GOOGLE_CALENDAR_PRODUCTION_PROMOTION_RUNBOOK.md` rather than reconstructing commands from chat memory. The runbook deliberately derives the canonical production source path from the already verified stage binding manifest instead of guessing a database path.
 
-1. verify current GitHub `main` and have the operator fast-forward the local checkout;
-2. identify the canonical production World State path from repository configuration/continuity rather than guess it;
-3. ensure the existing verified Calendar stage above is used;
-4. choose fresh non-existing backup/candidate paths;
+The preflight sequence must:
+
+1. verify current GitHub `main` and fast-forward the local checkout;
+2. use the existing verified Calendar stage above;
+3. parse the non-secret stage manifest and require its source/stage binding to match;
+4. choose fresh non-existing same-volume backup/candidate paths;
 5. require `JARVIS_OPERATION_MODE=halt` and `JARVIS_ALLOW_NETWORK=false`;
-6. ensure Calendar provider credentials are not loaded into the promotion process environment and external-write flags are not authorized;
-7. run preflight and inspect its bounded output;
+6. remove Calendar provider credentials and external-write flags from the promotion process environment without displaying credential files;
+7. run the repository-owned preflight CLI and inspect its bounded output;
 8. stop after preflight. A later `--apply` remains a separate explicit user decision.
 
 If preflight succeeds, expected authority remains `productionWorldStateMutated=false` and `promotionApplyAuthorized=false`.
