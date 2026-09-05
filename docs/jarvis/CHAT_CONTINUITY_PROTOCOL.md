@@ -13,11 +13,15 @@ The repository is the continuity boundary.
 When a new primary Jarvis development chat starts, reconstruct state in this order:
 
 1. current GitHub `main` HEAD;
-2. `docs/jarvis/CONTINUITY_STATE.md`;
-3. `docs/jarvis/PHASE_3_STATUS.md`;
-4. the gate/protocol document for the active integration;
-5. current implementation/tests on `main`;
-6. prior-chat handoff text only as historical context.
+2. `docs/jarvis/CURRENT_OPERATION_STATE.md` for the latest exact operational handoff;
+3. `docs/jarvis/CONTINUITY_STATE.md` for deeper accumulated project history;
+4. `docs/jarvis/PHASE_3_STATUS.md`;
+5. the gate/protocol document for the active integration;
+6. current implementation/tests on `main`;
+7. immutable proof documents for any cited live evidence;
+8. prior-chat handoff text only as historical context.
+
+`CURRENT_OPERATION_STATE.md` is intentionally compact and may advance more frequently than the larger continuity document. When its current status or next-step statement conflicts with an older status/next section in `CONTINUITY_STATE.md`, the current-operation file wins. Immutable proof documents remain authoritative for the evidence they record.
 
 If chat memory conflicts with GitHub, GitHub wins unless the operator explicitly states that a local uncommitted action occurred after the recorded repository state.
 
@@ -37,6 +41,8 @@ Before intentionally moving primary development to another chat, the current pri
 - unresolved conflicts/limitations;
 - exact next action and whether it requires fresh explicit approval.
 
+For fast-moving integration work, update `CURRENT_OPERATION_STATE.md` at the same boundary where a material live proof, merge, hosted verification, authority change, or exact next action changes. Do not leave the newest operational truth only in chat.
+
 ## External setup reuse rule
 
 Do not instruct the operator to recreate an external project, OAuth client, app registration, connector, tunnel, forwarding rule, calendar subscription, or other infrastructure until current continuity documents and local filename evidence have been checked.
@@ -53,8 +59,8 @@ As of 2026-09-05:
 - local Desktop OAuth client JSON filename: `data/credentials/gmail-desktop-client.json`;
 - Gmail credential filename: `data/credentials/gmail-readonly.env`;
 - Gmail live OAuth bootstrap and bounded provider reads are already verified;
-- Google Calendar should reuse the existing Google Cloud project and Desktop OAuth client when compatible;
-- Google Calendar must obtain its own exact `calendar.readonly` grant/refresh token and store it separately in `data/credentials/google-calendar.env`;
+- Google Calendar reuses the existing Google Cloud project and Desktop OAuth client;
+- Google Calendar has its own exact `calendar.readonly` grant/refresh token stored separately in `data/credentials/google-calendar.env`;
 - do not reuse the Gmail refresh token as a Calendar credential;
 - do not recreate the Google Cloud project/Desktop client merely because a new chat lacks conversational memory.
 
@@ -77,15 +83,18 @@ After every live read, the handoff must state the restored parent-shell state. D
 
 Provider-specific absence authority remains false unless separately and explicitly proven.
 
+A staged World State proof is evidence only unless a separate promotion gate and explicit operator decision authorize canonical production mutation. Development permission, staged ingestion permission, and production promotion permission are distinct authorities.
+
 ## Startup rule for a new primary chat
 
 Before proposing new setup or a live operation, the new primary chat should answer internally:
 
 1. What is current `main` HEAD?
-2. What does continuity say is already configured and verified?
-3. What local artifacts are expected to exist by filename?
-4. What was the last live provider proof?
-5. What authority remains ungranted?
-6. What is the smallest safe next step?
+2. What does `CURRENT_OPERATION_STATE.md` say is the exact current gate and next action?
+3. What does deeper continuity say is already configured and verified?
+4. What local artifacts are expected to exist by filename?
+5. What was the last live provider proof?
+6. What authority remains ungranted?
+7. What is the smallest safe next step?
 
 If any of these are uncertain and materially affect the next action, verify against GitHub or ask only for a privacy-safe local existence check rather than recreating infrastructure.
