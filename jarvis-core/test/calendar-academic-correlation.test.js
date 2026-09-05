@@ -59,10 +59,11 @@ test("unique exact normalized Calendar title links to Moodle deadline and matchi
   assert.equal(model.summary.knownFacts, 1);
   assert.equal(model.summary.linkedOccurrences, 1);
   assert.equal(model.summary.exactNormalizedUniqueTitleLinks, 1);
-  assert.equal(model.summary.derivedChangeCandidates, 1);
+  assert.equal(model.summary.derivedChangeCandidates, 0);
   assert.equal(model.summary.agreements, 1);
   assert.equal(model.summary.conflicts, 0);
   assert.equal(model.links[0].matchStrength, "exact_normalized_unique_title");
+  assert.equal(model.links[0].agreement, true);
   assert.deepEqual(model.links[0].comparableFields, ["deadlineUnix"]);
   assert.equal(model.absenceClaimAllowed, false);
   assert.equal(model.autoResolveAuthorized, false);
@@ -77,6 +78,8 @@ test("Calendar deadline earlier than Moodle becomes critical review-only conflic
     nowUnix,
   });
 
+  assert.equal(model.summary.derivedChangeCandidates, 1);
+  assert.equal(model.summary.agreements, 0);
   assert.equal(model.summary.conflicts, 1);
   assert.equal(model.summary.critical, 1);
   assert.equal(model.conflicts[0].candidateSourceType, "calendar");
@@ -95,6 +98,8 @@ test("Calendar deadline extension remains high review-only conflict", () => {
     nowUnix,
   });
 
+  assert.equal(model.summary.derivedChangeCandidates, 1);
+  assert.equal(model.summary.agreements, 0);
   assert.equal(model.summary.high, 1);
   assert.equal(model.conflicts[0].direction, "later");
 });
@@ -194,6 +199,8 @@ test("explicit confirmed link may connect different titles but cannot auto-resol
 
   assert.equal(model.summary.explicitConfirmedLinks, 1);
   assert.equal(model.links[0].explicitConfirmed, true);
+  assert.equal(model.summary.derivedChangeCandidates, 1);
+  assert.equal(model.summary.agreements, 0);
   assert.equal(model.summary.conflicts, 1);
   assert.equal(model.autoResolveAuthorized, false);
 });
@@ -221,6 +228,7 @@ test("location disagreement becomes high review-only conflict", () => {
     nowUnix,
   });
 
+  assert.equal(model.summary.agreements, 0);
   assert.equal(model.summary.conflicts, 1);
   assert.equal(model.conflicts[0].changeType, "location_change");
   assert.equal(model.conflicts[0].severity, "high");
