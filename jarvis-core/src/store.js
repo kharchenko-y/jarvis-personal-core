@@ -399,6 +399,9 @@ export function openStore(dbPath) {
         const selectObservation = db.prepare(`
           SELECT id, observed_at FROM observation_event WHERE event_fingerprint = ?
         `);
+        const selectObservationById = db.prepare(`
+          SELECT id, operation, evidence_json FROM observation_event WHERE id = ?
+        `);
         const selectLatestOperation = db.prepare(`
           SELECT operation FROM observation_event
           WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
@@ -409,7 +412,8 @@ export function openStore(dbPath) {
           WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
         `);
         const selectCurrent = db.prepare(`
-          SELECT content_hash, first_observed_at, last_event_id
+          SELECT content_hash, payload_json, evidence_json, first_observed_at,
+                 last_verified_at, last_event_id, last_run_id
           FROM current_entity
           WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
         `);
@@ -426,6 +430,11 @@ export function openStore(dbPath) {
             last_event_id = excluded.last_event_id,
             last_run_id = excluded.last_run_id,
             verification_status = 'verified'
+        `);
+        const updatePreservedCurrent = db.prepare(`
+          UPDATE current_entity
+          SET last_event_id = ?, verification_status = 'verified'
+          WHERE source_type = ? AND source_account = ? AND scope = ? AND entity_type = ? AND entity_key = ?
         `);
         const listCurrentScope = db.prepare(`
           SELECT entity_type, entity_key, content_hash, last_event_id
@@ -451,8 +460,44 @@ export function openStore(dbPath) {
 
           const current = selectCurrent.get(sourceType, sourceAccount, scope, event.entityType, event.entityKey);
           let operation;
-          if (current) {
-            operation = current.content_hash === event.contentHash ? null : "changed";
+          let observationEvidenceJson = event.evidenceJson;
+          let preserveCurrentVerification = false;
+
+          if (event.preserveVerification) {
+            if (!current
+              || current.content_hash !== event.contentHash
+              || current.payload_json !== event.payloadJson
+              || current.evidence_json !== event.evidenceJson) {
+              throw verificationPreservationError(
+                "Carried entity must exactly match existing durable content and evidence",
+              );
+            }
+            preserveCurrentVerification = true;
+            const previousObservation = selectObservationById.get(Number(current.last_event_id));
+            if (!previousObservation) {
+              throw verificationPreservationError("Carried entity has no previous observation event");
+            }
+            if (previousObservation.operation === "carried") {
+              const marker = parseVerificationPreservationMarker(previousObservation.evidence_json);
+              if (marker.preservedLastVerifiedAt !== current.last_verified_at
+                || marker.preservedLastRunId !== current.last_run_id) {
+                throw verificationPreservationError(
+                  "Carried verification marker disagrees with current verification metadata",
+                );
+              }
+              operation = null;
+            } else {
+              operation = "carried";
+              observationEvidenceJson = canonicalJson({
+                journal: "verification-preservation-v1",
+                preservedLastVerifiedAt: current.last_verified_at,
+                preservedLastRunId: current.last_run_id,
+              });
+            }
+          } else if (current) {
+            operation = current.content_hash === event.contentHash
+              ? (event.recordVerificationEvent ? "verified" : null)
+              : "changed";
           } else {
             const latest = selectLatestOperation.get(
               sourceType, sourceAccount, scope, event.entityType, event.entityKey,
@@ -462,12 +507,22 @@ export function openStore(dbPath) {
 
           let eventId = current?.last_event_id ? Number(current.last_event_id) : null;
           if (operation) {
-            const fingerprint = operation === "observed"
-              ? event.fingerprint
-              : sha256({ baseFingerprint: event.fingerprint, operation, runId });
+            let fingerprint;
+            if (operation === "observed") {
+              fingerprint = event.fingerprint;
+            } else if (operation === "carried") {
+              fingerprint = sha256({
+                baseFingerprint: event.fingerprint,
+                operation,
+                preservedLastVerifiedAt: current.last_verified_at,
+                preservedLastRunId: current.last_run_id,
+              });
+            } else {
+              fingerprint = sha256({ baseFingerprint: event.fingerprint, operation, runId });
+            }
             const result = insertObservation.run(
               fingerprint, runId, sourceType, sourceAccount, scope, event.entityType, event.entityKey,
-              observedAt, event.contentHash, event.payloadJson, event.evidenceJson, operation,
+              observedAt, event.contentHash, event.payloadJson, observationEvidenceJson, operation,
             );
             const observation = selectObservation.get(fingerprint);
             if (!observation) throw new Error("Observation insert could not be resolved");
@@ -481,6 +536,16 @@ export function openStore(dbPath) {
             }
           } else {
             duplicates += 1;
+          }
+
+          if (preserveCurrentVerification) {
+            const updated = updatePreservedCurrent.run(
+              eventId, sourceType, sourceAccount, scope, event.entityType, event.entityKey,
+            );
+            if (Number(updated.changes) !== 1) {
+              throw verificationPreservationError("Carried entity could not preserve verification metadata");
+            }
+            continue;
           }
 
           const firstObserved = current?.first_observed_at || selectFirstObserved.get(
@@ -611,6 +676,30 @@ export function openStore(dbPath) {
       `).get() || null,
     }),
   });
+}
+
+function verificationPreservationError(message) {
+  const error = new Error(message);
+  error.code = "verification_preservation_conflict";
+  return error;
+}
+
+function parseVerificationPreservationMarker(evidenceJson) {
+  let marker;
+  try {
+    marker = JSON.parse(evidenceJson);
+  } catch {
+    throw verificationPreservationError("Carried verification marker is malformed");
+  }
+  if (!marker
+    || marker.journal !== "verification-preservation-v1"
+    || typeof marker.preservedLastVerifiedAt !== "string"
+    || !Number.isFinite(Date.parse(marker.preservedLastVerifiedAt))
+    || typeof marker.preservedLastRunId !== "string"
+    || marker.preservedLastRunId.length === 0) {
+    throw verificationPreservationError("Carried verification marker is invalid");
+  }
+  return marker;
 }
 
 function migrate(db) {
