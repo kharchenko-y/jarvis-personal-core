@@ -1,5 +1,6 @@
 import { buildCalendarAcademicCorrelation } from "./calendar-academic-correlation.js";
 import { buildLocalCalendarReadModel } from "./calendar-read-model.js";
+import { buildLocalGmailReadonlyReadModel } from "./gmail-readonly-read-model.js";
 import { buildLocalAcademicReadModel } from "./local-read-model.js";
 import { buildLocalManualCommitmentsReadModel } from "./manual-commitments-read-model.js";
 import { buildAcademicMorningShadowBrief } from "./morning-shadow-brief.js";
@@ -7,12 +8,14 @@ import { buildMorningSourceHealth } from "./morning-source-health.js";
 import {
   sourceHealthInputFromAcademicReadModel,
   sourceHealthInputFromCalendarReadModel,
+  sourceHealthInputFromGmailReadModel,
   sourceHealthInputFromManualReadModel,
 } from "./morning-source-health-inputs.js";
 
 export function buildLocalMorningShadowReadModel({
   store,
   moodleAccount,
+  gmailAccount = null,
   calendarAccount = null,
   manualAccount = null,
   nowUnix,
@@ -22,6 +25,9 @@ export function buildLocalMorningShadowReadModel({
 } = {}) {
   if (!store) throw new TypeError("store is required");
   if (!moodleAccount || typeof moodleAccount !== "string") throw new TypeError("moodleAccount is required");
+  if (gmailAccount !== null && (typeof gmailAccount !== "string" || gmailAccount.length === 0)) {
+    throw new TypeError("gmailAccount must be a non-empty string or null");
+  }
   if (calendarAccount !== null && (typeof calendarAccount !== "string" || calendarAccount.length === 0)) {
     throw new TypeError("calendarAccount must be a non-empty string or null");
   }
@@ -42,6 +48,13 @@ export function buildLocalMorningShadowReadModel({
     nowUnix,
     horizonDays,
   });
+  const gmail = gmailAccount === null
+    ? null
+    : buildLocalGmailReadonlyReadModel({
+        store,
+        account: gmailAccount,
+        nowUnix,
+      });
   const calendar = calendarAccount === null
     ? null
     : buildLocalCalendarReadModel({
@@ -71,7 +84,7 @@ export function buildLocalMorningShadowReadModel({
   const sourceHealth = buildMorningSourceHealth({
     nowUnix,
     moodle: sourceHealthInputFromAcademicReadModel(academic),
-    gmail: null,
+    gmail: sourceHealthInputFromGmailReadModel(gmail),
     calendar: sourceHealthInputFromCalendarReadModel(calendar),
     manual: sourceHealthInputFromManualReadModel(manual, nowUnix),
   });
@@ -90,13 +103,15 @@ export function buildLocalMorningShadowReadModel({
   });
 
   return Object.freeze({
-    version: "morning-shadow-read-model-v4",
+    version: "morning-shadow-read-model-v5",
     generatedAtUnix: nowUnix,
     horizonDays,
     moodleAccount,
+    gmailAccount,
     calendarAccount,
     manualAccount,
     academic,
+    gmail,
     calendar,
     manual,
     crossSourceAcademic,
