@@ -9,7 +9,9 @@ This file is the compact cross-chat handoff. A new primary Jarvis development ch
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - primary branch: `main`
 - current integrated Calendar staged-first merge: `3797b6e8034e61d00098af05134193bfb2010691`
-- post-merge verification run: `33963437349`
+- latest compact handoff commit before this update: `b3802ea55725d0b604109acbe0ce7ea289d8f39e`
+- staged-first post-merge verification run: `33963437349`
+- compact-handoff verification run: `33963528512`
 - Ubuntu / Node 22.16.0: pass
 - Windows / Node 22.16.0: pass
 - local Windows checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
@@ -92,13 +94,59 @@ Implementation provides:
 6. offline verification of stage replay, SQLite integrity, locks, projections, checkpoints and scope commits;
 7. no automatic stage promotion.
 
+### Trusted local source and verified stage preflight
+
+Trusted historical World State source selected by provenance and verified structure:
+
+- source path: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint\data\smoke-fallback.sqlite`
+- do not use the smaller workspace-local `jarvis-core\data\smoke-fallback.sqlite` for this gate
+
+Verified local preflight result:
+
+- status: `staged_snapshot_verified`
+- snapshot created: true
+- manifest created: true
+- source replay matched: true
+- stage replay matched: true
+- replay digest match: true
+- schema version: 3
+- runs: 34
+- events: 343
+- checkpoints: 18
+- current entities: 298
+- projection scopes: 18
+- scope commits: 26
+- scope commit members: 518
+- stale projection scopes: 0
+- active locks: 0
+- network used: false
+- credentials loaded: false
+- provider content read: false
+- provider content persisted: false
+- external write authorized: false
+- production World State mutated: false
+- shell remained `halt + network=false`
+
+Prepared disposable stage:
+
+`C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint\data\stages\google-calendar-first-live-2026-09-05.sqlite`
+
+Matching manifest exists at the default suffix path:
+
+`...\google-calendar-first-live-2026-09-05.sqlite.calendar-stage.json`
+
 Provider-backed staged Calendar ingestion has **not yet been executed**.
 
 ### Exact next Calendar transition
 
-Run the stage preflight locally against the trusted historical World State while `halt + network=false`. Only if preflight is verified should one explicit provider-backed Calendar ingestion be run against that disposable stage. Immediately restore `halt + network=false`, then run the offline Calendar stage verifier.
+Use the already-prepared stage above. Do not recreate it.
 
-Successful stage evidence is still evidence only. Do not promote to production World State without a separate architecture/review/approval step.
+1. switch the live process to `read_only + network=true`;
+2. run exactly one staged Calendar ingestion against the prepared stage using the existing local `data/credentials/google-calendar.env`;
+3. restore `halt + network=false` in a `finally` block;
+4. run the offline Calendar stage verifier against the same stage;
+5. require `verified_stage_evidence`, source unchanged, replay matched, SQLite integrity `ok`, active locks `0`, both Calendar projections/checkpoints/commits aligned;
+6. treat successful stage evidence as evidence only — no promotion to production World State without a separate architecture/review/approval step.
 
 ## Gmail
 
