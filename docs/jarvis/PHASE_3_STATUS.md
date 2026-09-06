@@ -2,46 +2,46 @@
 
 Updated: **2026-09-06**
 
-Status: **Maximum-Context academic shadow architecture is active. Calendar production read/correlation and Gmail production health-only consumption remain established. ContextPack v1 and Source Health Diagnostics v1 are now integrated as standalone bounded components. Repository verification has been economized without weakening PR/main gates, and `main-protection` is active. Substantive development is paused pending RDS #2.**
+Status: **Maximum-Context academic shadow architecture remains active. Calendar production read/correlation and Gmail production health-only consumption remain established. ContextPack v1, Source Health Diagnostics v1 and Morning Brief Context Assembly v1 are integrated. RDS #2 is complete; the next substantive integration decision belongs to RDS #3.**
 
 ## Current substantive baseline
 
-Always live-sync exact `main` before substantial work. The latest integrated runtime/process baseline before this docs reconciliation is:
+Always live-sync exact `main` before substantial work. The latest integrated runtime/process baseline before this docs-only reconciliation is:
 
-`ebc184ba0190e4cf010d2f545da5aecf048234d6`
+`7ecb1037b51fe2cf3f6948c625cf1f264336c78f`
 
 Key completed integrations:
 
 - PR #37 — ContextPack v1, standalone deterministic resource-bounded context selection;
-- PR #38 — CI economy, removing duplicate branch/PR runs while preserving PR, `main` post-merge and manual verification;
-- PR #35 — Source Health Diagnostics v1, standalone deterministic interpretation over supplied source metadata.
+- PR #38 — CI economy, removing duplicate automatic branch/PR runs while preserving PR, `main` post-merge and manual verification;
+- PR #35 — Source Health Diagnostics v1, standalone deterministic interpretation over supplied source metadata;
+- PR #42 — Morning Brief Context Assembly v1, deterministic bounded offline read-only composition over already-materialized Morning Shadow/read-model state.
 
-Verification:
+RDS #2 verification:
 
-- PR #38 post-merge #529 / `34028781139`: Ubuntu + Windows pass;
-- PR #35 pre-merge #533 / `34029320585`: Ubuntu + Windows pass;
-- PR #35 post-merge #534 / `34031255928`: Ubuntu + Windows pass.
+- PR #42 pre-merge Gate #541 / `34038352514`: Ubuntu SUCCESS, Windows SUCCESS;
+- PR #42 post-merge Gate #542 / `34038479358`: Ubuntu SUCCESS, Windows SUCCESS.
 
-Docs-only reconciliation commits may advance `main`; do not recursively churn docs merely to pin their SHA.
+Docs-only reconciliation commits may advance `main`; do not recursively churn docs merely to pin their SHA. The substantive baseline remains the last runtime/process integration, not a later documentation-only merge.
 
 ## ContextPack v1
 
-ContextPack is integrated only as a standalone package downstream of already-normalized facts.
+ContextPack remains the bounded deterministic selector downstream of already-normalized facts.
 
 It:
 
-- packs deterministically by priority + stable ID under item/canonical-byte budgets;
+- packs by priority + stable ID under item/canonical-byte budgets;
 - preserves UNKNOWN/STALE/PARTIAL/conflict signals;
 - performs bounded pre-canonicalization structural validation;
-- has an explicit Main-HQ regression proof that diagnostic metadata remains bounded even under zero payload budget.
+- remains `sourceOfTruth=false` and cannot mutate trust, authority or freshness.
 
-It does **not** read providers or World State, reinterpret authority/trust/freshness, resolve conflicts, call an LLM, create writes, or integrate with Morning Shadow in v1.
+It does not read providers or World State, resolve conflicts, call an LLM, create writes, or grant action authority.
 
 ## Source Health Diagnostics v1
 
-Source Health Diagnostics is integrated only as a deterministic read-only interpretation layer over already-authoritative metadata.
+Source Health Diagnostics remains a deterministic read-only explanation layer over already-authoritative metadata.
 
-The following supplied axes are independent:
+The supplied axes remain independent:
 
 - health;
 - freshness;
@@ -50,19 +50,36 @@ The following supplied axes are independent:
 - latest refresh-attempt facts;
 - historical successful-observation facts.
 
-A failed refresh supplies no new successful evidence but does not force stale freshness or failed health, erase earlier success, or prove nothing changed. Mixed/uninitialized current classifications may coexist with historical successful observations. Only contradictions universal to the generic envelope fail closed.
+A failed refresh supplies no new successful evidence but does not force stale freshness or failed health, erase earlier success, or prove nothing changed. The package grants no health/freshness/coverage/trust/absence authority and has no provider, World State, checkpoint or external-write capability.
 
-The package grants no health/freshness/coverage/trust/absence authority and has no provider, World State, checkpoint or external-write capability.
+## Morning Brief Context Assembly v1 — integrated through PR #42
+
+RDS #2 introduced one bounded composition layer over already-materialized `morning-shadow-read-model-v5` state.
+
+The architecture is explicit:
+
+**ContextPack selects.**  
+**Source Health Diagnostics explains.**  
+**Assembly composes; it does not adjudicate truth.**
+
+The Feature Lab adapter projects bounded Morning Shadow sections into ContextPack candidates without selecting truth. The Reliability Lab adapter explicitly translates compatible existing Morning source-health metadata into generic diagnostics without replacing `morning-source-health-v1` or creating a canonical health engine. Main HQ composes the accepted outputs side-by-side and fails closed on incompatible versions or inconsistent materialized snapshot representations.
+
+RDS #2 did **not** authorize or add:
+
+- provider calls or provider refresh;
+- broader OAuth scopes;
+- production or local World State/checkpoint mutation;
+- provider/external writes;
+- LLM calls or live inference prompts;
+- notifications or scheduling;
+- source-conflict resolution;
+- invented trust, health, freshness, coverage or absence authority.
+
+The package is therefore an offline/read-only architectural bridge, not an autonomous reasoning or action layer.
 
 ## Repository verification / protection
 
-CI economy from PR #38 keeps full Ubuntu + Windows verification on:
-
-- every pull request;
-- every push to `main`;
-- explicit manual dispatch.
-
-Automatic duplicate push verification for `integration/**`, `research/**` and `infra/**` is removed.
+CI economy from PR #38 keeps full Ubuntu + Windows verification on every pull request, every push to `main`, and explicit manual dispatch. Automatic duplicate push verification for `integration/**`, `research/**` and `infra/**` remains removed.
 
 Active ruleset `main-protection` requires PR integration, resolved review threads, strict Ubuntu + Windows checks and normal `merge`; deletion/non-fast-forward protection is enabled and no bypass actor is configured.
 
@@ -96,22 +113,22 @@ The authority-bearing pipeline remains:
 
 PR #16, #25, #26 and #28 remain integrated. No live semantic-email materialization or real production semantic review/provenance/operator-authority event was performed by those offline security gates. Any future semantic provider operation requires a separate bounded gate.
 
-## Workstream state
+## Workstream state after RDS #2
 
-- `primary-development` / Main HQ — integration cycle complete; wait for RDS #2;
-- `feature-lab-1` — ContextPack v1 task complete/integrated;
-- `dev-lab-2` / Reliability Lab — Source Health Diagnostics v1 task complete/integrated;
+- `primary-development` / Main HQ — RDS #2 integration complete; next substantive integration decision is RDS #3;
+- `feature-lab-1` — non-blocking RDS #3 preparation on `research/morning-brief-reasoning-contract-v1`, exact ownership recorded in persistent issue #44;
+- `dev-lab-2` / Reliability Lab — non-blocking RDS #3 preparation on `reliability/epistemic-conformance-harness-v1`; PR #43 is ratified only as draft/review-only and must refresh/reverify before renewed acceptance;
 - `research` / `security-review` / `docs-watchtower` — coordination/adversarial/continuity role remains non-merge authority.
+
+The RDS #3 preparation tracks were not dependencies of completed RDS #2 and are not automatically eligible for `main` integration.
 
 `CHAT = disposable workspace`; `GITHUB = persistent project memory`.
 
 ## Next architecture decision
 
-**No new substantive architecture work is authorized by this reconciliation. Wait for RDS #2.**
+**RDS #2 is complete. No further substantive integration is authorized by this reconciliation; the next such decision belongs to RDS #3.**
 
-Morning Brief Context Assembly has **not started** and must not be inferred as the automatic next step merely because ContextPack and Source Health Diagnostics now exist.
-
-Independent deferred items remain separate unless RDS prioritizes them: manual commitment apply, Teams/M365 coverage expansion, issue #23 practical enforcement proof, and any future bounded semantic-email live gate.
+Research/spec/fixtures/test-only preparation may proceed inside its bounded ownership, but runtime adoption, provider expansion, LLM integration, semantic-email live materialization, manual writes, Teams expansion or other architectural changes require an explicit RDS #3 Main-HQ decision and protected integration path.
 
 ## Non-negotiable invariants
 
@@ -124,5 +141,8 @@ Independent deferred items remain separate unless RDS prioritizes them: manual c
 - extraction != canonical provenance
 - review integrity != operator authority
 - operator authority != provider/task/write authority
+- ContextPack selection != truth authority
+- diagnostics explanation != source authority
+- assembly composition != truth adjudication
 
 **Read broadly, correlate deeply, write narrowly, never hide uncertainty.**
