@@ -2,7 +2,7 @@
 
 Updated: **2026-09-06**
 
-Status: canonical coordination map once merged by Main HQ.
+Status: **canonical coordination map**.
 
 Authority: descriptive coordination only. This document grants no runtime, provider, OAuth, production, external-write, or merge authority.
 
@@ -162,10 +162,11 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 
 ### `primary-development`
 
-- verified baseline: `main@0288a9647761b6b53419ec2627538789c15966a6`;
-- post-merge gate #515 / run `34025144482`: success Ubuntu + Windows;
-- active task: canonical docs/continuity reconciliation;
-- reserved surfaces: canonical operational docs and final integration order.
+- latest runtime/security baseline: `0288a9647761b6b53419ec2627538789c15966a6` (PR #28);
+- canonical docs reconciliation: PR #34, merge `4133b48d08087f98af29321f79cb2e70b278864d`, post-merge gate #518 success;
+- exact current `main`: always live-sync rather than relying on a pinned docs-only HEAD;
+- active posture: review returned lab packages and perform non-colliding process/integration hardening;
+- reserved surfaces: final integration order and canonical operational docs.
 
 ### `feature-lab-1`
 
@@ -175,18 +176,21 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 - original HEAD: `c3baefe5f599b09a68cf1519cb2788f9c567ee18`;
 - current task dispatched: pre-canonicalization resource hardening;
 - old PR #27 package is **not merge-ready unchanged** because structural resource bounds are insufficient before canonicalization;
+- hardening must also bound worst-case diagnostic output through bounded input maxima even though diagnostics are outside `maxContextBytes`;
 - scope remains standalone ContextPack package only;
 - no World State/replay/provider/email-semantic/authority integration is delegated.
 
 ### `dev-lab-2` / `reliability-lab`
 
-- current task dispatched: Source Health Diagnostics v1;
+- current task: Source Health Diagnostics v1;
+- active branch: `reliability/source-health-diagnostics-v1`;
+- branch was created from `main@4133b48d08087f98af29321f79cb2e70b278864d` after live sync;
 - required posture: standalone deterministic interpretation of supplied source-state metadata;
 - must keep health, freshness, coverage/completeness and absence authority as independent axes;
 - must not become a second canonical health/freshness authority layer;
 - v1 must not touch World State schema/replay/checkpoints/providers/Morning Shadow/ContextPack integration.
 
-Legacy `research/morning-brief-source-health-*` branches are historical and contain no unique commits relative to the current baseline; they are not an active owner of this new task.
+Legacy `research/morning-brief-source-health-*` branches contain no unique commits relative to the modern baseline and are not an active owner of this task.
 
 ### `research` / `security-review` / `docs-watchtower`
 
@@ -196,10 +200,9 @@ Legacy `research/morning-brief-source-health-*` branches are historical and cont
 
 ## Integration queue
 
-1. canonical docs reconciliation — Main HQ active;
-2. hardened ContextPack package — after Feature Lab handoff;
-3. Source Health Diagnostics v1 — after Reliability Lab handoff;
-4. future live semantic-email gate — separate design/authority decision, not implied by current queue.
+1. hardened ContextPack package — after Feature Lab handoff;
+2. Source Health Diagnostics v1 — after Reliability Lab handoff;
+3. future live semantic-email gate — separate design/authority decision, not implied by current queue.
 
 Main HQ may reorder, defer, adapt or reject any auxiliary package.
 
