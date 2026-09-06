@@ -8,8 +8,8 @@ import {
 } from "../adapters/local-email-semantic-reviews.js";
 import {
   normalizeEmailSemanticReviewDecision,
-  resolveEmailSemanticReview,
 } from "./email-semantic-review.js";
+import { resolveTrustedEmailSemanticReview } from "./email-semantic-review-authority.js";
 
 export function buildEmailSemanticReviewReadModel({ store, account } = {}) {
   if (!store) throw new TypeError("store is required");
@@ -27,7 +27,7 @@ export function buildEmailSemanticReviewReadModel({ store, account } = {}) {
   const decisions = contract.valid
     ? Object.freeze(rows.map((row) => normalizeEmailSemanticReviewDecision(row.payload)))
     : Object.freeze([]);
-  const correlationAuthorityAvailable = contract.valid && projection.status === "verified";
+  const decisionIntegrityAvailable = contract.valid && projection.status === "verified";
 
   return Object.freeze({
     version: "email-semantic-review-read-model-v1",
@@ -43,23 +43,25 @@ export function buildEmailSemanticReviewReadModel({ store, account } = {}) {
     contractFailureCodes: contract.failureCodes,
     decisionCount: contract.valid ? decisions.length : null,
     decisions,
-    correlationAuthorityAvailable,
-    authorityMode: correlationAuthorityAvailable ? EMAIL_REVIEW_AUTHORITY_MODE : null,
+    decisionIntegrityAvailable,
+    correlationAuthorityAvailable: false,
+    authorityMode: decisionIntegrityAvailable ? EMAIL_REVIEW_AUTHORITY_MODE : null,
     contentTrust: "untrusted",
-    reviewSourceTrust: "local_operator_asserted",
+    reviewSourceTrust: "integrity_valid_not_authoritative",
     instructionAuthority: "none",
     taskCreationAuthorized: false,
     externalWriteAuthorized: false,
     gmailWriteAuthorized: false,
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
-    limitations: buildLimitations({ projection, contract }),
+    limitations: buildLimitations({ projection, contract, decisionIntegrityAvailable }),
   });
 }
 
 export function selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
   candidates = [],
   reviewReadModel,
+  authorityReadModel,
 } = {}) {
   if (!Array.isArray(candidates)) throw new TypeError("candidates must be an array");
   if (!reviewReadModel || typeof reviewReadModel !== "object") {
@@ -69,31 +71,46 @@ export function selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
   if (reviewReadModel.version !== "email-semantic-review-read-model-v1"
       || reviewReadModel.durableStateValid !== true
       || reviewReadModel.status !== "verified"
-      || reviewReadModel.correlationAuthorityAvailable !== true
+      || reviewReadModel.decisionIntegrityAvailable !== true
       || !Array.isArray(reviewReadModel.decisions)) {
     return blockedSelection(candidates, "review_source_not_verified");
+  }
+
+  if (!authorityReadModel
+      || authorityReadModel.version !== "email-semantic-review-authority-read-model-v1"
+      || authorityReadModel.durableStateValid !== true
+      || authorityReadModel.status !== "verified"
+      || authorityReadModel.correlationAuthorityAvailable !== true
+      || !Array.isArray(authorityReadModel.records)) {
+    return blockedSelection(candidates, "trusted_review_authority_not_verified");
   }
 
   const authorized = [];
   const blocked = [];
   for (const candidate of candidates) {
-    const outcome = resolveEmailSemanticReview({
+    const outcome = resolveTrustedEmailSemanticReview({
       candidate,
       reviewDecisions: reviewReadModel.decisions,
+      authorityReadModel,
     });
     if (outcome.academicCorrelationAuthorized) {
       const decision = reviewReadModel.decisions.find(
         (item) => item.reviewDecisionKey === outcome.reviewDecisionKey,
       );
-      if (!decision) {
+      const authority = authorityReadModel.records.find(
+        (item) => item.authorityEventKey === outcome.authorityEventKey
+          && item.authoritySequence === outcome.authoritySequence,
+      );
+      if (!decision || !authority) {
         throw new EmailSemanticReviewReadModelError(
-          "Resolved review decision is absent from the verified durable decision set",
+          "Trusted review resolution is absent from its verified durable decision or authority set",
           "email_semantic_review_resolution_inconsistent",
         );
       }
       authorized.push(Object.freeze({
         candidate,
         reviewDecision: decision,
+        reviewAuthority: authority,
         review: outcome,
       }));
     } else {
@@ -211,12 +228,12 @@ function validateDurableReviewSnapshot({ rows, projection, checkpoint }) {
   });
 }
 
-function buildLimitations({ projection, contract }) {
+function buildLimitations({ projection, contract, decisionIntegrityAvailable }) {
   const limitations = [];
   if (!contract.valid) {
     limitations.push(limitation(
       "email_semantic_review_durable_state_invalid",
-      "Durable email semantic review state failed its integrity, projection, checkpoint or evidence contract and cannot authorize correlation.",
+      "Durable email semantic review state failed its integrity, projection, checkpoint or evidence contract and cannot contribute to trusted review resolution.",
     ));
   }
   if (!projection || projection.status === "uninitialized") {
@@ -227,12 +244,18 @@ function buildLimitations({ projection, contract }) {
   } else if (projection.status === "stale") {
     limitations.push(limitation(
       "email_semantic_reviews_stale",
-      "The latest local review source read failed; retained approvals cannot authorize correlation because a newer reject or supersede decision may be missing.",
+      "The latest local review source read failed; retained decisions cannot contribute to trusted correlation because a newer decision may be missing.",
     ));
   } else if (projection.status !== "verified") {
     limitations.push(limitation(
       "email_semantic_reviews_projection_unknown",
       "Email semantic review projection status is not verified.",
+    ));
+  }
+  if (decisionIntegrityAvailable) {
+    limitations.push(limitation(
+      "trusted_review_authority_required",
+      "Integrity-valid review decisions are not self-authorizing; a separate verified local operator authority event is required for academic correlation.",
     ));
   }
   return Object.freeze(limitations);
@@ -259,7 +282,7 @@ function blockedSelection(candidates, code) {
 
 function selectionResult({ candidates, authorized, blocked }) {
   return Object.freeze({
-    version: "durable-email-semantic-correlation-selection-v1",
+    version: "durable-email-semantic-correlation-selection-v2",
     authorized: Object.freeze([...authorized]),
     blocked: Object.freeze([...blocked]),
     summary: Object.freeze({
@@ -267,6 +290,7 @@ function selectionResult({ candidates, authorized, blocked }) {
       authorized: authorized.length,
       blocked: blocked.length,
     }),
+    trustedReviewAuthorityRequired: true,
     taskCreationAuthorized: false,
     externalWriteAuthorized: false,
     gmailWriteAuthorized: false,
