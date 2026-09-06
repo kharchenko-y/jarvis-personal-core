@@ -1,6 +1,6 @@
 # Jarvis — Chat Continuity Protocol
 
-Updated: **2026-09-05**
+Updated: **2026-09-06**
 
 ## Purpose
 
@@ -31,6 +31,7 @@ Before intentionally moving primary development to another chat, the current pri
 
 - current `main` HEAD;
 - active branch/PR, if any;
+- `origin_workstream` when the handoff or change came from an auxiliary workstream;
 - latest hosted CI run and Windows/Ubuntu result when relevant;
 - latest trusted local World State proof;
 - current operation mode and network state after live reads;
@@ -42,6 +43,30 @@ Before intentionally moving primary development to another chat, the current pri
 - exact next action and whether it requires fresh explicit approval.
 
 For fast-moving integration work, update `CURRENT_OPERATION_STATE.md` at the same boundary where a material live proof, merge, hosted verification, authority change, or exact next action changes. Do not leave the newest operational truth only in chat.
+
+## Workstream provenance
+
+Parallel Jarvis work should use stable workstream names rather than transient chat numbers or conversation labels:
+
+- `primary-development` — user-designated main architecture/integration workstream;
+- `docs-watchtower` — documentation, continuity, archival and process consistency maintenance;
+- `research` — isolated investigation or exploratory implementation whose result requires integration review;
+- `security-review` — adversarial review, authority/privacy findings and bounded hardening recommendations;
+- `release` — release/integration packaging and final verification work when explicitly assigned.
+
+For any material auxiliary branch, PR, issue, proof-adjacent document or handoff, record enough provenance to reconstruct where it came from:
+
+- `origin_workstream`;
+- exact base commit or `main` HEAD used for the review/work;
+- branch/PR or issue when applicable;
+- scope of the work;
+- explicit non-authorities (for example: no provider access, no production mutation, no external-write authority).
+
+This provenance is descriptive only. A workstream name never grants merge authority, provider authority, production-write authority, external-write authority, credential access, or broader execution capability.
+
+Historical commits and proofs do not need to be rewritten merely to add provenance. Apply the convention prospectively.
+
+The user-designated primary development workstream remains the final architecture/integration authority unless the user explicitly changes that assignment.
 
 ## External setup reuse rule
 
@@ -70,7 +95,7 @@ No client secret, refresh token, access token, authorization code, PKCE verifier
 
 The user-designated primary Jarvis chat owns architecture, integration decisions, `main`, and authoritative handoffs.
 
-Auxiliary chats may perform bounded R&D or isolated implementation on separate branches. They must not independently broaden provider authority or merge substantial runtime code into `main`. Their result should be returned as an integration handoff containing base commit, branch, HEAD, tests/CI, safety boundary, unresolved findings, and recommended integration action.
+Auxiliary chats may perform bounded R&D or isolated implementation on separate branches. They must not independently broaden provider authority or merge substantial runtime code into `main`. Their result should be returned as an integration handoff containing `origin_workstream`, base commit, branch, HEAD, tests/CI, safety boundary, unresolved findings, and recommended integration action.
 
 ## Live-operation continuity
 
@@ -96,5 +121,6 @@ Before proposing new setup or a live operation, the new primary chat should answ
 5. What was the last live provider proof?
 6. What authority remains ungranted?
 7. What is the smallest safe next step?
+8. Which workstream produced any auxiliary branch/issue/handoff being considered, and what authority did it explicitly not have?
 
 If any of these are uncertain and materially affect the next action, verify against GitHub or ask only for a privacy-safe local existence check rather than recreating infrastructure.
