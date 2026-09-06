@@ -177,18 +177,15 @@ test("raw needs-review email candidates cannot bypass semantic review into cours
   }), (error) => error.code === "email_semantic_review_required");
 });
 
-test("unversioned hand-crafted commitment cannot receive correlation authority without canonical provenance", () => {
+test("unversioned hand-crafted commitment is rejected before a review decision can be created", () => {
   const candidate = handCraftedEmailCommitment({ version: undefined });
-  const reviewDecision = createEmailSemanticReviewDecision({
+  assert.throws(() => createEmailSemanticReviewDecision({
     candidate,
     decision: "approve",
     scope: "academic_correlation",
     reviewedBy: "fixture-user-explicit",
     reviewedUnix: 1_100,
-  });
-  assert.throws(() => createCourseExternalRefs({
-    emailCommitments: [{ candidate, reviewDecision }],
-  }), (error) => error.code === "email_semantic_review_authority_required");
+  }), (error) => error.code === "unsupported_email_semantic_candidate");
 });
 
 test("a valid trusted review becomes stale if the candidate changes afterward", () => {
