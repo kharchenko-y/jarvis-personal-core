@@ -35,7 +35,7 @@ function candidate() {
   };
 }
 
-test("transient semantic selector preserves the integrity-valid decision required by hardened correlation", () => {
+test("transient semantic selection preserves review evidence but cannot bypass trusted authority at correlation sink", () => {
   const item = candidate();
   const decision = createEmailSemanticReviewDecision({
     candidate: item,
@@ -52,7 +52,7 @@ test("transient semantic selector preserves the integrity-valid decision require
   assert.equal(selected.authorized[0].reviewDecision.reviewDecisionKey, decision.reviewDecisionKey);
   assert.equal(selected.authorized[0].review.state, "approved_for_correlation");
 
-  const refs = createCourseExternalRefs({ emailCommitments: selected.authorized });
-  assert.equal(refs.length, 1);
-  assert.equal(refs[0].refKey, "email:selector-integration-1");
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: selected.authorized,
+  }), (error) => error.code === "email_semantic_review_authority_required");
 });
