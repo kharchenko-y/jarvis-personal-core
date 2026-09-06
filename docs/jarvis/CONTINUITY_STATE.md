@@ -4,17 +4,26 @@
 project: Jarvis
 updated_at: 2026-09-06
 phase: Phase 3 academic shadow / maximum-context expansion
-status: post_pr28_verified_parallel_workstreams_active
+status: post_pr34_verified_parallel_workstreams_active
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
-  verified_baseline_commit: 0288a9647761b6b53419ec2627538789c15966a6
-  hosted_ci:
+  exact_head_policy: live_sync_before_substantial_work
+  latest_runtime_security_baseline: 0288a9647761b6b53419ec2627538789c15966a6
+  runtime_security_post_merge_ci:
     workflow_run_id: 34025144482
     run_number: 515
     ubuntu: pass
     windows: pass
+  canonical_docs_reconciliation:
+    pr: 34
+    merge_commit: 4133b48d08087f98af29321f79cb2e70b278864d
+    post_merge_workflow_run_id: 34026496234
+    post_merge_run_number: 518
+    ubuntu: pass
+    windows: pass
+  note: docs-only merges may advance main without changing the runtime/security baseline; never create recursive continuity churn merely to pin every docs-only HEAD.
 
 production_world_state:
   canonical_database: smoke-fallback.sqlite
@@ -22,7 +31,7 @@ production_world_state:
   schema_version: 3
   integrity: ok
   active_locks: 0
-  note: detailed immutable promotion/proof documents remain authoritative for exact historical evidence.
+  note: immutable promotion/proof documents remain authoritative for exact historical evidence.
 
 moodle:
   connector: audited VU Moodle read-only
@@ -117,7 +126,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    current_surface: canonical_docs_reconciliation
+    current_surface: integration_review_and_noncolliding_process_hardening
     final_merge_order_authority: true
   feature-lab-1:
     current_task: ContextPack_v1_precanonicalization_resource_hardening
@@ -129,6 +138,8 @@ workstreams:
   dev-lab-2:
     role: reliability_lab
     current_task: Source_Health_Diagnostics_v1
+    active_branch: reliability/source-health-diagnostics-v1
+    task_base_at_start: 4133b48d08087f98af29321f79cb2e70b278864d
     contract: standalone_deterministic_diagnostic_interpretation
     must_not_become_freshness_or_health_authority: true
     protected_surfaces: [world_state, replay, schema, providers, checkpoints, morning_shadow, contextpack]
@@ -159,7 +170,6 @@ verification_policy:
   - Provider/live-read authority is never inferred from code presence or hosted CI.
 
 pending_independent_work:
-  - canonical_docs_reconciliation
   - hardened_ContextPack_review_after_feature_lab_handoff
   - Source_Health_Diagnostics_review_after_reliability_handoff
   - manual_commitment_local_apply
@@ -168,16 +178,16 @@ pending_independent_work:
   - future_bounded_semantic_email_live_gate_not_yet_authorized
 
 next_sequence:
-  - merge canonical continuity/docs reconciliation
-  - review hardened ContextPack package
-  - review Source Health Diagnostics package
-  - design any future live semantic-email gate separately
+  - review hardened ContextPack package when ready
+  - review Source Health Diagnostics package when ready
+  - integrate only after exact-base collision review and Ubuntu_Windows PR verification
+  - keep future live semantic-email gate separate
 
 critical_invariant: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
 ```
 
 ## Proof precedence
 
-This continuity file intentionally summarizes current state rather than reproducing every live transcript. Immutable documents under `docs/jarvis/proofs/` remain authoritative for the exact evidence they record.
+This continuity file summarizes current state rather than reproducing live transcripts. Immutable documents under `docs/jarvis/proofs/` remain authoritative for exact evidence.
 
 For the exact current task and authority boundary, read `CURRENT_OPERATION_STATE.md` first. For parallel ownership and collision handling, read `WORKSTREAM_COORDINATION.md`.
