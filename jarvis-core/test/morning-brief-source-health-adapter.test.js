@@ -67,26 +67,29 @@ function makeSourceHealth(overrides = {}) {
   };
 }
 
+function diagnosticFor(sourceHealth, sourceKey = "moodle") {
+  return buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).diagnostics[sourceKey];
+}
+
 function codes(items) {
   return items.map((item) => item.code);
 }
 
-test("maps the four named Morning sources into canonical diagnostics", () => {
+test("returns the specified adapter envelope around four canonical diagnostics", () => {
   const output = buildMorningBriefSourceHealthDiagnostics({ sourceHealth: makeSourceHealth() });
 
-  assert.deepEqual(Object.keys(output), SOURCE_KEYS);
+  assert.deepEqual(Object.keys(output), ["version", "sourceHealthVersion", "generatedAtUnix", "diagnostics"]);
+  assert.equal(output.version, "morning-brief-source-health-adapter-v1");
+  assert.equal(output.sourceHealthVersion, "morning-source-health-v1");
+  assert.equal(output.generatedAtUnix, GENERATED_AT);
+  assert.deepEqual(Object.keys(output.diagnostics), SOURCE_KEYS);
+  assert.equal(Object.hasOwn(output, "overallHealth"), false);
+
   for (const sourceKey of SOURCE_KEYS) {
-    assert.equal(output[sourceKey].version, "source-health-diagnostics-v1");
-    assert.equal(output[sourceKey].source, sourceKey);
-    assert.equal(output[sourceKey].evaluatedAtUnix, GENERATED_AT);
-    assert.equal(output[sourceKey].health, "unknown");
-    assert.equal(output[sourceKey].freshness, "fresh");
-    assert.equal(output[sourceKey].coverage, "unknown");
-    assert.equal(output[sourceKey].absenceAuthority, false);
-    assert.equal(output[sourceKey].lastSuccessfulObservation, 9_900);
-    assert.equal(output[sourceKey].lastRefreshAttempt, null);
-    assert.equal(output[sourceKey].refreshOutcome, "not_attempted");
-    assert.equal(output[sourceKey].observationCount, null);
+    const diagnostic = output.diagnostics[sourceKey];
+    assert.equal(diagnostic.version, "source-health-diagnostics-v1");
+    assert.equal(diagnostic.source, sourceKey);
+    assert.equal(diagnostic.evaluatedAtUnix, GENERATED_AT);
   }
 });
 
@@ -99,11 +102,12 @@ test("uses sourceHealth.generatedAtUnix as evaluatedAtUnix instead of wall clock
   }
 
   const output = buildMorningBriefSourceHealthDiagnostics({ sourceHealth });
-  assert.equal(output.moodle.evaluatedAtUnix, 123_456);
-  assert.equal(output.manual.evaluatedAtUnix, 123_456);
+  assert.equal(output.generatedAtUnix, 123_456);
+  assert.equal(output.diagnostics.moodle.evaluatedAtUnix, 123_456);
+  assert.equal(output.diagnostics.manual.evaluatedAtUnix, 123_456);
 });
 
-test("maps not_connected status to uninitialized health and coverage without deriving freshness", () => {
+test("maps not_connected to uninitialized health and coverage without deriving freshness", () => {
   const sourceHealth = makeSourceHealth({
     moodle: {
       status: "not_connected",
@@ -114,14 +118,14 @@ test("maps not_connected status to uninitialized health and coverage without der
     },
   });
 
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle;
+  const diagnostic = diagnosticFor(sourceHealth);
   assert.equal(diagnostic.health, "uninitialized");
   assert.equal(diagnostic.coverage, "uninitialized");
   assert.equal(diagnostic.freshness, "fresh");
   assert.equal(diagnostic.lastSuccessfulObservation, 9_000);
 });
 
-test("maps uninitialized status to uninitialized health and coverage while retaining historical success", () => {
+test("maps uninitialized to uninitialized health and coverage while retaining historical success", () => {
   const sourceHealth = makeSourceHealth({
     gmail: {
       status: "uninitialized",
@@ -132,25 +136,24 @@ test("maps uninitialized status to uninitialized health and coverage while retai
     },
   });
 
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).gmail;
+  const diagnostic = diagnosticFor(sourceHealth, "gmail");
   assert.equal(diagnostic.health, "uninitialized");
   assert.equal(diagnostic.freshness, "uninitialized");
   assert.equal(diagnostic.coverage, "uninitialized");
   assert.equal(diagnostic.lastSuccessfulObservation, 8_500);
 });
 
-test("maps all other current Morning statuses to unknown generic health and coverage", () => {
+test("maps every other current Morning status to unknown generic health and coverage", () => {
   const cases = [
     ["fresh_verified", { freshnessState: "fresh" }],
     ["stale_verified", { freshnessState: "stale" }],
-    ["refresh_unavailable", { freshnessState: "fresh" }],
+    ["refresh_unavailable", { freshnessState: "fresh", refreshAttempted: true, refreshSucceeded: false }],
     ["refresh_failed", { freshnessState: "fresh", refreshAttempted: true, refreshSucceeded: false }],
     ["incomplete", { freshnessState: "incomplete" }],
   ];
 
   for (const [status, extra] of cases) {
-    const sourceHealth = makeSourceHealth({ moodle: { status, ...extra } });
-    const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle;
+    const diagnostic = diagnosticFor(makeSourceHealth({ moodle: { status, ...extra } }));
     assert.equal(diagnostic.health, "unknown", status);
     assert.equal(diagnostic.coverage, "unknown", status);
   }
@@ -158,35 +161,32 @@ test("maps all other current Morning statuses to unknown generic health and cove
 
 test("maps explicit Morning temporal freshness states directly", () => {
   for (const freshnessState of ["fresh", "stale", "expired", "unknown", "uninitialized"]) {
-    const sourceHealth = makeSourceHealth({
+    const diagnostic = diagnosticFor(makeSourceHealth({
       moodle: { status: "incomplete", freshnessState },
-    });
-    const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle;
+    }));
     assert.equal(diagnostic.freshness, freshnessState);
   }
 });
 
-test("falls back from Morning incomplete freshness to generic unknown without deriving coverage", () => {
-  const sourceHealth = makeSourceHealth({
+test("falls back from Morning-only incomplete freshness to generic unknown", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
     calendar: { status: "incomplete", freshnessState: "incomplete" },
-  });
+  }), "calendar");
 
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).calendar;
   assert.equal(diagnostic.freshness, "unknown");
   assert.equal(diagnostic.coverage, "unknown");
 });
 
 test("uses coverageClaim only as diagnostic scope", () => {
-  const sourceHealth = makeSourceHealth({
+  const diagnostic = diagnosticFor(makeSourceHealth({
     moodle: { coverageClaim: "course.deadlines" },
-  });
+  }));
 
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle;
   assert.equal(diagnostic.scope, "course.deadlines");
   assert.equal(diagnostic.coverage, "unknown");
 });
 
-test("preserves absenceClaimAllowed exactly and lets canonical diagnostics reject unsupported authority", () => {
+test("preserves absenceClaimAllowed exactly and leaves canonical rejection intact", () => {
   const sourceHealth = makeSourceHealth({
     moodle: { absenceClaimAllowed: true },
   });
@@ -198,37 +198,52 @@ test("preserves absenceClaimAllowed exactly and lets canonical diagnostics rejec
   );
 });
 
-test("does not convert missing observation count into absence evidence", () => {
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth: makeSourceHealth() }).moodle;
+test("keeps lastRefreshAttempt and observationCount unknown instead of inventing evidence", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth());
+  assert.equal(diagnostic.lastRefreshAttempt, null);
   assert.equal(diagnostic.observationCount, null);
   assert.equal(diagnostic.absenceAuthority, false);
   assert.ok(codes(diagnostic.unknowns).includes("observation_count_unknown"));
   assert.ok(codes(diagnostic.notProven).includes("absence_not_authorized"));
 });
 
-test("dispatches no attempted refresh as not_attempted", () => {
-  const sourceHealth = makeSourceHealth({
-    moodle: { status: "refresh_unavailable", refreshAttempted: false, refreshSucceeded: false },
-  });
-  assert.equal(buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle.refreshOutcome, "not_attempted");
+test("dispatches false/false refresh flags as not_attempted for non-refresh statuses", () => {
+  assert.equal(diagnosticFor(makeSourceHealth()).refreshOutcome, "not_attempted");
 });
 
-test("dispatches an attempted successful refresh as success", () => {
-  const sourceHealth = makeSourceHealth({
+test("dispatches true/true refresh flags as success", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
     moodle: { status: "fresh_verified", refreshAttempted: true, refreshSucceeded: true },
-  });
-  assert.equal(buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle.refreshOutcome, "success");
+  }));
+  assert.equal(diagnostic.refreshOutcome, "success");
 });
 
-test("dispatches an attempted unsuccessful refresh as failed", () => {
-  const sourceHealth = makeSourceHealth({
+test("dispatches explicit refresh_failed true/false as failed", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
     moodle: { status: "refresh_failed", refreshAttempted: true, refreshSucceeded: false },
-  });
-  assert.equal(buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).moodle.refreshOutcome, "failed");
+  }));
+  assert.equal(diagnostic.refreshOutcome, "failed");
+});
+
+test("dispatches refresh_unavailable true/false as unknown rather than failed", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
+    calendar: {
+      status: "refresh_unavailable",
+      refreshAttempted: true,
+      refreshSucceeded: false,
+      freshnessState: "fresh",
+    },
+  }), "calendar");
+
+  assert.equal(diagnostic.health, "unknown");
+  assert.equal(diagnostic.freshness, "fresh");
+  assert.equal(diagnostic.refreshOutcome, "unknown");
+  assert.ok(codes(diagnostic.unknowns).includes("refresh_outcome_unknown"));
+  assert.equal(codes(diagnostic.warnings).includes("last_refresh_failed"), false);
 });
 
 test("failed refresh coexists with generic health unknown and explicit freshness fresh", () => {
-  const sourceHealth = makeSourceHealth({
+  const diagnostic = diagnosticFor(makeSourceHealth({
     gmail: {
       status: "refresh_failed",
       refreshAttempted: true,
@@ -236,9 +251,8 @@ test("failed refresh coexists with generic health unknown and explicit freshness
       freshnessState: "fresh",
       lastVerifiedAtUnix: 9_700,
     },
-  });
+  }), "gmail");
 
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).gmail;
   assert.equal(diagnostic.health, "unknown");
   assert.equal(diagnostic.freshness, "fresh");
   assert.equal(diagnostic.refreshOutcome, "failed");
@@ -248,79 +262,113 @@ test("failed refresh coexists with generic health unknown and explicit freshness
   assert.ok(codes(diagnostic.reasons).includes("historical_success_retained"));
 });
 
-test("refresh_unavailable with an explicit unsuccessful attempt preserves the failed attempt fact", () => {
-  const sourceHealth = makeSourceHealth({
-    calendar: {
-      status: "refresh_unavailable",
-      refreshAttempted: true,
-      refreshSucceeded: false,
-      freshnessState: "fresh",
-    },
-  });
+test("preserves bounded refresh_failed failureCode through canonical diagnostics", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
+    moodle: { status: "refresh_failed", refreshAttempted: true, refreshSucceeded: false },
+  }));
 
-  const diagnostic = buildMorningBriefSourceHealthDiagnostics({ sourceHealth }).calendar;
-  assert.equal(diagnostic.health, "unknown");
-  assert.equal(diagnostic.freshness, "fresh");
-  assert.equal(diagnostic.refreshOutcome, "failed");
+  assert.ok(codes(diagnostic.reasons).includes("failure_code:refresh_failed"));
+});
+
+test("preserves bounded refresh_unavailable failureCode with unknown refresh outcome", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
+    moodle: { status: "refresh_unavailable", refreshAttempted: true, refreshSucceeded: false },
+  }));
+
+  assert.equal(diagnostic.refreshOutcome, "unknown");
+  assert.ok(codes(diagnostic.reasons).includes("failure_code:refresh_unavailable"));
+});
+
+test("preserves exact Morning status and bounded limitations as sourceReasons", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
+    moodle: {
+      limitations: ["provider_warning", "scope_limited"],
+    },
+  }));
+
+  const reasonCodes = codes(diagnostic.reasons);
+  assert.ok(reasonCodes.includes("upstream_reason:fresh_verified"));
+  assert.ok(reasonCodes.includes("upstream_reason:provider_warning"));
+  assert.ok(reasonCodes.includes("upstream_reason:scope_limited"));
+});
+
+test("sorts and bounds limitation sourceReasons to ten plus truncation marker", () => {
+  const limitations = Array.from({ length: 14 }, (_, index) => `limit_${String(14 - index).padStart(2, "0")}`);
+  const diagnostic = diagnosticFor(makeSourceHealth({ moodle: { limitations } }));
+  const upstream = codes(diagnostic.reasons)
+    .filter((code) => code.startsWith("upstream_reason:"))
+    .map((code) => code.slice("upstream_reason:".length));
+
+  const expectedLimitations = [...limitations].sort().slice(0, 10);
+  assert.deepEqual(
+    upstream,
+    [...new Set(["fresh_verified", ...expectedLimitations, "limitations_truncated"])].sort(),
+  );
+  assert.equal(upstream.length, 12);
+});
+
+test("does not invent evidenceRefs from Morning metadata", () => {
+  const diagnostic = diagnosticFor(makeSourceHealth({
+    moodle: { limitations: ["provider_warning"] },
+  }));
+  assert.deepEqual(diagnostic.evidenceRefs, []);
 });
 
 test("fails closed when refreshSucceeded=true but refreshAttempted=false", () => {
-  const sourceHealth = makeSourceHealth({
+  assertAdapterContradiction(makeSourceHealth({
     moodle: { refreshAttempted: false, refreshSucceeded: true },
-  });
-  assertAdapterContradiction(sourceHealth);
+  }));
 });
 
-test("fails closed when refresh_failed status omits the attempted refresh fact", () => {
-  const sourceHealth = makeSourceHealth({
+test("fails closed when refresh_failed omits refreshAttempted", () => {
+  assertAdapterContradiction(makeSourceHealth({
     moodle: { status: "refresh_failed", refreshAttempted: false, refreshSucceeded: false },
-  });
-  assertAdapterContradiction(sourceHealth);
+  }));
 });
 
-test("fails closed when a steady status hides an unsuccessful attempted refresh", () => {
-  const sourceHealth = makeSourceHealth({
-    moodle: { status: "fresh_verified", refreshAttempted: true, refreshSucceeded: false },
-  });
-  assertAdapterContradiction(sourceHealth);
-});
-
-test("fails closed when not_connected carries refresh activity", () => {
-  const sourceHealth = makeSourceHealth({
-    moodle: { status: "not_connected", refreshAttempted: true, refreshSucceeded: true },
-  });
-  assertAdapterContradiction(sourceHealth);
-});
-
-test("fails closed when uninitialized carries refresh activity", () => {
-  const sourceHealth = makeSourceHealth({
-    manual: { status: "uninitialized", freshnessState: "uninitialized", refreshAttempted: true, refreshSucceeded: false },
-  });
-  assertAdapterContradiction(sourceHealth);
+test("fails closed when refresh_unavailable omits refreshAttempted instead of dropping unavailable semantics", () => {
+  assertAdapterContradiction(makeSourceHealth({
+    moodle: { status: "refresh_unavailable", refreshAttempted: false, refreshSucceeded: false },
+  }));
 });
 
 test("fails closed when refresh_unavailable claims refresh success", () => {
-  const sourceHealth = makeSourceHealth({
+  assertAdapterContradiction(makeSourceHealth({
     calendar: { status: "refresh_unavailable", refreshAttempted: true, refreshSucceeded: true },
-  });
-  assertAdapterContradiction(sourceHealth);
+  }));
+});
+
+test("fails closed when a steady status hides an unsuccessful attempted refresh", () => {
+  assertAdapterContradiction(makeSourceHealth({
+    moodle: { status: "fresh_verified", refreshAttempted: true, refreshSucceeded: false },
+  }));
+});
+
+test("fails closed when not_connected carries refresh activity", () => {
+  assertAdapterContradiction(makeSourceHealth({
+    moodle: { status: "not_connected", refreshAttempted: true, refreshSucceeded: true },
+  }));
+});
+
+test("fails closed when uninitialized carries refresh activity", () => {
+  assertAdapterContradiction(makeSourceHealth({
+    manual: { status: "uninitialized", freshnessState: "uninitialized", refreshAttempted: true, refreshSucceeded: false },
+  }));
 });
 
 test("fails closed when fresh_verified lacks matching fresh verified evidence", () => {
-  const sourceHealth = makeSourceHealth({
+  assertAdapterContradiction(makeSourceHealth({
     moodle: { status: "fresh_verified", freshnessState: "unknown", lastVerifiedAtUnix: null },
-  });
-  assertAdapterContradiction(sourceHealth);
+  }));
 });
 
 test("fails closed when stale_verified lacks matching stale or expired evidence", () => {
-  const sourceHealth = makeSourceHealth({
+  assertAdapterContradiction(makeSourceHealth({
     moodle: { status: "stale_verified", freshnessState: "fresh" },
-  });
-  assertAdapterContradiction(sourceHealth);
+  }));
 });
 
-test("fails closed when record.sourceId disagrees with its named source key", () => {
+test("fails closed when record.sourceId disagrees with the named source key", () => {
   const sourceHealth = makeSourceHealth();
   sourceHealth.sources.moodle.sourceId = "gmail";
 
@@ -331,22 +379,20 @@ test("fails closed when record.sourceId disagrees with its named source key", ()
   );
 });
 
-test("fails closed on a wrong Morning envelope version", () => {
+test("fails closed on wrong Morning envelope version", () => {
   const sourceHealth = makeSourceHealth();
   sourceHealth.version = "morning-source-health-v2";
   assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth }), MorningBriefSourceHealthAdapterError);
 });
 
-test("fails closed on unknown envelope fields", () => {
-  const sourceHealth = makeSourceHealth();
-  sourceHealth.providerPayload = { secret: true };
-  assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth }), MorningBriefSourceHealthAdapterError);
-});
+test("fails closed on unknown envelope or record fields", () => {
+  const badEnvelope = makeSourceHealth();
+  badEnvelope.providerPayload = { secret: true };
+  assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth: badEnvelope }), MorningBriefSourceHealthAdapterError);
 
-test("fails closed on unknown record fields", () => {
-  const sourceHealth = makeSourceHealth();
-  sourceHealth.sources.gmail.rawBody = "forbidden";
-  assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth }), MorningBriefSourceHealthAdapterError);
+  const badRecord = makeSourceHealth();
+  badRecord.sources.gmail.rawBody = "forbidden";
+  assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth: badRecord }), MorningBriefSourceHealthAdapterError);
 });
 
 test("fails closed on unsupported Morning status or freshness enums", () => {
@@ -358,19 +404,20 @@ test("fails closed on unsupported Morning status or freshness enums", () => {
 });
 
 test("fails closed on impossible verification age or future verification time", () => {
-  const badAge = makeSourceHealth({ moodle: { lastVerifiedAtUnix: 9_900, ageSeconds: 99 } });
-  assertAdapterContradiction(badAge);
-
-  const future = makeSourceHealth({ moodle: { lastVerifiedAtUnix: 10_001, ageSeconds: -1 } });
-  assertAdapterContradiction(future);
+  assertAdapterContradiction(makeSourceHealth({ moodle: { lastVerifiedAtUnix: 9_900, ageSeconds: 99 } }));
+  assertAdapterContradiction(makeSourceHealth({ moodle: { lastVerifiedAtUnix: 10_001, ageSeconds: -1 } }));
 });
 
-test("fails closed on malformed coverage claims and limitation metadata", () => {
+test("fails closed on malformed coverage claims and impossible limitation metadata", () => {
   const badScope = makeSourceHealth({ moodle: { coverageClaim: "https://provider.example/raw" } });
   assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth: badScope }), MorningBriefSourceHealthAdapterError);
 
-  const duplicateLimitations = makeSourceHealth({ moodle: { limitations: ["bounded", "bounded"] } });
-  assertAdapterContradiction(duplicateLimitations);
+  assertAdapterContradiction(makeSourceHealth({ moodle: { limitations: ["bounded", "bounded"] } }));
+
+  const oversized = makeSourceHealth({
+    moodle: { limitations: Array.from({ length: 21 }, (_, index) => `limit_${index}`) },
+  });
+  assert.throws(() => buildMorningBriefSourceHealthDiagnostics({ sourceHealth: oversized }), MorningBriefSourceHealthAdapterError);
 });
 
 test("is deterministic for repeated equivalent input", () => {
@@ -387,7 +434,7 @@ test("is deterministic for repeated equivalent input", () => {
 
 test("does not mutate the supplied morning-source-health-v1 envelope", () => {
   const sourceHealth = makeSourceHealth({
-    moodle: { coverageClaim: "course.deadlines" },
+    moodle: { coverageClaim: "course.deadlines", limitations: ["scope_limited"] },
     gmail: { status: "refresh_failed", refreshAttempted: true, refreshSucceeded: false, freshnessState: "fresh" },
   });
   const before = structuredClone(sourceHealth);
@@ -396,11 +443,12 @@ test("does not mutate the supplied morning-source-health-v1 envelope", () => {
   assert.deepEqual(sourceHealth, before);
 });
 
-test("returns a frozen adapter result and canonical frozen diagnostics", () => {
+test("freezes the adapter envelope, diagnostics map, and canonical diagnostics", () => {
   const output = buildMorningBriefSourceHealthDiagnostics({ sourceHealth: makeSourceHealth() });
   assert.equal(Object.isFrozen(output), true);
-  assert.equal(Object.isFrozen(output.moodle), true);
-  assert.equal(Object.isFrozen(output.moodle.authorityBoundary), true);
+  assert.equal(Object.isFrozen(output.diagnostics), true);
+  assert.equal(Object.isFrozen(output.diagnostics.moodle), true);
+  assert.equal(Object.isFrozen(output.diagnostics.moodle.authorityBoundary), true);
 });
 
 function assertAdapterContradiction(sourceHealth) {
