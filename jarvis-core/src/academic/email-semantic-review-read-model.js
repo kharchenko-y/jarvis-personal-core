@@ -135,11 +135,16 @@ function validateDurableReviewSnapshot({ rows, projection, checkpoint }) {
     failures.add("review_projection_invalid");
   }
 
+  const checkpointTimestampAligned = checkpoint && projection
+    && isTimestamp(checkpoint.updatedAt) && isTimestamp(projection.updatedAt)
+    && (projection.status === "stale"
+      ? Date.parse(checkpoint.updatedAt) <= Date.parse(projection.updatedAt)
+      : checkpoint.updatedAt === projection.updatedAt);
   if (!checkpoint || typeof checkpoint !== "object"
       || typeof checkpoint.lastCompleteRunId !== "string" || checkpoint.lastCompleteRunId.length === 0
       || !isTimestamp(checkpoint.updatedAt)
       || checkpoint.lastCompleteRunId !== projection?.lastCompleteRunId
-      || checkpoint.updatedAt !== projection?.updatedAt) {
+      || !checkpointTimestampAligned) {
     failures.add("review_checkpoint_invalid");
   }
 
