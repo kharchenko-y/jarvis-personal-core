@@ -3,6 +3,8 @@ import {
   interpretSourceHealthDiagnostics,
 } from "./source-health-diagnostics.js";
 
+const ADAPTER_VERSION = "morning-brief-source-health-adapter-v1";
+const MORNING_SOURCE_HEALTH_VERSION = "morning-source-health-v1";
 const SOURCE_KEYS = Object.freeze(["moodle", "gmail", "calendar", "manual"]);
 const MORNING_STATUSES = new Set([
   "fresh_verified",
@@ -38,6 +40,8 @@ const RECORD_FIELDS = new Set([
 ]);
 const SAFE_SCOPE = /^[a-z0-9][a-z0-9_.-]{0,79}$/;
 const SAFE_LIMITATION = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const MAX_MORNING_LIMITATIONS = 20;
+const MAX_PRESERVED_LIMITATIONS = 10;
 
 export function buildMorningBriefSourceHealthDiagnostics({ sourceHealth } = {}) {
   validateMorningSourceHealthEnvelope(sourceHealth);
@@ -49,10 +53,12 @@ export function buildMorningBriefSourceHealthDiagnostics({ sourceHealth } = {}) 
       throw invalid(`Morning source key ${sourceKey} disagrees with record.sourceId`, "source_id_mismatch");
     }
 
+    validateRefreshConsistency(record, sourceKey);
+
     const diagnosticInput = {
       version: SOURCE_HEALTH_DIAGNOSTIC_INPUT_VERSION,
       source: record.sourceId,
-      scope: record.coverageClaim,
+      scope: record.coverageClaim ?? null,
       evaluatedAtUnix: sourceHealth.generatedAtUnix,
       health: mapHealth(record.status),
       freshness: mapFreshness(record.freshnessState),
@@ -61,16 +67,21 @@ export function buildMorningBriefSourceHealthDiagnostics({ sourceHealth } = {}) 
       lastSuccessfulObservation: record.lastVerifiedAtUnix,
       lastRefreshAttempt: null,
       refreshOutcome: mapRefreshOutcome(record),
-      failureCode: null,
+      failureCode: mapFailureCode(record.status),
       observationCount: null,
-      sourceReasons: [],
+      sourceReasons: buildSourceReasons(record),
       evidenceRefs: [],
     };
 
     diagnostics[sourceKey] = interpretSourceHealthDiagnostics(diagnosticInput);
   }
 
-  return Object.freeze(diagnostics);
+  return Object.freeze({
+    version: ADAPTER_VERSION,
+    sourceHealthVersion: MORNING_SOURCE_HEALTH_VERSION,
+    generatedAtUnix: sourceHealth.generatedAtUnix,
+    diagnostics: Object.freeze(diagnostics),
+  });
 }
 
 export class MorningBriefSourceHealthAdapterError extends Error {
@@ -86,7 +97,7 @@ function validateMorningSourceHealthEnvelope(sourceHealth) {
     throw invalid("sourceHealth must be a plain morning-source-health-v1 object");
   }
   assertExactFields(sourceHealth, TOP_LEVEL_FIELDS, "sourceHealth");
-  if (sourceHealth.version !== "morning-source-health-v1") {
+  if (sourceHealth.version !== MORNING_SOURCE_HEALTH_VERSION) {
     throw invalid("sourceHealth.version must be morning-source-health-v1", "unsupported_morning_source_health");
   }
   assertUnix(sourceHealth.generatedAtUnix, "generatedAtUnix");
@@ -146,7 +157,7 @@ function validateMorningRecord(record, sourceKey, generatedAtUnix) {
     throw invalid(`sourceHealth.sources.${sourceKey}.coverageClaim is invalid`);
   }
 
-  if (!Array.isArray(record.limitations) || record.limitations.length > 20) {
+  if (!Array.isArray(record.limitations) || record.limitations.length > MAX_MORNING_LIMITATIONS) {
     throw invalid(`sourceHealth.sources.${sourceKey}.limitations is invalid`);
   }
   const limitationSet = new Set();
@@ -160,7 +171,6 @@ function validateMorningRecord(record, sourceKey, generatedAtUnix) {
     limitationSet.add(limitation);
   }
 
-  validateRefreshConsistency(record, sourceKey);
   validateStatusEvidenceConsistency(record, sourceKey);
 }
 
@@ -169,22 +179,28 @@ function validateRefreshConsistency(record, sourceKey) {
     throw invalid(`sourceHealth.sources.${sourceKey} cannot succeed without an attempted refresh`, "contradictory_morning_source_health");
   }
 
-  if (["not_connected", "uninitialized"].includes(record.status)
-    && (record.refreshAttempted || record.refreshSucceeded)) {
-    throw invalid(`sourceHealth.sources.${sourceKey} status=${record.status} cannot carry refresh activity`, "contradictory_morning_source_health");
+  if (["not_connected", "uninitialized"].includes(record.status)) {
+    if (record.refreshAttempted || record.refreshSucceeded) {
+      throw invalid(`sourceHealth.sources.${sourceKey} status=${record.status} cannot carry refresh activity`, "contradictory_morning_source_health");
+    }
+    return;
   }
 
-  if (record.status === "refresh_failed"
-    && (!record.refreshAttempted || record.refreshSucceeded)) {
-    throw invalid(`sourceHealth.sources.${sourceKey} refresh_failed status disagrees with refresh flags`, "contradictory_morning_source_health");
+  if (record.status === "refresh_failed") {
+    if (!record.refreshAttempted || record.refreshSucceeded) {
+      throw invalid(`sourceHealth.sources.${sourceKey} refresh_failed status disagrees with refresh flags`, "contradictory_morning_source_health");
+    }
+    return;
   }
 
-  if (record.status === "refresh_unavailable" && record.refreshSucceeded) {
-    throw invalid(`sourceHealth.sources.${sourceKey} refresh_unavailable cannot report refresh success`, "contradictory_morning_source_health");
+  if (record.status === "refresh_unavailable") {
+    if (!record.refreshAttempted || record.refreshSucceeded) {
+      throw invalid(`sourceHealth.sources.${sourceKey} refresh_unavailable status disagrees with refresh flags`, "contradictory_morning_source_health");
+    }
+    return;
   }
 
-  if (["fresh_verified", "stale_verified", "incomplete"].includes(record.status)
-    && record.refreshAttempted && !record.refreshSucceeded) {
+  if (record.refreshAttempted && !record.refreshSucceeded) {
     throw invalid(`sourceHealth.sources.${sourceKey} status=${record.status} hides an unsuccessful refresh attempt`, "contradictory_morning_source_health");
   }
 }
@@ -206,8 +222,7 @@ function mapHealth(status) {
 }
 
 function mapFreshness(freshnessState) {
-  if (freshnessState === "incomplete") return "unknown";
-  return freshnessState;
+  return freshnessState === "incomplete" ? "unknown" : freshnessState;
 }
 
 function mapCoverage(status) {
@@ -216,7 +231,26 @@ function mapCoverage(status) {
 
 function mapRefreshOutcome(record) {
   if (!record.refreshAttempted) return "not_attempted";
-  return record.refreshSucceeded ? "success" : "failed";
+  if (record.refreshSucceeded) return "success";
+  if (record.status === "refresh_failed") return "failed";
+  if (record.status === "refresh_unavailable") return "unknown";
+  return "unknown";
+}
+
+function mapFailureCode(status) {
+  if (status === "refresh_failed") return "refresh_failed";
+  if (status === "refresh_unavailable") return "refresh_unavailable";
+  return null;
+}
+
+function buildSourceReasons(record) {
+  const limitations = [...record.limitations].sort(compareText);
+  const boundedLimitations = limitations.slice(0, MAX_PRESERVED_LIMITATIONS);
+  const reasons = [record.status, ...boundedLimitations];
+  if (limitations.length > MAX_PRESERVED_LIMITATIONS) {
+    reasons.push("limitations_truncated");
+  }
+  return reasons;
 }
 
 function assertExactFields(value, allowed, field) {
@@ -236,6 +270,12 @@ function optionalUnix(value, field) {
   if (value === null) return null;
   assertUnix(value, field);
   return value;
+}
+
+function compareText(left, right) {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }
 
 function invalid(message, code = "invalid_morning_source_health") {
