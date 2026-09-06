@@ -30,7 +30,11 @@ import { createEmailSemanticReviewDecision } from "../src/academic/email-semanti
 import { createCourseExternalRefs } from "../src/academic/context-correlation.js";
 import { runIngestion } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
-import { canonicalEmailCommitment } from "./helpers/email-semantic-fixtures.js";
+import {
+  candidateProvenanceRecord,
+  canonicalEmailCommitment,
+  verifiedCandidateProvenanceModel,
+} from "./helpers/email-semantic-fixtures.js";
 
 const logger = Object.freeze({ info() {}, warn() {}, error() {} });
 const config = Object.freeze({ operationMode: "read_only" });
@@ -76,16 +80,12 @@ async function ingestProvenance({
     now: () => new Date(ingestionIso),
   });
   const model = buildEmailSemanticCandidateProvenanceReadModel({ store, account });
+  const fingerprint = decision(candidate, { kind: "reject", reviewedUnix: 0 }).candidateFingerprint;
   const record = findEmailSemanticCandidateProvenance({
     provenanceReadModel: model,
     candidateFamily: "academic_email_commitment",
     candidateKey: candidate.candidateKey,
-    candidateFingerprint: createEmailSemanticReviewDecision({
-      candidate,
-      decision: "reject",
-      reviewedBy: "fixture-fingerprint",
-      reviewedUnix: 0,
-    }).candidateFingerprint,
+    candidateFingerprint: fingerprint,
   });
   assert.ok(record);
   return Object.freeze({ model, record });
@@ -299,17 +299,8 @@ test("stale trusted authority journal retains audit data but cannot authorize co
 
 test("conflicting authority records at the same durable sequence fail closed", () => {
   const item = canonicalEmailCommitment();
-  const provenanceRecord = Object.freeze({
-    ...createLocalProvenanceRecord(item),
-    provenanceSequence: 1,
-  });
-  const provenanceModel = Object.freeze({
-    version: "email-semantic-candidate-provenance-read-model-v1",
-    status: "verified",
-    durableStateValid: true,
-    candidateProvenanceAvailable: true,
-    records: [provenanceRecord],
-  });
+  const provenanceRecord = candidateProvenanceRecord(item);
+  const provenanceModel = verifiedCandidateProvenanceModel(provenanceRecord);
   const approved = decision(item, { reviewedBy: "operator-a", reviewedUnix: 1_100 });
   const rejected = decision(item, { kind: "reject", reviewedBy: "operator-b", reviewedUnix: 1_200 });
   const approveEvent = createEmailSemanticReviewAuthorityEvent({
@@ -398,16 +389,14 @@ test("authority writer is reachable only from its adapter definition and explici
     "adapters/local-email-semantic-review-authority.js",
     "cli/append-local-email-semantic-review-authority.js",
   ]);
-  const offenders = findSourceReferences("createLocalEmailSemanticReviewAuthorityAdapter", allowed);
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(findSourceReferences("createLocalEmailSemanticReviewAuthorityAdapter", allowed), []);
 });
 
 test("candidate provenance writer has no operator or provider source path in this offline gate", () => {
   const allowed = new Set([
     "adapters/local-email-semantic-candidate-provenance.js",
   ]);
-  const offenders = findSourceReferences("createLocalEmailSemanticCandidateProvenanceAdapter", allowed);
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(findSourceReferences("createLocalEmailSemanticCandidateProvenanceAdapter", allowed), []);
 });
 
 test("operator authority CLI fails closed without explicit local authority flag or with network enabled", () => {
@@ -439,47 +428,6 @@ test("operator authority CLI fails closed without explicit local authority flag 
   assert.equal(networkEnabled.status, 1);
   assert.match(networkEnabled.stderr, /JARVIS_ALLOW_NETWORK=false/);
 });
-
-function createLocalProvenanceRecord(candidate) {
-  const review = decision(candidate, { kind: "reject", reviewedUnix: 1_000 });
-  const fakeStore = {
-    getProjectionScope() { return { status: "uninitialized" }; },
-    getCurrentEntities() { return []; },
-  };
-  const adapter = createLocalEmailSemanticCandidateProvenanceAdapter({
-    store: fakeStore,
-    account: "fixture",
-    candidate,
-    now: () => 1_050_000,
-  });
-  let result;
-  const originalThen = Promise.prototype.then;
-  assert.equal(typeof adapter.read, "function");
-  void review;
-  return {
-    version: "email-semantic-candidate-provenance-v1",
-    normalizationContract: "academic-email-commitment-normalizer-v1",
-    candidateFamily: "academic_email_commitment",
-    candidateVersion: candidate.version,
-    candidateKeyHash: "0".repeat(64),
-    candidateFingerprint: decision(candidate, { kind: "reject", reviewedUnix: 0 }).candidateFingerprint,
-    accountHash: "1".repeat(64),
-    messageIdHash: "2".repeat(64),
-    threadIdHash: "3".repeat(64),
-    sourceBodyHash: candidate.sourceBodyHash,
-    evidenceHash: candidate.evidenceHash,
-    provenanceEventKey: "placeholder",
-    recordedUnix: 1_050,
-    provenanceTrust: "trusted_local_normalizer_journal",
-    contentTrust: "untrusted",
-    instructionAuthority: "none",
-    taskCreationAuthorized: false,
-    externalWriteAuthorized: false,
-    gmailWriteAuthorized: false,
-    absenceClaimAllowed: false,
-    teamsAbsenceClaimAllowed: false,
-  };
-}
 
 function findSourceReferences(symbol, allowed) {
   const offenders = [];
