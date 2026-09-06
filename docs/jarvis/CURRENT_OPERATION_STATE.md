@@ -4,14 +4,15 @@ Updated: **2026-09-06**
 
 This is the highest-precedence compact operational handoff. If status or next-step text conflicts with older continuity/status docs, this file wins. Immutable proof documents remain authoritative for recorded live evidence.
 
-## Verified repository baseline
+## Verified repository state
 
-- canonical branch: `main`
-- current baseline: `0288a9647761b6b53419ec2627538789c15966a6`
-- milestone: PR #28 — canonical email semantic candidate provenance
-- post-merge Verification Gate: `34025144482` / #515 — **success** on Ubuntu and Windows
+- canonical branch: `main`; always live-sync its exact HEAD before substantial work
+- latest runtime/security baseline: `0288a9647761b6b53419ec2627538789c15966a6` — PR #28 canonical email semantic candidate provenance
+- runtime/security post-merge gate: `34025144482` / #515 — success Ubuntu + Windows
+- canonical continuity reconciliation: PR #34, merge `4133b48d08087f98af29321f79cb2e70b278864d`
+- reconciliation post-merge gate: `34026496234` / #518 — success Ubuntu + Windows
 
-Live-sync GitHub before every substantial new task.
+The runtime/security baseline and repository HEAD are intentionally separate concepts: docs-only/process merges may advance `main` without changing runtime behavior. Do not create recursive doc churn merely to pin every later docs-only HEAD.
 
 ## Production source state
 
@@ -39,7 +40,7 @@ Signal/coverage and missed-activity mail contracts exist, but authoritative comp
 
 ## Email semantic correlation security
 
-The authority-bearing academic-email chain is now:
+The authority-bearing academic-email chain is:
 
 `provider content -> canonical normalizer -> durable candidate provenance -> review decision -> trusted operator authority -> academic correlation`
 
@@ -71,7 +72,7 @@ The real local manual source remains uninitialized unless a later proof says oth
 
 GitHub is persistent project memory; chats are disposable workspaces.
 
-- `primary-development` / Main HQ — canonical docs reconciliation and final merge/order decisions;
+- `primary-development` / Main HQ — final integration/order decisions and review of returned lab packages;
 - `feature-lab-1` — ContextPack v1 pre-canonicalization resource hardening;
 - `dev-lab-2` / Reliability Lab — Source Health Diagnostics v1 as a standalone deterministic diagnostic layer;
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection.
@@ -80,11 +81,13 @@ Auxiliary workstreams do not independently merge substantial runtime work into `
 
 ## Exact next sequence
 
-1. Finish and merge this canonical docs reconciliation.
-2. Review the **hardened** ContextPack package; do not merge old draft PR #27 unchanged.
-3. Review Source Health Diagnostics v1 when Reliability Lab returns a standalone package; it must interpret existing state, not become a second freshness/health authority layer.
+1. Review the **hardened** ContextPack package when Feature Lab returns its handoff; do not merge old PR #27 unchanged.
+2. Review Source Health Diagnostics v1 when Reliability Lab returns its standalone package; it must interpret existing state, not become a second freshness/health authority layer.
+3. Integrate packages only after exact-base collision review and Ubuntu + Windows PR verification.
 4. Keep live semantic-email materialization deferred to a separate explicit gate.
-5. Preserve pending independent work: manual commitment apply, Teams/M365 coverage, and branch-protection hardening (#23).
+5. Preserve independent pending work: manual commitment apply, Teams/M365 coverage, and branch-protection hardening (#23).
+
+If neither lab package is ready, Main HQ should perform review/process hardening that does not collide with their reserved surfaces rather than duplicate their implementation.
 
 ## Authority state
 
