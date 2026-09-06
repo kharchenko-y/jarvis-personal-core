@@ -5,6 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { sha256 } from "../src/canonical.js";
 import {
+  EMAIL_CANDIDATE_PROVENANCE_SCOPE,
+  createLocalEmailSemanticCandidateProvenanceAdapter,
+} from "../src/adapters/local-email-semantic-candidate-provenance.js";
+import {
   EMAIL_REVIEW_AUTHORITY_MODE,
   EMAIL_REVIEW_ENTITY_TYPE,
   EMAIL_REVIEW_SCOPE,
@@ -15,6 +19,12 @@ import {
   EMAIL_REVIEW_AUTHORITY_SCOPE,
   createLocalEmailSemanticReviewAuthorityAdapter,
 } from "../src/adapters/local-email-semantic-review-authority.js";
+import {
+  buildEmailSemanticCandidateProvenanceReadModel,
+} from "../src/academic/email-semantic-candidate-provenance-read-model.js";
+import {
+  findEmailSemanticCandidateProvenance,
+} from "../src/academic/email-semantic-candidate-provenance.js";
 import { buildEmailSemanticReviewAuthorityReadModel } from "../src/academic/email-semantic-review-authority-read-model.js";
 import {
   buildEmailSemanticReviewReadModel,
@@ -24,6 +34,7 @@ import { createEmailSemanticReviewDecision } from "../src/academic/email-semanti
 import { createCourseExternalRefs } from "../src/academic/context-correlation.js";
 import { runIngestion } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
+import { canonicalEmailCommitment } from "./helpers/email-semantic-fixtures.js";
 
 const logger = Object.freeze({ info() {}, warn() {}, error() {} });
 const config = Object.freeze({ operationMode: "read_only" });
@@ -88,13 +99,41 @@ async function ingestReviewDocument({ store, filePath, account = "jarvis-test", 
   });
 }
 
-async function ingestReviewAuthority({ store, decision, account = "jarvis-test" } = {}) {
+async function ingestCandidateProvenance({ store, candidate: item, account = "jarvis-test" } = {}) {
+  await runIngestion({
+    store,
+    adapter: createLocalEmailSemanticCandidateProvenanceAdapter({
+      store,
+      account,
+      candidate: item,
+      now: () => 1_225_000,
+    }),
+    config,
+    logger,
+    scope: EMAIL_CANDIDATE_PROVENANCE_SCOPE,
+    triggerName: "test_email_semantic_candidate_provenance",
+    now: () => new Date("2026-09-06T06:00:30.000Z"),
+  });
+  const model = buildEmailSemanticCandidateProvenanceReadModel({ store, account });
+  const fingerprint = reviewDecision(item).candidateFingerprint;
+  const record = findEmailSemanticCandidateProvenance({
+    provenanceReadModel: model,
+    candidateFamily: "academic_email_commitment",
+    candidateKey: item.candidateKey,
+    candidateFingerprint: fingerprint,
+  });
+  assert.ok(record);
+  return Object.freeze({ model, record });
+}
+
+async function ingestReviewAuthority({ store, decision, candidateProvenance, account = "jarvis-test" } = {}) {
   return runIngestion({
     store,
     adapter: createLocalEmailSemanticReviewAuthorityAdapter({
       store,
       account,
       reviewDecision: decision,
+      candidateProvenance,
       now: () => 1_250_000,
     }),
     config,
@@ -105,7 +144,7 @@ async function ingestReviewAuthority({ store, decision, account = "jarvis-test" 
   });
 }
 
-test("durable review decisions are integrity evidence only until separate trusted authority is recorded", async (t) => {
+test("durable review decisions are integrity evidence only until canonical provenance and separate trusted authority are verified", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jarvis-email-review-"));
   let store = null;
   t.after(() => {
@@ -114,7 +153,7 @@ test("durable review decisions are integrity evidence only until separate truste
   });
   const filePath = join(dir, "reviews.json");
   const dbPath = join(dir, "world-state.sqlite");
-  const reviewedCandidate = candidate();
+  const reviewedCandidate = canonicalEmailCommitment();
   const decision = reviewDecision(reviewedCandidate);
   writeReviewDocument(filePath, [decision]);
 
@@ -145,7 +184,8 @@ test("durable review decisions are integrity evidence only until separate truste
   assert.equal(blockedWithoutAuthority.summary.blocked, 2);
   assert.deepEqual(blockedWithoutAuthority.blocked[0].limitationCodes, ["trusted_review_authority_not_verified"]);
 
-  await ingestReviewAuthority({ store, decision });
+  const provenance = await ingestCandidateProvenance({ store, candidate: reviewedCandidate });
+  await ingestReviewAuthority({ store, decision, candidateProvenance: provenance.record });
   const authorityModel = buildEmailSemanticReviewAuthorityReadModel({ store, account: "jarvis-test" });
   assert.equal(authorityModel.status, "verified");
   assert.equal(authorityModel.correlationAuthorityAvailable, true);
@@ -155,21 +195,25 @@ test("durable review decisions are integrity evidence only until separate truste
     candidates: [reviewedCandidate, pendingCandidate],
     reviewReadModel: model,
     authorityReadModel: authorityModel,
+    candidateProvenanceReadModel: provenance.model,
   });
   assert.equal(selected.summary.authorized, 1);
   assert.equal(selected.summary.blocked, 1);
   assert.equal(selected.authorized[0].reviewDecision.reviewDecisionKey, decision.reviewDecisionKey);
+  assert.equal(selected.authorized[0].candidateProvenance.provenanceEventKey, provenance.record.provenanceEventKey);
   assert.equal(selected.authorized[0].reviewAuthority.reviewDecisionKey, decision.reviewDecisionKey);
   assert.equal(selected.authorized[0].review.state, "approved_for_correlation");
   assert.equal(selected.trustedReviewAuthorityRequired, true);
+  assert.equal(selected.canonicalCandidateProvenanceRequired, true);
   assert.equal(selected.externalWriteAuthorized, false);
 
   const refs = createCourseExternalRefs({
     emailCommitments: selected.authorized,
     emailReviewAuthority: authorityModel,
+    emailCandidateProvenance: provenance.model,
   });
   assert.equal(refs.length, 1);
-  assert.equal(refs[0].refKey, "email:email-deadline-1");
+  assert.equal(refs[0].refKey, `email:${reviewedCandidate.candidateKey}`);
   assert.equal(refs[0].courseName, "WWW Development Technologies");
 });
 
