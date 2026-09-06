@@ -2,6 +2,12 @@ import {
   EMAIL_REVIEW_AUTHORITY_SCOPE,
   createLocalEmailSemanticReviewAuthorityAdapter,
 } from "../adapters/local-email-semantic-review-authority.js";
+import {
+  buildEmailSemanticCandidateProvenanceReadModel,
+} from "../academic/email-semantic-candidate-provenance-read-model.js";
+import {
+  findEmailSemanticCandidateProvenance,
+} from "../academic/email-semantic-candidate-provenance.js";
 import { buildEmailSemanticReviewAuthorityReadModel } from "../academic/email-semantic-review-authority-read-model.js";
 import { buildEmailSemanticReviewReadModel } from "../academic/email-semantic-review-read-model.js";
 import { ConfigurationError, loadConfig } from "../config.js";
@@ -48,10 +54,31 @@ try {
     throw new ConfigurationError("Requested review decision key is not present in the verified durable review set");
   }
 
+  const provenanceModel = buildEmailSemanticCandidateProvenanceReadModel({
+    store,
+    account: config.instanceId,
+  });
+  if (provenanceModel.version !== "email-semantic-candidate-provenance-read-model-v1"
+      || provenanceModel.status !== "verified"
+      || provenanceModel.durableStateValid !== true
+      || provenanceModel.candidateProvenanceAvailable !== true) {
+    throw new ConfigurationError("Canonical email semantic candidate provenance must be durable and verified before authority can be recorded");
+  }
+  const candidateProvenance = findEmailSemanticCandidateProvenance({
+    provenanceReadModel: provenanceModel,
+    candidateFamily: reviewDecision.candidateFamily,
+    candidateKey: reviewDecision.candidateKey,
+    candidateFingerprint: reviewDecision.candidateFingerprint,
+  });
+  if (!candidateProvenance) {
+    throw new ConfigurationError("Requested review decision has no exact verified canonical candidate provenance record");
+  }
+
   const adapter = createLocalEmailSemanticReviewAuthorityAdapter({
     store,
     account: config.instanceId,
     reviewDecision,
+    candidateProvenance,
   });
   const result = await runIngestion({
     store,
@@ -77,10 +104,13 @@ try {
     ...result,
     authorityEventKey: authority.authorityEventKey,
     authoritySequence: authority.authoritySequence,
+    candidateProvenanceEventKey: authority.candidateProvenanceEventKey,
+    candidateProvenanceSequence: authority.candidateProvenanceSequence,
     reviewDecisionKey: reviewDecision.reviewDecisionKey,
     decision: reviewDecision.decision,
     scope: reviewDecision.scope,
     authorityTrust: authorityModel.authorityTrust,
+    candidateProvenanceTrust: authorityModel.candidateProvenanceTrust,
     orderingAuthority: authorityModel.orderingAuthority,
     operatorAuthorityRecorded: true,
     localWorldStateMutationAuthorized: true,
@@ -88,6 +118,7 @@ try {
     networkUsed: false,
     providerContentConsumed: false,
     semanticDecisionCreatedByAuthorityGate: false,
+    candidateProvenanceCreatedByAuthorityGate: false,
     taskCreationAuthorized: false,
     externalWriteAuthorized: false,
     gmailWriteAuthorized: false,
