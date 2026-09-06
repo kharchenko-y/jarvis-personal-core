@@ -12,6 +12,11 @@ import {
   createLocalEmailSemanticReviewsAdapter,
 } from "../src/adapters/local-email-semantic-reviews.js";
 import {
+  EMAIL_REVIEW_AUTHORITY_SCOPE,
+  createLocalEmailSemanticReviewAuthorityAdapter,
+} from "../src/adapters/local-email-semantic-review-authority.js";
+import { buildEmailSemanticReviewAuthorityReadModel } from "../src/academic/email-semantic-review-authority-read-model.js";
+import {
   buildEmailSemanticReviewReadModel,
   selectDurablyReviewedEmailCandidatesForAcademicCorrelation,
 } from "../src/academic/email-semantic-review-read-model.js";
@@ -83,7 +88,24 @@ async function ingestReviewDocument({ store, filePath, account = "jarvis-test", 
   });
 }
 
-test("verified durable review scope authorizes only the exact reviewed candidate and feeds hardened course correlation", async (t) => {
+async function ingestReviewAuthority({ store, decision, account = "jarvis-test" } = {}) {
+  return runIngestion({
+    store,
+    adapter: createLocalEmailSemanticReviewAuthorityAdapter({
+      store,
+      account,
+      reviewDecision: decision,
+      now: () => 1_250_000,
+    }),
+    config,
+    logger,
+    scope: EMAIL_REVIEW_AUTHORITY_SCOPE,
+    triggerName: "test_email_semantic_review_authority",
+    now: () => new Date("2026-09-06T06:01:00.000Z"),
+  });
+}
+
+test("durable review decisions are integrity evidence only until separate trusted authority is recorded", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jarvis-email-review-"));
   let store = null;
   t.after(() => {
@@ -104,32 +126,54 @@ test("verified durable review scope authorizes only the exact reviewed candidate
   assert.equal(model.status, "verified");
   assert.equal(model.durableStateValid, true);
   assert.equal(model.decisionCount, 1);
-  assert.equal(model.correlationAuthorityAvailable, true);
+  assert.equal(model.decisionIntegrityAvailable, true);
+  assert.equal(model.correlationAuthorityAvailable, false);
   assert.equal(model.authorityMode, EMAIL_REVIEW_AUTHORITY_MODE);
   assert.deepEqual(model.contractFailureCodes, []);
+  assert.equal(model.limitations.some((item) => item.code === "trusted_review_authority_required"), true);
 
   const pendingCandidate = candidate({
     candidateKey: "email-deadline-2",
     title: "Other deadline",
     evidenceHash: sha256("other evidence"),
   });
+  const blockedWithoutAuthority = selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
+    candidates: [reviewedCandidate, pendingCandidate],
+    reviewReadModel: model,
+  });
+  assert.equal(blockedWithoutAuthority.summary.authorized, 0);
+  assert.equal(blockedWithoutAuthority.summary.blocked, 2);
+  assert.deepEqual(blockedWithoutAuthority.blocked[0].limitationCodes, ["trusted_review_authority_not_verified"]);
+
+  await ingestReviewAuthority({ store, decision });
+  const authorityModel = buildEmailSemanticReviewAuthorityReadModel({ store, account: "jarvis-test" });
+  assert.equal(authorityModel.status, "verified");
+  assert.equal(authorityModel.correlationAuthorityAvailable, true);
+  assert.equal(authorityModel.orderingAuthority, "authority_sequence");
+
   const selected = selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
     candidates: [reviewedCandidate, pendingCandidate],
     reviewReadModel: model,
+    authorityReadModel: authorityModel,
   });
   assert.equal(selected.summary.authorized, 1);
   assert.equal(selected.summary.blocked, 1);
   assert.equal(selected.authorized[0].reviewDecision.reviewDecisionKey, decision.reviewDecisionKey);
+  assert.equal(selected.authorized[0].reviewAuthority.reviewDecisionKey, decision.reviewDecisionKey);
   assert.equal(selected.authorized[0].review.state, "approved_for_correlation");
+  assert.equal(selected.trustedReviewAuthorityRequired, true);
   assert.equal(selected.externalWriteAuthorized, false);
 
-  const refs = createCourseExternalRefs({ emailCommitments: selected.authorized });
+  const refs = createCourseExternalRefs({
+    emailCommitments: selected.authorized,
+    emailReviewAuthority: authorityModel,
+  });
   assert.equal(refs.length, 1);
   assert.equal(refs[0].refKey, "email:email-deadline-1");
   assert.equal(refs[0].courseName, "WWW Development Technologies");
 });
 
-test("a failed later local review read makes retained approvals unavailable for correlation", async (t) => {
+test("a failed later local review read makes retained decisions unavailable even if old data remains durable", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jarvis-email-review-stale-"));
   let store = null;
   t.after(() => {
@@ -153,6 +197,7 @@ test("a failed later local review read makes retained approvals unavailable for 
   assert.equal(model.status, "stale");
   assert.equal(model.durableStateValid, true);
   assert.equal(model.decisionCount, 1);
+  assert.equal(model.decisionIntegrityAvailable, false);
   assert.equal(model.correlationAuthorityAvailable, false);
   assert.equal(model.limitations.some((item) => item.code === "email_semantic_reviews_stale"), true);
 
@@ -162,6 +207,7 @@ test("a failed later local review read makes retained approvals unavailable for 
   });
   assert.equal(selected.summary.authorized, 0);
   assert.equal(selected.blocked[0].state, "review_source_unavailable");
+  assert.deepEqual(selected.blocked[0].limitationCodes, ["review_source_not_verified"]);
 });
 
 test("durable read model fails closed on content hash or evidence tampering", () => {
@@ -213,6 +259,7 @@ test("durable read model fails closed on content hash or evidence tampering", ()
   assert.equal(model.status, "incomplete");
   assert.equal(model.durableStateValid, false);
   assert.equal(model.decisionCount, null);
+  assert.equal(model.decisionIntegrityAvailable, false);
   assert.equal(model.correlationAuthorityAvailable, false);
   assert.equal(model.contractFailureCodes.includes("review_entity_contract_invalid"), true);
 });
@@ -242,6 +289,7 @@ test("an uninitialized review source is not an empty-authority claim", () => {
   assert.equal(model.status, "uninitialized");
   assert.equal(model.durableStateValid, true);
   assert.equal(model.decisionCount, 0);
+  assert.equal(model.decisionIntegrityAvailable, false);
   assert.equal(model.correlationAuthorityAvailable, false);
   assert.equal(model.limitations.some((item) => item.code === "email_semantic_reviews_uninitialized"), true);
 });
