@@ -82,6 +82,7 @@ export function createCourseExternalRefs({
   manualCommitments = [],
   emailCommitments = [],
   emailReviewAuthority = null,
+  emailCandidateProvenance = null,
 } = {}) {
   if (!Array.isArray(teamsSignals) || !Array.isArray(manualCommitments) || !Array.isArray(emailCommitments)) {
     throw new TypeError("source collections must be arrays");
@@ -106,7 +107,11 @@ export function createCourseExternalRefs({
     });
   }
   for (const reviewedItem of emailCommitments) {
-    const item = requireReviewedEmailCorrelationInput(reviewedItem, emailReviewAuthority);
+    const item = requireReviewedEmailCorrelationInput(
+      reviewedItem,
+      emailReviewAuthority,
+      emailCandidateProvenance,
+    );
     const key = item.candidateKey;
     refs.push({
       refKey: `email:${requiredKey(key, "email candidate key")}`,
@@ -130,7 +135,7 @@ export function normalizeCourseName(value) {
     .trim();
 }
 
-function requireReviewedEmailCorrelationInput(value, emailReviewAuthority) {
+function requireReviewedEmailCorrelationInput(value, emailReviewAuthority, emailCandidateProvenance) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !value.candidate || !value.reviewDecision) {
     throw new CorrelationError("Email candidate requires an explicit review decision", "email_semantic_review_required");
   }
@@ -159,6 +164,7 @@ function requireReviewedEmailCorrelationInput(value, emailReviewAuthority) {
       candidate,
       reviewDecisions: [decision],
       authorityReadModel: emailReviewAuthority,
+      candidateProvenanceReadModel: emailCandidateProvenance,
     });
   } catch (error) {
     throw new CorrelationError(
@@ -176,10 +182,21 @@ function requireReviewedEmailCorrelationInput(value, emailReviewAuthority) {
   if (review.state === "review_authority_decision_missing") {
     throw new CorrelationError("Latest trusted email review authority references another decision", "email_semantic_review_authority_decision_missing");
   }
+  if (review.state === "candidate_provenance_unavailable") {
+    throw new CorrelationError("Email candidate lacks verified canonical normalization provenance", "email_semantic_candidate_provenance_required");
+  }
+  if (review.state === "candidate_provenance_mismatch") {
+    throw new CorrelationError("Email candidate provenance does not match trusted review authority", "email_semantic_candidate_provenance_mismatch");
+  }
   if (review.state !== "approved_for_correlation"
       || review.semanticReferenceAuthorized !== true
       || review.academicCorrelationAuthorized !== true
       || review.authorityTrust !== "trusted_local_operator_journal"
+      || review.candidateProvenanceTrust !== "trusted_local_normalizer_journal"
+      || typeof review.candidateProvenanceEventKey !== "string"
+      || review.candidateProvenanceEventKey.length === 0
+      || !Number.isSafeInteger(review.candidateProvenanceSequence)
+      || review.candidateProvenanceSequence <= 0
       || review.orderingAuthority !== "authority_sequence"
       || !Number.isSafeInteger(review.authoritySequence)
       || review.authoritySequence <= 0
