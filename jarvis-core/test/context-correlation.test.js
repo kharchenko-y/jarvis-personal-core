@@ -7,17 +7,23 @@ import {
   normalizeCourseName,
 } from "../src/academic/context-correlation.js";
 import { createEmailSemanticReviewDecision } from "../src/academic/email-semantic-review.js";
-import { createEmailSemanticReviewAuthorityEvent } from "../src/academic/email-semantic-review-authority.js";
+import {
+  authorityRecord,
+  candidateProvenanceRecord,
+  canonicalEmailCommitment,
+  verifiedAuthorityModel,
+  verifiedCandidateProvenanceModel,
+} from "./helpers/email-semantic-fixtures.js";
 
 const moodleCourses = [
   { id: 1553, name: "WWW Development Technologies", shortName: "WWW" },
   { id: 1543, name: "Mobile Applications Development Techniques", shortName: "MADT" },
 ];
 
-function emailCommitment(overrides = {}) {
+function handCraftedEmailCommitment(overrides = {}) {
   return {
     version: "academic-email-commitment-v1",
-    candidateKey: "email-candidate-1",
+    candidateKey: "email-candidate-handcrafted",
     account: "gmail.test",
     receivedUnix: 1_000,
     subjectHash: sha256("Course notice"),
@@ -43,7 +49,7 @@ function emailCommitment(overrides = {}) {
   };
 }
 
-function reviewedEmail(candidate = emailCommitment(), reviewedUnix = 1_100) {
+function reviewedEmail(candidate = canonicalEmailCommitment(), reviewedUnix = 1_100) {
   return Object.freeze({
     candidate,
     reviewDecision: createEmailSemanticReviewDecision({
@@ -56,17 +62,12 @@ function reviewedEmail(candidate = emailCommitment(), reviewedUnix = 1_100) {
   });
 }
 
-function trustedAuthority(reviewed, authoritySequence = 1) {
-  const event = createEmailSemanticReviewAuthorityEvent({
-    reviewDecision: reviewed.reviewDecision,
-    recordedUnix: reviewed.reviewDecision.reviewedUnix + 1,
-  });
+function trustedSecurityModels(reviewed) {
+  const provenance = candidateProvenanceRecord(reviewed.candidate);
+  const authority = authorityRecord(reviewed.reviewDecision, provenance);
   return Object.freeze({
-    version: "email-semantic-review-authority-read-model-v1",
-    status: "verified",
-    durableStateValid: true,
-    correlationAuthorityAvailable: true,
-    records: Object.freeze([{ ...event, authoritySequence }]),
+    provenance: verifiedCandidateProvenanceModel(provenance),
+    authority: verifiedAuthorityModel(authority),
   });
 }
 
@@ -136,15 +137,21 @@ test("ambiguous exact aliases are surfaced instead of silently selecting a cours
   assert.deepEqual(graph.unlinked[0].candidateCourseIds, [1, 2]);
 });
 
-test("source helpers preserve Teams/manual refs and require trusted authority for reviewed email refs", () => {
+test("source helpers preserve Teams/manual refs and require both trusted authority and candidate provenance for email refs", () => {
   const reviewed = reviewedEmail();
+  const models = trustedSecurityModels(reviewed);
   const refs = createCourseExternalRefs({
     teamsSignals: [{ signalKey: "t1", teamName: "WWW Development Technologies", title: "Post" }],
     manualCommitments: [{ id: "m1", courseName: "Mobile Applications Development Techniques", title: "Exam" }],
     emailCommitments: [reviewed],
-    emailReviewAuthority: trustedAuthority(reviewed),
+    emailReviewAuthority: models.authority,
+    emailCandidateProvenance: models.provenance,
   });
-  assert.deepEqual(refs.map((item) => item.refKey), ["teams:t1", "manual:m1", "email:email-candidate-1"]);
+  assert.deepEqual(refs.map((item) => item.refKey), [
+    "teams:t1",
+    "manual:m1",
+    `email:${reviewed.candidate.candidateKey}`,
+  ]);
   assert.equal(refs[2].courseName, "WWW Development Technologies");
 });
 
@@ -155,38 +162,72 @@ test("integrity-valid email review without trusted authority cannot enter course
   }), (error) => error.code === "email_semantic_review_authority_required");
 });
 
+test("trusted operator authority without a current verified candidate provenance model cannot correlate", () => {
+  const reviewed = reviewedEmail();
+  const models = trustedSecurityModels(reviewed);
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: [reviewed],
+    emailReviewAuthority: models.authority,
+  }), (error) => error.code === "email_semantic_candidate_provenance_required");
+});
+
 test("raw needs-review email candidates cannot bypass semantic review into course correlation", () => {
   assert.throws(() => createCourseExternalRefs({
-    emailCommitments: [emailCommitment()],
+    emailCommitments: [handCraftedEmailCommitment()],
   }), (error) => error.code === "email_semantic_review_required");
 });
 
+test("unversioned hand-crafted commitment cannot receive correlation authority without canonical provenance", () => {
+  const candidate = handCraftedEmailCommitment({ version: undefined });
+  const reviewDecision = createEmailSemanticReviewDecision({
+    candidate,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user-explicit",
+    reviewedUnix: 1_100,
+  });
+  assert.throws(() => createCourseExternalRefs({
+    emailCommitments: [{ candidate, reviewDecision }],
+  }), (error) => error.code === "email_semantic_review_authority_required");
+});
+
 test("a valid trusted review becomes stale if the candidate changes afterward", () => {
-  const original = emailCommitment();
+  const original = canonicalEmailCommitment();
   const reviewed = reviewedEmail(original);
+  const models = trustedSecurityModels(reviewed);
   const changed = { ...original, dueUnix: original.dueUnix - 100 };
   assert.throws(() => createCourseExternalRefs({
     emailCommitments: [{ candidate: changed, reviewDecision: reviewed.reviewDecision }],
-    emailReviewAuthority: trustedAuthority(reviewed),
+    emailReviewAuthority: models.authority,
+    emailCandidateProvenance: models.provenance,
   }), (error) => error.code === "email_semantic_review_stale");
 });
 
-test("tampered review decisions fail at the correlation boundary before trusted authority resolution", () => {
+test("tampered review decisions fail before authority or provenance resolution", () => {
   const reviewed = reviewedEmail();
+  const models = trustedSecurityModels(reviewed);
   const tampered = { ...reviewed.reviewDecision, reviewedBy: "forged-reviewer" };
   assert.throws(() => createCourseExternalRefs({
     emailCommitments: [{ candidate: reviewed.candidate, reviewDecision: tampered }],
-    emailReviewAuthority: trustedAuthority(reviewed),
+    emailReviewAuthority: models.authority,
+    emailCandidateProvenance: models.provenance,
   }), (error) => error.code === "email_semantic_review_integrity_mismatch");
 });
 
-test("a review decision for another candidate cannot authorize correlation even with trusted authority", () => {
-  const first = emailCommitment();
-  const second = emailCommitment({ candidateKey: "email-candidate-2", evidenceHash: sha256("other evidence") });
+test("a review decision for another candidate cannot authorize correlation even with trusted provenance", () => {
+  const first = canonicalEmailCommitment();
+  const second = canonicalEmailCommitment({
+    messageId: "msg-2",
+    threadId: "thread-2",
+    title: "Other deadline",
+    evidenceText: "submit the other task",
+  });
   const reviewed = reviewedEmail(first);
+  const models = trustedSecurityModels(reviewed);
   assert.throws(() => createCourseExternalRefs({
     emailCommitments: [{ candidate: second, reviewDecision: reviewed.reviewDecision }],
-    emailReviewAuthority: trustedAuthority(reviewed),
+    emailReviewAuthority: models.authority,
+    emailCandidateProvenance: models.provenance,
   }), (error) => error.code === "email_semantic_review_mismatch");
 });
 
