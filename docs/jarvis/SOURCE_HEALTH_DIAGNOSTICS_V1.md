@@ -1,14 +1,16 @@
 # Source Health Diagnostics v1 — Standalone Integration Contract
 
-Status: DEV LAB 2 integration candidate; not integrated architecture
+Status: DEV LAB 2 integration candidate; pending Main-HQ re-review
 
 Origin workstream: `dev-lab-2 / reliability-lab`
 
 Target branch: `reliability/source-health-diagnostics-v1`
 
-Authorization baseline: `main@0288a9647761b6b53419ec2627538789c15966a6`
+Original authorization baseline: `main@0288a9647761b6b53419ec2627538789c15966a6`
 
-Live branch base after required divergence/collision analysis: `main@4133b48d08087f98af29321f79cb2e70b278864d`
+Original package base: `main@4133b48d08087f98af29321f79cb2e70b278864d`
+
+Correction-cycle canonical base: `main@63bce3a149b2053882b4a7b5053ec7ba06d59fce`
 
 ## Purpose
 
@@ -82,40 +84,70 @@ Accepted envelope:
 }
 ```
 
-All timestamps are Unix seconds supplied by the caller. `evaluatedAtUnix` is also supplied rather than read from wall-clock time so repeated evaluation is deterministic.
+All timestamps are Unix seconds supplied by the caller. `evaluatedAtUnix` is caller-supplied rather than read from wall-clock time so repeated evaluation is deterministic.
 
 The envelope is strict. Unknown top-level fields fail closed. This intentionally prevents callers from silently passing raw provider payloads or arbitrary metadata blobs through the diagnostics layer.
 
 ## Independent axes
 
-The following are independent and are never collapsed into a single authority score:
+These facts remain independent:
 
-- `health`
-- `freshness`
-- `coverage`
-- `absenceAuthority`
+- `health`;
+- `freshness`;
+- `coverage`;
+- `absenceAuthority`;
+- latest refresh-attempt facts;
+- last successful-observation facts.
 
-Valid examples include:
+Diagnostics copies/interprets supplied classifications. It does not infer one axis from another.
+
+Valid mixed states include, among others:
 
 ```text
 fresh + partial
 stale + complete
 healthy + absenceAuthority=false
 degraded + old successful observation
+failed refresh + health=healthy
+failed refresh + freshness=fresh
+health=failed + freshness=fresh
+health/freshness=uninitialized + historical successful observation
 ```
 
-The implementation intentionally does not produce a global source score, trust score, or provider precedence ranking.
+Those combinations may have source-specific meanings upstream. The generic diagnostics layer has no authority to reject them merely because the axes differ.
 
-## Time semantics
+The implementation intentionally does not produce a global source score, trust score, provider precedence ranking, or alternate health/freshness registry.
+
+## Failed-refresh semantics
 
 `lastSuccessfulObservation` and `lastRefreshAttempt` are separate facts.
+
+A failed latest refresh proves only that the latest attempt did not produce new successful evidence.
 
 A failed refresh:
 
 - does not advance `lastSuccessfulObservation`;
-- does not become fresh evidence;
+- does not itself become successful evidence;
 - does not prove that nothing changed;
-- may coexist with an older successful observation retained as historical evidence.
+- does not by itself change or invalidate upstream `health`;
+- does not by itself change or invalidate upstream `freshness`;
+- does not erase an earlier successful observation;
+- may coexist with previously observed data that upstream still classifies as fresh.
+
+When `refreshOutcome=failed`, diagnostics emits:
+
+```text
+last_refresh_failed
+nothing_changed_not_proven
+```
+
+If a historical success exists, diagnostics also emits:
+
+```text
+historical_success_retained
+```
+
+These explanations do not reclassify health or freshness.
 
 Missing timestamps are surfaced under `unknowns`; they are not fabricated.
 
@@ -125,7 +157,7 @@ Timestamps more than 300 seconds in the future relative to `evaluatedAtUnix` are
 
 Diagnostics never grants absence authority.
 
-It copies the upstream `absenceAuthority` boolean exactly after validation.
+It copies the upstream `absenceAuthority` boolean exactly after envelope validation.
 
 When `absenceAuthority=false`, output records `absence_not_authorized` under `notProven`.
 
@@ -135,7 +167,29 @@ When `observationCount=0` and coverage is incomplete/unknown or `absenceAuthorit
 zero_observations_do_not_prove_absence
 ```
 
-`partial` coverage with `absenceAuthority=true` is rejected as contradictory metadata because a partial scope cannot be re-described by this layer as authoritative complete absence.
+`absenceAuthority=true` with any non-`complete` coverage is universally inconsistent inside this envelope and fails closed.
+
+## Universal fail-closed rules
+
+Cross-field rejection is deliberately limited to contradictions that follow from the generic envelope itself rather than provider-specific assumptions.
+
+V1 rejects:
+
+- `absenceAuthority=true` when `coverage != complete`;
+- `lastSuccessfulObservation > lastRefreshAttempt` when both timestamps are present;
+- `refreshOutcome=not_attempted` when a `lastRefreshAttempt` timestamp is present;
+- a non-null `failureCode` with a refresh outcome that is not `failed`, `partial`, or `unknown`;
+- malformed or unsupported fields/enums;
+- values outside the documented bounds/privacy-safe identifier shapes.
+
+V1 specifically does **not** reject solely because of:
+
+- `refreshOutcome=failed + health=healthy`;
+- `refreshOutcome=failed + freshness=fresh`;
+- `health=failed + freshness=fresh`;
+- `health=uninitialized` and/or `freshness=uninitialized` with a historical successful observation.
+
+Those are interpretation inputs, not generic contradictions.
 
 ## Output
 
@@ -202,19 +256,6 @@ Oversized arrays/counts fail closed. Unknown enums and unsupported fields fail c
 
 Identifiers permit only restricted character sets. URL-like evidence references containing `/` are rejected. Raw email bodies, subjects, addresses, calendar contents, Moodle page content, URLs, tokens, credentials, and provider payloads are neither required nor accepted by the v1 envelope.
 
-## Contradictory metadata
-
-V1 rejects a small set of cross-field contradictions required by the shared Jarvis invariants, without creating a universal source-health model. Examples:
-
-- failed latest refresh + `health=healthy`;
-- failed source/refresh + `freshness=fresh`;
-- `absenceAuthority=true` + non-complete coverage;
-- successful-observation timestamp later than the latest refresh-attempt timestamp;
-- uninitialized health/freshness carrying a successful-observation timestamp;
-- `refreshOutcome=not_attempted` carrying a refresh-attempt timestamp.
-
-Other valid mixed-axis combinations are preserved as supplied.
-
 ## Out of scope
 
 V1 does not integrate into or modify:
@@ -238,6 +279,21 @@ V1 does not integrate into or modify:
 
 It also does not modify source-specific freshness, health, coverage, authority, or provenance contracts.
 
+## Correction-cycle regression contract
+
+The Main-HQ independence correction explicitly requires positive regression coverage for:
+
+- failed refresh + healthy + retained historical success;
+- failed refresh + fresh previous observation;
+- current health failed + still-fresh previous observation;
+- uninitialized health/freshness + historical successful observation;
+- failed refresh still emitting `nothing_changed_not_proven`;
+- universal contradictions still failing closed;
+- deterministic repeated output;
+- no input mutation.
+
+All fixtures remain synthetic.
+
 ## Verification
 
 Standalone verification:
@@ -248,4 +304,10 @@ node --check jarvis-core/test/source-health-diagnostics.test.js
 node --test jarvis-core/test/source-health-diagnostics.test.js
 ```
 
-Repository handoff also requires hosted repository verification (`npm run verify`) through the normal CI gate. Tests are entirely synthetic; no provider/live testing is required or permitted for v1.
+Repository handoff also requires a fresh pull-request-triggered Jarvis Verification Gate on Ubuntu and Windows using Node 22.16.0 under `halt` / `network=false`.
+
+No provider/live testing is required or permitted for v1.
+
+## Architectural statement
+
+**Source Health Diagnostics remains interpretation-only and does not own or elevate health, freshness, coverage, trust, or absence authority.**
