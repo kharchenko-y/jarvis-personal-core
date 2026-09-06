@@ -236,23 +236,64 @@ test("partial coverage plus upstream absenceAuthority true is contradictory and 
   );
 });
 
-test("failed refresh plus healthy metadata is contradictory", () => {
-  assert.throws(
-    () => interpretSourceHealthDiagnostics(baseInput({ refreshOutcome: "failed", failureCode: "network_error" })),
-    (error) => error instanceof SourceHealthDiagnosticError && error.code === "contradictory_source_health_metadata",
-  );
+test("failed refresh + healthy preserves health and retained previous successful observation", () => {
+  const diagnostic = interpretSourceHealthDiagnostics(baseInput({
+    health: "healthy",
+    freshness: "stale",
+    lastSuccessfulObservation: 8_000,
+    lastRefreshAttempt: 9_900,
+    refreshOutcome: "failed",
+    failureCode: "network_error",
+  }));
+  assert.equal(diagnostic.health, "healthy");
+  assert.equal(diagnostic.lastSuccessfulObservation, 8_000);
+  assert.equal(codes(diagnostic.reasons).includes("historical_success_retained"), true);
+  assert.equal(codes(diagnostic.notProven).includes("nothing_changed_not_proven"), true);
 });
 
-test("failed refresh plus fresh metadata is contradictory", () => {
-  assert.throws(
-    () => interpretSourceHealthDiagnostics(baseInput({
-      health: "degraded",
-      refreshOutcome: "failed",
-      failureCode: "network_error",
-      freshness: "fresh",
-    })),
-    (error) => error instanceof SourceHealthDiagnosticError && error.code === "contradictory_source_health_metadata",
-  );
+test("failed refresh + fresh preserves upstream freshness for previous observation", () => {
+  const diagnostic = interpretSourceHealthDiagnostics(baseInput({
+    health: "degraded",
+    freshness: "fresh",
+    lastSuccessfulObservation: 9_850,
+    lastRefreshAttempt: 9_900,
+    refreshOutcome: "failed",
+    failureCode: "network_error",
+  }));
+  assert.equal(diagnostic.freshness, "fresh");
+  assert.equal(diagnostic.lastSuccessfulObservation, 9_850);
+  assert.equal(codes(diagnostic.warnings).includes("last_refresh_failed"), true);
+  assert.equal(codes(diagnostic.notProven).includes("nothing_changed_not_proven"), true);
+});
+
+test("current health failed may coexist with still-fresh previous observation", () => {
+  const diagnostic = interpretSourceHealthDiagnostics(baseInput({
+    health: "failed",
+    freshness: "fresh",
+    lastSuccessfulObservation: 9_850,
+    lastRefreshAttempt: 9_900,
+    refreshOutcome: "failed",
+    failureCode: "transient_provider_error",
+  }));
+  assert.equal(diagnostic.health, "failed");
+  assert.equal(diagnostic.freshness, "fresh");
+  assert.equal(codes(diagnostic.warnings).includes("health_failed"), true);
+  assert.equal(codes(diagnostic.notProven).includes("nothing_changed_not_proven"), true);
+});
+
+test("uninitialized health and freshness may retain historical successful observation", () => {
+  const diagnostic = interpretSourceHealthDiagnostics(baseInput({
+    health: "uninitialized",
+    freshness: "uninitialized",
+    coverage: "unknown",
+    lastSuccessfulObservation: 8_000,
+    lastRefreshAttempt: 9_900,
+    refreshOutcome: "unknown",
+    failureCode: "state_unknown",
+  }));
+  assert.equal(diagnostic.lastSuccessfulObservation, 8_000);
+  assert.equal(codes(diagnostic.unknowns).includes("health_uninitialized"), true);
+  assert.equal(codes(diagnostic.unknowns).includes("freshness_uninitialized"), true);
 });
 
 test("successful observation after latest refresh attempt is contradictory", () => {
@@ -260,6 +301,27 @@ test("successful observation after latest refresh attempt is contradictory", () 
     () => interpretSourceHealthDiagnostics(baseInput({
       lastSuccessfulObservation: 9_901,
       lastRefreshAttempt: 9_900,
+    })),
+    (error) => error instanceof SourceHealthDiagnosticError && error.code === "contradictory_source_health_metadata",
+  );
+});
+
+test("not_attempted refresh outcome with refresh-attempt timestamp fails closed", () => {
+  assert.throws(
+    () => interpretSourceHealthDiagnostics(baseInput({
+      refreshOutcome: "not_attempted",
+      lastRefreshAttempt: 9_900,
+      failureCode: null,
+    })),
+    (error) => error instanceof SourceHealthDiagnosticError && error.code === "contradictory_source_health_metadata",
+  );
+});
+
+test("failureCode with successful refresh outcome fails closed", () => {
+  assert.throws(
+    () => interpretSourceHealthDiagnostics(baseInput({
+      refreshOutcome: "success",
+      failureCode: "network_error",
     })),
     (error) => error instanceof SourceHealthDiagnosticError && error.code === "contradictory_source_health_metadata",
   );
