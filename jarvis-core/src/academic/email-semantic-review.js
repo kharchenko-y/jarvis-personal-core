@@ -270,7 +270,7 @@ function describeCandidate(candidate) {
     });
   }
 
-  if ((candidate.version === "academic-email-commitment-v1" || candidate.version === undefined)
+  if (candidate.version === "academic-email-commitment-v1"
       && typeof candidate.candidateKey === "string" && COMMITMENT_KINDS.has(candidate.kind)) {
     return Object.freeze({
       family: "academic_email_commitment",
@@ -278,7 +278,7 @@ function describeCandidate(candidate) {
       maxScope: "academic_correlation",
       fingerprintInput: Object.freeze({
         family: "academic_email_commitment",
-        version: candidate.version ?? "academic-email-commitment-v1",
+        version: candidate.version,
         candidateKey: candidate.candidateKey,
         account: textOrNull(candidate.account),
         receivedUnix: optionalUnix(candidate.receivedUnix),

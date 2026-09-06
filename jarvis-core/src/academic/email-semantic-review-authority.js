@@ -1,16 +1,26 @@
 import { canonicalJson, sha256 } from "../canonical.js";
 import {
+  findEmailSemanticCandidateProvenance,
+  normalizeEmailSemanticCandidateProvenanceRecord,
+} from "./email-semantic-candidate-provenance.js";
+import {
   normalizeEmailSemanticReviewDecision,
   resolveEmailSemanticReview,
 } from "./email-semantic-review.js";
 
-export const EMAIL_REVIEW_AUTHORITY_EVENT_VERSION = "email-semantic-review-authority-event-v1";
-export const EMAIL_REVIEW_AUTHORITY_ORIGIN = "local_operator_gate_v1";
+export const EMAIL_REVIEW_AUTHORITY_EVENT_VERSION = "email-semantic-review-authority-event-v2";
+export const EMAIL_REVIEW_AUTHORITY_ORIGIN = "local_operator_gate_v2";
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
-export function createEmailSemanticReviewAuthorityEvent({ reviewDecision, recordedUnix } = {}) {
+export function createEmailSemanticReviewAuthorityEvent({
+  reviewDecision,
+  candidateProvenance,
+  recordedUnix,
+} = {}) {
   const decision = normalizeEmailSemanticReviewDecision(reviewDecision);
+  const provenance = normalizeEmailSemanticCandidateProvenanceRecord(candidateProvenance);
+  assertDecisionProvenanceBinding(decision, provenance);
   const when = requiredUnix(recordedUnix, "recordedUnix");
   const reviewDecisionHash = sha256(canonicalJson(decision));
   const binding = Object.freeze({
@@ -21,6 +31,8 @@ export function createEmailSemanticReviewAuthorityEvent({ reviewDecision, record
     candidateFamily: decision.candidateFamily,
     candidateKeyHash: sha256(decision.candidateKey),
     candidateFingerprint: decision.candidateFingerprint,
+    candidateProvenanceEventKey: provenance.provenanceEventKey,
+    candidateProvenanceSequence: provenance.provenanceSequence,
     decision: decision.decision,
     scope: decision.scope,
   });
@@ -30,6 +42,7 @@ export function createEmailSemanticReviewAuthorityEvent({ reviewDecision, record
     authorityEventKey,
     recordedUnix: when,
     authorityTrust: "trusted_local_operator_journal",
+    candidateProvenanceTrust: "trusted_local_normalizer_journal",
     instructionAuthority: "none",
     taskCreationAuthorized: false,
     externalWriteAuthorized: false,
@@ -53,6 +66,8 @@ export function normalizeEmailSemanticReviewAuthorityEvent(value) {
   const candidateFamily = requiredText(value.candidateFamily, 80, "candidateFamily");
   const candidateKeyHash = requiredHash(value.candidateKeyHash, "candidateKeyHash");
   const candidateFingerprint = requiredHash(value.candidateFingerprint, "candidateFingerprint");
+  const candidateProvenanceEventKey = requiredText(value.candidateProvenanceEventKey, 200, "candidateProvenanceEventKey");
+  const candidateProvenanceSequence = requiredPositiveSequence(value.candidateProvenanceSequence, "candidateProvenanceSequence");
   const decision = requiredEnum(value.decision, new Set(["approve", "reject", "supersede"]), "decision");
   const scope = requiredEnum(value.scope, new Set(["none", "semantic_reference", "academic_correlation"]), "scope");
   if (decision === "approve" && scope === "none") {
@@ -70,6 +85,8 @@ export function normalizeEmailSemanticReviewAuthorityEvent(value) {
     candidateFamily,
     candidateKeyHash,
     candidateFingerprint,
+    candidateProvenanceEventKey,
+    candidateProvenanceSequence,
     decision,
     scope,
   });
@@ -82,6 +99,7 @@ export function normalizeEmailSemanticReviewAuthorityEvent(value) {
     authorityEventKey: expectedKey,
     recordedUnix,
     authorityTrust: "trusted_local_operator_journal",
+    candidateProvenanceTrust: "trusted_local_normalizer_journal",
     instructionAuthority: "none",
     taskCreationAuthorized: false,
     externalWriteAuthorized: false,
@@ -99,16 +117,14 @@ export function normalizeEmailSemanticReviewAuthorityRecord(value) {
   if (!Number.isSafeInteger(value.authoritySequence) || value.authoritySequence <= 0) {
     throw invalid("Email semantic review authority sequence is invalid", "invalid_email_semantic_review_authority_sequence");
   }
-  return Object.freeze({
-    ...event,
-    authoritySequence: value.authoritySequence,
-  });
+  return Object.freeze({ ...event, authoritySequence: value.authoritySequence });
 }
 
 export function resolveTrustedEmailSemanticReview({
   candidate,
   reviewDecisions = [],
   authorityReadModel,
+  candidateProvenanceReadModel,
 } = {}) {
   if (!Array.isArray(reviewDecisions)) throw new TypeError("reviewDecisions must be an array");
   const pending = resolveEmailSemanticReview({ candidate, reviewDecisions: [] });
@@ -119,6 +135,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "review_authority_unavailable",
       decision: null,
       authority: null,
+      provenanceVerified: false,
       limitationCodes: ["trusted_review_authority_required"],
     });
   }
@@ -144,6 +161,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "pending_trusted_review",
       decision: null,
       authority: null,
+      provenanceVerified: false,
       limitationCodes: ["trusted_review_authority_required"],
     });
   }
@@ -157,6 +175,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "ambiguous_review_authority",
       decision: null,
       authority: null,
+      provenanceVerified: false,
       limitationCodes: ["ambiguous_latest_review_authority"],
     });
   }
@@ -168,6 +187,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "review_authority_decision_missing",
       decision: null,
       authority,
+      provenanceVerified: false,
       limitationCodes: ["authority_bound_review_decision_missing"],
     });
   }
@@ -182,7 +202,34 @@ export function resolveTrustedEmailSemanticReview({
       state: "review_authority_mismatch",
       decision,
       authority,
+      provenanceVerified: false,
       limitationCodes: ["review_authority_binding_mismatch"],
+    });
+  }
+
+  const provenance = findEmailSemanticCandidateProvenance({
+    provenanceReadModel: candidateProvenanceReadModel,
+    candidateFamily: decision.candidateFamily,
+    candidateKey: decision.candidateKey,
+    candidateFingerprint: decision.candidateFingerprint,
+  });
+  if (!provenance) {
+    return trustedResolution(pending, {
+      state: "candidate_provenance_unavailable",
+      decision,
+      authority,
+      provenanceVerified: false,
+      limitationCodes: ["verified_candidate_provenance_required"],
+    });
+  }
+  if (provenance.provenanceEventKey !== authority.candidateProvenanceEventKey
+      || provenance.provenanceSequence !== authority.candidateProvenanceSequence) {
+    return trustedResolution(pending, {
+      state: "candidate_provenance_mismatch",
+      decision,
+      authority,
+      provenanceVerified: false,
+      limitationCodes: ["candidate_provenance_authority_binding_mismatch"],
     });
   }
 
@@ -191,6 +238,7 @@ export function resolveTrustedEmailSemanticReview({
     state: resolved.state,
     decision,
     authority,
+    provenanceVerified: true,
     limitationCodes: resolved.limitationCodes,
   });
 }
@@ -203,12 +251,18 @@ export class EmailSemanticReviewAuthorityError extends Error {
   }
 }
 
-function trustedResolution(base, { state, decision, authority, limitationCodes }) {
-  const approvedReference = Boolean(authority)
+function trustedResolution(base, {
+  state,
+  decision,
+  authority,
+  provenanceVerified,
+  limitationCodes,
+}) {
+  const approvedReference = Boolean(authority) && provenanceVerified === true
     && (state === "approved_for_reference" || state === "approved_for_correlation");
-  const approvedCorrelation = Boolean(authority) && state === "approved_for_correlation";
+  const approvedCorrelation = Boolean(authority) && provenanceVerified === true && state === "approved_for_correlation";
   return Object.freeze({
-    version: "trusted-email-semantic-review-resolution-v1",
+    version: "trusted-email-semantic-review-resolution-v2",
     candidateFamily: base.candidateFamily,
     candidateKey: base.candidateKey,
     candidateFingerprint: base.candidateFingerprint,
@@ -221,6 +275,9 @@ function trustedResolution(base, { state, decision, authority, limitationCodes }
     authorityRecordedUnix: authority?.recordedUnix ?? null,
     authorityOrigin: authority?.authorityOrigin ?? null,
     authorityTrust: authority ? "trusted_local_operator_journal" : "none",
+    candidateProvenanceEventKey: authority?.candidateProvenanceEventKey ?? null,
+    candidateProvenanceSequence: authority?.candidateProvenanceSequence ?? null,
+    candidateProvenanceTrust: provenanceVerified === true ? "trusted_local_normalizer_journal" : "none",
     orderingAuthority: authority ? "authority_sequence" : "none",
     semanticReferenceAuthorized: approvedReference,
     academicCorrelationAuthorized: approvedCorrelation,
@@ -235,9 +292,20 @@ function trustedResolution(base, { state, decision, authority, limitationCodes }
   });
 }
 
+function assertDecisionProvenanceBinding(decision, provenance) {
+  if (provenance.candidateFamily !== decision.candidateFamily
+      || provenance.candidateKeyHash !== sha256(decision.candidateKey)
+      || provenance.candidateFingerprint !== decision.candidateFingerprint) {
+    throw invalid(
+      "Review decision does not match the canonical candidate provenance record",
+      "email_semantic_review_candidate_provenance_mismatch",
+    );
+  }
+}
+
 function isVerifiedAuthorityModel(model) {
   return Boolean(model)
-    && model.version === "email-semantic-review-authority-read-model-v1"
+    && model.version === "email-semantic-review-authority-read-model-v2"
     && model.status === "verified"
     && model.durableStateValid === true
     && model.correlationAuthorityAvailable === true
@@ -257,6 +325,10 @@ function rejectAuthorityEscalation(value) {
       throw invalid("Email semantic review authority contains forbidden authority escalation", "email_semantic_review_authority_escalation");
     }
   }
+  if (Object.prototype.hasOwnProperty.call(value, "candidateProvenanceTrust")
+      && value.candidateProvenanceTrust !== "trusted_local_normalizer_journal") {
+    throw invalid("Email semantic review authority candidate provenance trust is invalid", "email_semantic_review_authority_escalation");
+  }
 }
 
 function requiredText(value, max, label) {
@@ -274,6 +346,13 @@ function requiredHash(value, label) {
 
 function requiredEnum(value, allowed, label) {
   if (!allowed.has(value)) throw invalid(`${label} is invalid`, "invalid_email_semantic_review_authority");
+  return value;
+}
+
+function requiredPositiveSequence(value, label) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw invalid(`${label} must be a positive safe integer`, "invalid_email_semantic_review_authority_sequence");
+  }
   return value;
 }
 

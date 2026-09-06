@@ -1,146 +1,214 @@
-# Email Semantic Review Trusted Authority v1
+# Email Semantic Review Trusted Authority v2
 
-Status: integration candidate
+Status: security integration candidate
 
 ## Purpose
 
-This boundary closes the gap between **review decision integrity** and **operator review authority**.
+This boundary separates three independent questions that must all be answered before provider-derived email meaning can enter academic correlation:
 
-An integrity-valid `email-semantic-review-decision-v1` proves that a decision object is internally consistent and bound to an exact semantic candidate snapshot. It does **not** prove that the user/operator actually authorized that decision.
+1. **Was the semantic candidate produced by the bounded canonical normalizer?**
+2. **Is the semantic review decision integrity-valid and bound to that exact candidate snapshot?**
+3. **Did a trusted local operator authorize that exact review decision, and is it still the latest authority event?**
 
-Jarvis therefore uses two separate durable layers:
+The authority-bearing pipeline is therefore:
 
-1. `local_review / email_semantic_reviews`
-   - stores integrity-valid semantic review decisions;
-   - remains `contentTrust=untrusted`;
-   - never authorizes academic correlation by itself.
-2. `local_operator_review / email_semantic_review_authority`
-   - append-only trusted local operator authority journal;
-   - binds one exact review decision hash and candidate snapshot to a durable authority event;
-   - assigns ordering authority through the World State observation-event sequence.
+`provider content -> canonical normalizer -> durable candidate provenance -> review decision -> trusted operator authority -> academic correlation`
 
 The core invariant is:
 
-> Extraction != decision. Decision integrity != operator authority. Operator authority != provider/task/write authority.
+> Extraction != canonical normalization provenance. Canonical provenance != review decision. Review decision integrity != operator authority. Operator authority != provider/task/write authority.
 
-## Operator write boundary
+## Three independent durable layers
 
-The production source tree exposes authority journal creation only through the dedicated local operator CLI:
+### 1. Canonical candidate provenance
 
-`append-local-email-semantic-review-authority.js`
+`local_semantic_normalizer / email_semantic_candidate_provenance`
 
-The gate requires all of the following:
+The canonical `normalizeAcademicEmailCommitment()` path returns a frozen commitment that is runtime-branded inside its module. Only such a branded object may create `email-semantic-candidate-provenance-v1`.
 
-- explicit `--apply-local-authority`;
-- an exact `--review-decision-key`;
-- `JARVIS_OPERATION_MODE=read_only`;
-- `JARVIS_ALLOW_NETWORK=false`;
-- a currently verified durable semantic-review decision scope;
-- an exact decision already present in that verified durable scope.
+The durable provenance event records only bounded identifiers and hashes:
 
-The gate does not accept provider content, raw email text, candidate JSON, arbitrary reviewer metadata, or an arbitrary review decision object. It selects an already durable and integrity-valid decision from local World State before recording operator authority.
+- normalization contract id;
+- candidate family and exact candidate version;
+- hashed candidate key;
+- exact semantic candidate fingerprint;
+- hashed account/message/thread identifiers;
+- source-body hash;
+- evidence hash.
 
-The authority adapter is intentionally not instantiated by Gmail, Teams, Moodle, Calendar, extraction, shadow, or correlation source paths. Tests scan the production `src/` tree to preserve this call-path boundary.
+It deliberately does **not** persist raw provider body text, evidence text, subject text, title text, course hint text, or arbitrary provider payloads.
 
-## Authority event binding
+The durable read model derives `provenanceSequence` from the World State observation event id. A stale or invalid provenance projection retains audit material but has `candidateProvenanceAvailable=false`.
 
-`email-semantic-review-authority-event-v1` binds:
+Candidate-provenance v1 is deliberately bounded to `academic_email_commitment`. `email_notice` and Teams-derived semantic families do not inherit this authority automatically. They remain ineligible for provenance-bound operator authority until a separate canonical provenance contract is designed for those families.
+
+### 2. Semantic review decisions
+
+`local_review / email_semantic_reviews`
+
+An integrity-valid `email-semantic-review-decision-v1` proves only that the decision object is internally consistent and bound to an exact semantic candidate fingerprint. It remains `contentTrust=untrusted` and is not operator authority by itself.
+
+Unversioned academic commitment-shaped objects are no longer accepted at semantic-review ingress. An authority-bearing academic commitment must use the exact `academic-email-commitment-v1` semantic version.
+
+A versioned object that merely resembles a canonical commitment may still be representable as a non-authoritative review artifact, but it cannot obtain canonical provenance or trusted operator authority unless it actually passed the bounded normalizer.
+
+### 3. Trusted local operator authority
+
+`local_operator_review / email_semantic_review_authority`
+
+`email-semantic-review-authority-event-v2` binds:
 
 - exact review-decision key;
 - canonical review-decision hash;
 - candidate family;
 - hashed candidate key;
 - exact candidate fingerprint;
+- exact candidate-provenance event key;
+- exact candidate-provenance sequence;
 - decision (`approve`, `reject`, `supersede`);
 - bounded semantic scope.
 
-Changing reviewer provenance and recomputing an otherwise valid review-decision key does not reuse an older authority event because the authority event is bound to the exact canonical decision hash and decision key.
+Authority ordering remains independent of caller wall-clock review timestamps. `authoritySequence` comes from the durable World State observation-event sequence.
 
-## Ordering semantics
+## Provenance creation boundary
 
-`reviewedUnix` and authority `recordedUnix` remain provenance/display metadata. They are **not** the primary trusted ordering authority.
+Candidate provenance is intentionally not an operator claim and not a provider-content trust claim. It is a statement that the bounded local normalizer produced the exact candidate snapshot.
 
-The authority read model derives `authoritySequence` from the durable World State observation event id (`lastEventId`). Existing unchanged authority events keep their original sequence during later complete-scope refreshes. A newly appended authority event receives a later sequence.
+The provenance adapter is not exposed through the operator authority CLI and, in this offline integration, has no provider/runtime production source path. Tests scan the production `src/` tree to preserve that boundary.
 
-Trusted review resolution chooses the unique highest `authoritySequence` for the candidate stream. Therefore:
+A future live semantic-email acquisition/materialization gate must explicitly wire the canonical normalizer to this provenance journal. That future live gate is not authorized by this offline integration.
 
-- a far-future `reviewedUnix` cannot permanently outrank a later legitimate revocation;
-- local clock rollback does not make a later durable authority event older;
-- conflicting records at the same latest authority sequence fail closed as ambiguous;
-- later `reject` or `supersede` authority revokes an earlier approval regardless of wall-clock review timestamps.
+## Operator write boundary
 
-## Stale-state semantics
+The trusted operator authority CLI is:
 
-A verified authority journal may authorize bounded semantic reference/correlation. A stale or invalid authority projection keeps durable records for audit but has **no correlation authority**.
+`append-local-email-semantic-review-authority.js`
 
-This is deliberate: after a failed authority refresh, Jarvis cannot know whether a newer revocation is missing.
+It requires all of the following:
 
-Similarly, a verified authority journal is not sufficient if the semantic-review decision scope itself is stale, invalid, or uninitialized. Both durable evidence layers must be currently verified.
+- explicit `--apply-local-authority`;
+- exact existing `--review-decision-key`;
+- `JARVIS_OPERATION_MODE=read_only`;
+- `JARVIS_ALLOW_NETWORK=false`;
+- a currently verified durable semantic-review decision scope;
+- an exact decision already present in that verified durable scope;
+- a currently verified canonical candidate-provenance scope;
+- an exact provenance event matching the decision candidate family, key and fingerprint.
 
-## Correlation sink enforcement
+The operator gate does **not** accept raw provider content, candidate JSON, arbitrary provenance JSON, reviewer metadata, or an arbitrary review-decision object. It cannot create candidate provenance itself.
 
-`createCourseExternalRefs()` independently requires trusted operator authority for every email academic commitment.
+This prevents the authority gate from turning a hand-crafted candidate-shaped object into a canonical candidate merely because an operator command was invoked.
+
+## Independent correlation-sink enforcement
+
+`createCourseExternalRefs()` independently requires both:
+
+- a verified trusted operator authority read model; and
+- a verified canonical candidate-provenance read model.
+
+The authority event cannot self-attest provenance. Trusted review resolution independently finds the exact provenance record in the current verified provenance model and then requires its event key and sequence to match the authority event binding.
 
 A candidate enters academic correlation only when:
 
 - the exact review decision is integrity-valid;
-- the exact trusted authority event exists;
+- the exact trusted operator authority event exists;
 - the authority event is the unique latest durable authority sequence for that candidate;
 - the authority event and decision bindings match exactly;
+- the exact canonical provenance event independently exists in the current verified provenance read model;
+- provenance family/key/fingerprint and event key/sequence match the authority binding;
 - the semantic candidate still matches the reviewed fingerprint;
 - the resolved state is `approved_for_correlation`;
 - all provider/task/write/absence authorities remain false.
 
-Transient semantic selection and durable decision storage cannot bypass this sink check.
+The durable selector enforces the same three-layer contract: verified review decisions + verified candidate provenance + verified operator authority.
+
+## Ordering and revocation semantics
+
+`reviewedUnix` and authority `recordedUnix` are provenance/display metadata, not primary trusted ordering authority.
+
+The authority read model derives `authoritySequence` from durable World State observation event ids. Existing unchanged authority events keep their original sequence while a newly appended event receives a later one.
+
+Therefore:
+
+- a far-future `reviewedUnix` cannot permanently outrank a later legitimate revocation;
+- local clock rollback does not reorder durable authority history;
+- conflicting records at the same latest authority sequence fail closed;
+- a later `reject` or `supersede` revokes an earlier approval regardless of wall-clock review timestamps.
+
+## Stale-state semantics
+
+All authority-bearing durable layers fail closed on staleness.
+
+- stale semantic-review decisions cannot contribute to trusted correlation;
+- stale candidate provenance remains audit-visible but cannot prove current canonical provenance;
+- stale operator authority remains audit-visible but cannot authorize correlation because a newer revocation could be missing.
+
+`Unknown != empty` and `stale != fresh` remain hard invariants.
 
 ## Authority that is never granted
 
-Trusted semantic review authority still leaves all of the following false/none:
+Canonical provenance, semantic review, and trusted review authority all preserve:
 
-- `instructionAuthority = none`
-- `taskCreationAuthorized = false`
-- `externalWriteAuthorized = false`
-- `gmailWriteAuthorized = false`
-- `absenceClaimAllowed = false`
-- `teamsAbsenceClaimAllowed = false`
-- provider content remains `contentTrust = untrusted`
+- `contentTrust = untrusted` for provider-derived semantic content;
+- `instructionAuthority = none`;
+- `taskCreationAuthorized = false`;
+- `externalWriteAuthorized = false`;
+- `gmailWriteAuthorized = false`;
+- `absenceClaimAllowed = false`;
+- `teamsAbsenceClaimAllowed = false`.
 
-No authority event authorizes Moodle, Gmail, Calendar, Teams, Microsoft 365, or any other external write.
+No provenance or review event authorizes Moodle, Gmail, Calendar, Teams, Microsoft 365, or any other external write.
 
 ## Security finding coverage
 
-### Issue #17 — trusted operator provenance
+### Issue #17 — who may mint review authority
 
-Required properties are covered by hostile tests:
+Hostile coverage verifies that:
 
-- fabricated `reviewedBy="user-explicit"` without trusted authority cannot correlate;
-- recomputing a valid decision key after changing provenance cannot reuse old authority;
-- production provider/extraction source paths cannot instantiate the authority writer;
-- stale, reject and supersede states fail closed;
-- trusted review never widens task/provider/write/absence authority.
+- fabricated `reviewedBy="user-explicit"` is not authority;
+- changing provenance/reviewer metadata and recomputing a valid decision key cannot reuse old operator authority;
+- provider/extraction source paths cannot instantiate the operator authority writer;
+- reject, supersede and stale states fail closed;
+- operator review authority never widens task/provider/write/absence authority.
 
-### Issue #20 — future timestamp poisoning
+### Issue #20 — trusted ordering and revocation
 
-Required properties are covered by hostile tests:
+Hostile coverage verifies that:
 
-- far-future review timestamps lose to a later durable revocation sequence;
+- far-future review timestamps lose to later durable authority sequences;
 - clock rollback does not reorder authority history;
-- conflicting latest sequence fails closed;
-- stale/revoked authority remains non-authoritative;
-- ordering changes do not widen any write/task/absence authority.
+- conflicting latest authority sequence fails closed;
+- later reject/supersede revokes earlier approval;
+- ordering changes never widen write/task/absence authority.
+
+### Issue #24 — what candidate is eligible for authority
+
+Hostile coverage verifies that:
+
+- unversioned hand-crafted academic commitments are rejected before semantic review creation;
+- versioned hand-crafted commitment objects cannot mint canonical provenance;
+- malformed deadline candidates fail the canonical normalizer before provenance can exist;
+- fabricated candidate key/hash fields cannot reuse another candidate's provenance;
+- an operator authority event cannot self-attest candidate provenance at the correlation sink;
+- stale provenance becomes non-authoritative;
+- valid `normalizeAcademicEmailCommitment()` output can pass the provenance -> review -> operator-authority -> correlation pipeline;
+- candidate provenance remains privacy-minimal and grants no provider/task/write/absence authority.
 
 ## Non-goals
 
 This integration does not:
 
-- perform a Gmail or other provider read;
+- perform a Gmail, Teams, Moodle or other provider read;
+- wire a live provider semantic acquisition path to the provenance writer;
+- create a real production semantic candidate provenance event;
 - create a real user review decision;
 - append a real production operator authority event;
-- mutate the trusted production World State during CI;
+- mutate trusted production World State during CI;
 - create tasks;
 - write to any external provider;
 - claim Gmail-global or Teams absence;
 - make provider content trusted;
-- authorize fuzzy course linking or automatic conflict resolution.
+- authorize fuzzy course linking or automatic conflict resolution;
+- automatically grant candidate provenance to other semantic families.
 
-A future real operator authority append remains a separate explicit local action.
+A future real provider-backed semantic materialization and any real operator authority append remain separate bounded operations.

@@ -13,6 +13,7 @@ const MAX_COURSE_HINT = 200;
 const MAX_LOCATION = 300;
 const MAX_EVIDENCE = 500;
 const MAX_URLS = 10;
+const CANONICAL_COMMITMENTS = new WeakSet();
 
 export function normalizeAcademicEmailCommitment({
   account,
@@ -57,7 +58,7 @@ export function normalizeAcademicEmailCommitment({
     evidence,
   });
 
-  return Object.freeze({
+  const normalized = Object.freeze({
     version: "academic-email-commitment-v1",
     candidateKey,
     account,
@@ -85,6 +86,25 @@ export function normalizeAcademicEmailCommitment({
     taskCreated: false,
     externalWriteAuthorized: false,
   });
+  CANONICAL_COMMITMENTS.add(normalized);
+  return normalized;
+}
+
+export function isCanonicalAcademicEmailCommitment(value) {
+  return Boolean(value)
+    && typeof value === "object"
+    && value.version === "academic-email-commitment-v1"
+    && CANONICAL_COMMITMENTS.has(value);
+}
+
+export function assertCanonicalAcademicEmailCommitment(value) {
+  if (!isCanonicalAcademicEmailCommitment(value)) {
+    throw new EmailCommitmentError(
+      "Academic email commitment lacks trusted runtime normalization provenance",
+      "email_commitment_canonical_provenance_required",
+    );
+  }
+  return value;
 }
 
 export function emailCommitmentTiming(commitment, nowUnix) {
