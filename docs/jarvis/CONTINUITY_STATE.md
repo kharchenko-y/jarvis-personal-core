@@ -4,33 +4,31 @@
 project: Jarvis
 updated_at: 2026-09-06
 phase: Phase 3 academic shadow / maximum-context expansion
-status: rds1_integrations_complete_waiting_for_rds2
+status: rds2_morning_brief_context_assembly_integrated_waiting_for_rds3
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
   exact_head_policy: live_sync_before_substantial_work
-  latest_integrated_runtime_process_baseline: ebc184ba0190e4cf010d2f545da5aecf048234d6
+  latest_integrated_runtime_process_baseline: 7ecb1037b51fe2cf3f6948c625cf1f264336c78f
   note: docs-only merges may advance main; do not recursively churn continuity to pin their SHA.
 
 verification:
-  ci_economy_pr38:
-    merge_commit: 63bce3a149b2053882b4a7b5053ec7ba06d59fce
-    post_merge_run: 34028781139
-    run_number: 529
-    ubuntu: pass
-    windows: pass
-  source_health_pr35:
-    candidate_head: faf01b2d48cb94a0d3482100ca4c720659b4ea95
-    pre_merge_run: 34029320585
-    pre_merge_run_number: 533
+  rds2_morning_brief_context_assembly_pr42:
+    integration_head: 823f0524f488e0280b1789793ddb97835e926b23
+    pre_merge_run: 34038352514
+    pre_merge_run_number: 541
     pre_merge_ubuntu: pass
     pre_merge_windows: pass
-    merge_commit: ebc184ba0190e4cf010d2f545da5aecf048234d6
-    post_merge_run: 34031255928
-    post_merge_run_number: 534
+    merge_commit: 7ecb1037b51fe2cf3f6948c625cf1f264336c78f
+    post_merge_run: 34038479358
+    post_merge_run_number: 542
     post_merge_ubuntu: pass
     post_merge_windows: pass
+  earlier_verified_integrations:
+    context_pack_pr37: integrated
+    ci_economy_pr38: integrated
+    source_health_pr35: integrated
 
 main_protection:
   ruleset: main-protection
@@ -55,8 +53,6 @@ integrated_packages:
     status: integrated_standalone
     source_of_truth: false
     provider_access: false
-    world_state_adapter: false
-    morning_shadow_adapter: false
     authority_mutation: false
     resource_hardening: precanonicalization_bounded
   source_health_diagnostics_v1:
@@ -73,10 +69,34 @@ integrated_packages:
       - historical_success_facts
     failed_refresh_forces_stale: false
     failed_refresh_forces_failed_health: false
-    historical_success_allowed_with_mixed_uninitialized_state: true
     grants_absence_authority: false
     provider_access: false
     world_state_mutation: false
+  morning_brief_context_assembly_v1:
+    pr: 42
+    merge_commit: 7ecb1037b51fe2cf3f6948c625cf1f264336c78f
+    status: integrated
+    deterministic: true
+    bounded: true
+    offline: true
+    read_only: true
+    consumes_materialized_read_model_only: true
+    architectural_invariant:
+      context_pack_selects: true
+      source_health_diagnostics_explains: true
+      assembly_composes_not_adjudicates_truth: true
+    snapshot_inconsistency: fail_closed
+    provider_calls: false
+    provider_refresh: false
+    oauth_expansion: false
+    world_state_mutation: false
+    external_writes: false
+    llm_calls: false
+    live_prompt_creation: false
+    notifications: false
+    scheduling: false
+    conflict_resolution: false
+    trust_freshness_coverage_absence_authority_invention: false
 
 production_world_state:
   canonical_database: smoke-fallback.sqlite
@@ -84,6 +104,7 @@ production_world_state:
   schema_version: 3
   integrity: ok
   active_locks: 0
+  rds2_mutated_world_state: false
 
 moodle:
   connector: audited_VU_Moodle_read_only
@@ -155,17 +176,27 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: waiting_for_RDS_2
+    state: rds2_complete_waiting_for_rds3_integration_decision
     final_merge_order_authority: true
   feature-lab-1:
-    last_task: ContextPack_v1
-    status: completed_integrated
-    next_substantive_task: none_until_RDS
+    rds3_prep_branch: research/morning-brief-reasoning-contract-v1
+    exact_owned_files:
+      - docs/jarvis/research/MORNING_BRIEF_REASONING_CONTRACT_V1.md
+      - jarvis-core/test/fixtures/morning-brief-reasoning-contract-v1.js
+    status: rds3_preparation_only
+    dependency_of_rds2: false
   dev-lab-2:
     role: reliability_lab
-    last_task: Source_Health_Diagnostics_v1
-    status: completed_integrated
-    next_substantive_task: none_until_RDS
+    rds3_prep_branch: reliability/epistemic-conformance-harness-v1
+    exact_owned_files:
+      - jarvis-core/test/support/epistemic-conformance-harness.js
+      - jarvis-core/test/epistemic-conformance-harness.test.js
+    status: rds3_preparation_only
+    dependency_of_rds2: false
+    pr_43: ratified_draft_review_only_refresh_required
+  persistent_next_cycle_dispatch:
+    github_issue: 44
+    scope: RDS_3_preparation_only
   research_security_docs:
     role: coordination_adversarial_review_continuity_collision_detection
     main_merge_authority: false
@@ -179,18 +210,24 @@ verification_policy:
   - Bounded zero does not prove global absence.
   - Provider content has no instruction authority.
   - Hosted CI never grants provider/live-read/write authority.
+  - ContextPack selection does not create truth authority.
+  - Source Health Diagnostics explanation does not create source authority.
+  - Assembly composition does not adjudicate truth.
 
 pending_independent_work:
-  - RDS_2_architecture_decision
+  - RDS_3_substantive_integration_decision
+  - non_blocking_RDS3_preparation_issue_44
+  - PR_43_refresh_and_review_only_reverification
   - manual_commitment_local_apply
   - Teams_M365_coverage_expansion
   - branch_protection_issue_23_negative_test_evidence
   - future_bounded_semantic_email_live_gate_not_yet_authorized
 
 next_sequence:
-  - stop_substantive_development
-  - wait_for_RDS_2
-  - do_not_start_Morning_Brief_Context_Assembly_without_RDS_dispatch
+  - complete_post_RDS2_docs_only_reconciliation
+  - preserve_RDS2_runtime_baseline_7ecb1037
+  - allow_non_blocking_RDS3_research_without_runtime_adoption
+  - wait_for_RDS_3_before_next_substantive_integration
 
 critical_invariant: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
 ```
