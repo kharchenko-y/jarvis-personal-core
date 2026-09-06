@@ -7,13 +7,14 @@ import {
 export const EMAIL_REVIEW_AUTHORITY_SOURCE = "local_operator_review";
 export const EMAIL_REVIEW_AUTHORITY_SCOPE = "email_semantic_review_authority";
 export const EMAIL_REVIEW_AUTHORITY_ENTITY_TYPE = "email_semantic_review_authority_event";
-export const EMAIL_REVIEW_AUTHORITY_DOCUMENT_VERSION = 1;
-export const EMAIL_REVIEW_AUTHORITY_MODE = "local_operator_authority_journal_v1";
+export const EMAIL_REVIEW_AUTHORITY_DOCUMENT_VERSION = 2;
+export const EMAIL_REVIEW_AUTHORITY_MODE = "local_operator_authority_journal_v2";
 
 export function createLocalEmailSemanticReviewAuthorityAdapter({
   store,
   account = "local",
   reviewDecision,
+  candidateProvenance,
   now = Date.now,
 } = {}) {
   if (!store || typeof store.getProjectionScope !== "function" || typeof store.getCurrentEntities !== "function") {
@@ -21,6 +22,7 @@ export function createLocalEmailSemanticReviewAuthorityAdapter({
   }
   if (!account || typeof account !== "string") throw new TypeError("email semantic review authority account is required");
   if (!reviewDecision || typeof reviewDecision !== "object") throw new TypeError("reviewDecision is required");
+  if (!candidateProvenance || typeof candidateProvenance !== "object") throw new TypeError("candidateProvenance is required");
   if (typeof now !== "function") throw new TypeError("now must be a function");
 
   const identity = Object.freeze({
@@ -53,6 +55,7 @@ export function createLocalEmailSemanticReviewAuthorityAdapter({
       const existing = current.map(validateExistingRow);
       const proposed = createEmailSemanticReviewAuthorityEvent({
         reviewDecision,
+        candidateProvenance,
         recordedUnix: Math.floor(now() / 1000),
       });
       const matching = existing.find((item) => item.event.authorityEventKey === proposed.authorityEventKey) || null;
@@ -149,6 +152,8 @@ function buildEvidence(event) {
     candidateFamily: event.candidateFamily,
     candidateKeyHash: event.candidateKeyHash,
     candidateFingerprint: event.candidateFingerprint,
+    candidateProvenanceEventKey: event.candidateProvenanceEventKey,
+    candidateProvenanceSequence: event.candidateProvenanceSequence,
     decision: event.decision,
     scope: event.scope,
     recordedUnix: event.recordedUnix,
@@ -173,6 +178,8 @@ function sameAuthorityBinding(a, b) {
     && a.candidateFamily === b.candidateFamily
     && a.candidateKeyHash === b.candidateKeyHash
     && a.candidateFingerprint === b.candidateFingerprint
+    && a.candidateProvenanceEventKey === b.candidateProvenanceEventKey
+    && a.candidateProvenanceSequence === b.candidateProvenanceSequence
     && a.decision === b.decision
     && a.scope === b.scope;
 }
