@@ -160,7 +160,7 @@ export function interpretSourceHealthDiagnostics(input) {
   }
 
   if (value.refreshOutcome === "failed") {
-    add(warnings, "last_refresh_failed", "refreshOutcome", "The latest supplied refresh attempt failed; it is not a new successful observation or fresh evidence.");
+    add(warnings, "last_refresh_failed", "refreshOutcome", "The latest supplied refresh attempt failed; that attempt did not produce new successful evidence.");
     add(notProven, "nothing_changed_not_proven", "refreshOutcome", "A failed refresh does not prove that nothing changed at the provider.");
     if (value.lastSuccessfulObservation !== null) {
       add(reasons, "historical_success_retained", "lastSuccessfulObservation", "The earlier successful observation remains historical evidence and was not advanced by the failed refresh.");
@@ -272,17 +272,8 @@ function normalizeInput(input) {
 }
 
 function validateSemanticConsistency(value) {
-  if ((value.health === "uninitialized" || value.freshness === "uninitialized") && value.lastSuccessfulObservation !== null) {
-    throw invalid("Uninitialized metadata cannot carry a successful observation timestamp", "contradictory_source_health_metadata");
-  }
   if (value.refreshOutcome === "not_attempted" && value.lastRefreshAttempt !== null) {
     throw invalid("not_attempted refreshOutcome cannot carry a refresh-attempt timestamp", "contradictory_source_health_metadata");
-  }
-  if (value.refreshOutcome === "failed" && value.health === "healthy") {
-    throw invalid("Failed latest refresh cannot be interpreted as healthy current refresh state", "contradictory_source_health_metadata");
-  }
-  if ((value.refreshOutcome === "failed" || value.health === "failed") && value.freshness === "fresh") {
-    throw invalid("Failed source/refresh metadata cannot be interpreted as fresh evidence", "contradictory_source_health_metadata");
   }
   if (value.absenceAuthority && value.coverage !== "complete") {
     throw invalid("Absence authority conflicts with non-complete coverage", "contradictory_source_health_metadata");
