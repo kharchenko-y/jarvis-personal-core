@@ -62,6 +62,7 @@ export function selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
   candidates = [],
   reviewReadModel,
   authorityReadModel,
+  candidateProvenanceReadModel,
 } = {}) {
   if (!Array.isArray(candidates)) throw new TypeError("candidates must be an array");
   if (!reviewReadModel || typeof reviewReadModel !== "object") {
@@ -77,12 +78,21 @@ export function selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
   }
 
   if (!authorityReadModel
-      || authorityReadModel.version !== "email-semantic-review-authority-read-model-v1"
+      || authorityReadModel.version !== "email-semantic-review-authority-read-model-v2"
       || authorityReadModel.durableStateValid !== true
       || authorityReadModel.status !== "verified"
       || authorityReadModel.correlationAuthorityAvailable !== true
       || !Array.isArray(authorityReadModel.records)) {
     return blockedSelection(candidates, "trusted_review_authority_not_verified");
+  }
+
+  if (!candidateProvenanceReadModel
+      || candidateProvenanceReadModel.version !== "email-semantic-candidate-provenance-read-model-v1"
+      || candidateProvenanceReadModel.durableStateValid !== true
+      || candidateProvenanceReadModel.status !== "verified"
+      || candidateProvenanceReadModel.candidateProvenanceAvailable !== true
+      || !Array.isArray(candidateProvenanceReadModel.records)) {
+    return blockedSelection(candidates, "canonical_candidate_provenance_not_verified");
   }
 
   const authorized = [];
@@ -92,6 +102,7 @@ export function selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
       candidate,
       reviewDecisions: reviewReadModel.decisions,
       authorityReadModel,
+      candidateProvenanceReadModel,
     });
     if (outcome.academicCorrelationAuthorized) {
       const decision = reviewReadModel.decisions.find(
@@ -101,15 +112,20 @@ export function selectDurablyReviewedEmailCandidatesForAcademicCorrelation({
         (item) => item.authorityEventKey === outcome.authorityEventKey
           && item.authoritySequence === outcome.authoritySequence,
       );
-      if (!decision || !authority) {
+      const candidateProvenance = candidateProvenanceReadModel.records.find(
+        (item) => item.provenanceEventKey === outcome.candidateProvenanceEventKey
+          && item.provenanceSequence === outcome.candidateProvenanceSequence,
+      );
+      if (!decision || !authority || !candidateProvenance) {
         throw new EmailSemanticReviewReadModelError(
-          "Trusted review resolution is absent from its verified durable decision or authority set",
+          "Trusted review resolution is absent from its verified durable decision, provenance or authority set",
           "email_semantic_review_resolution_inconsistent",
         );
       }
       authorized.push(Object.freeze({
         candidate,
         reviewDecision: decision,
+        candidateProvenance,
         reviewAuthority: authority,
         review: outcome,
       }));
@@ -255,7 +271,7 @@ function buildLimitations({ projection, contract, decisionIntegrityAvailable }) 
   if (decisionIntegrityAvailable) {
     limitations.push(limitation(
       "trusted_review_authority_required",
-      "Integrity-valid review decisions are not self-authorizing; a separate verified local operator authority event is required for academic correlation.",
+      "Integrity-valid review decisions are not self-authorizing; separate verified candidate provenance and local operator authority are required for academic correlation.",
     ));
   }
   return Object.freeze(limitations);
@@ -282,7 +298,7 @@ function blockedSelection(candidates, code) {
 
 function selectionResult({ candidates, authorized, blocked }) {
   return Object.freeze({
-    version: "durable-email-semantic-correlation-selection-v2",
+    version: "durable-email-semantic-correlation-selection-v3",
     authorized: Object.freeze([...authorized]),
     blocked: Object.freeze([...blocked]),
     summary: Object.freeze({
@@ -291,6 +307,7 @@ function selectionResult({ candidates, authorized, blocked }) {
       blocked: blocked.length,
     }),
     trustedReviewAuthorityRequired: true,
+    canonicalCandidateProvenanceRequired: true,
     taskCreationAuthorized: false,
     externalWriteAuthorized: false,
     gmailWriteAuthorized: false,
