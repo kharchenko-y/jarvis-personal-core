@@ -1,5 +1,8 @@
 import { canonicalJson, sha256 } from "../canonical.js";
-import { normalizeEmailSemanticCandidateProvenanceRecord } from "./email-semantic-candidate-provenance.js";
+import {
+  findEmailSemanticCandidateProvenance,
+  normalizeEmailSemanticCandidateProvenanceRecord,
+} from "./email-semantic-candidate-provenance.js";
 import {
   normalizeEmailSemanticReviewDecision,
   resolveEmailSemanticReview,
@@ -121,6 +124,7 @@ export function resolveTrustedEmailSemanticReview({
   candidate,
   reviewDecisions = [],
   authorityReadModel,
+  candidateProvenanceReadModel,
 } = {}) {
   if (!Array.isArray(reviewDecisions)) throw new TypeError("reviewDecisions must be an array");
   const pending = resolveEmailSemanticReview({ candidate, reviewDecisions: [] });
@@ -131,6 +135,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "review_authority_unavailable",
       decision: null,
       authority: null,
+      provenanceVerified: false,
       limitationCodes: ["trusted_review_authority_required"],
     });
   }
@@ -156,6 +161,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "pending_trusted_review",
       decision: null,
       authority: null,
+      provenanceVerified: false,
       limitationCodes: ["trusted_review_authority_required"],
     });
   }
@@ -169,6 +175,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "ambiguous_review_authority",
       decision: null,
       authority: null,
+      provenanceVerified: false,
       limitationCodes: ["ambiguous_latest_review_authority"],
     });
   }
@@ -180,6 +187,7 @@ export function resolveTrustedEmailSemanticReview({
       state: "review_authority_decision_missing",
       decision: null,
       authority,
+      provenanceVerified: false,
       limitationCodes: ["authority_bound_review_decision_missing"],
     });
   }
@@ -194,7 +202,34 @@ export function resolveTrustedEmailSemanticReview({
       state: "review_authority_mismatch",
       decision,
       authority,
+      provenanceVerified: false,
       limitationCodes: ["review_authority_binding_mismatch"],
+    });
+  }
+
+  const provenance = findEmailSemanticCandidateProvenance({
+    provenanceReadModel: candidateProvenanceReadModel,
+    candidateFamily: decision.candidateFamily,
+    candidateKey: decision.candidateKey,
+    candidateFingerprint: decision.candidateFingerprint,
+  });
+  if (!provenance) {
+    return trustedResolution(pending, {
+      state: "candidate_provenance_unavailable",
+      decision,
+      authority,
+      provenanceVerified: false,
+      limitationCodes: ["verified_candidate_provenance_required"],
+    });
+  }
+  if (provenance.provenanceEventKey !== authority.candidateProvenanceEventKey
+      || provenance.provenanceSequence !== authority.candidateProvenanceSequence) {
+    return trustedResolution(pending, {
+      state: "candidate_provenance_mismatch",
+      decision,
+      authority,
+      provenanceVerified: false,
+      limitationCodes: ["candidate_provenance_authority_binding_mismatch"],
     });
   }
 
@@ -203,6 +238,7 @@ export function resolveTrustedEmailSemanticReview({
     state: resolved.state,
     decision,
     authority,
+    provenanceVerified: true,
     limitationCodes: resolved.limitationCodes,
   });
 }
@@ -215,10 +251,16 @@ export class EmailSemanticReviewAuthorityError extends Error {
   }
 }
 
-function trustedResolution(base, { state, decision, authority, limitationCodes }) {
-  const approvedReference = Boolean(authority)
+function trustedResolution(base, {
+  state,
+  decision,
+  authority,
+  provenanceVerified,
+  limitationCodes,
+}) {
+  const approvedReference = Boolean(authority) && provenanceVerified === true
     && (state === "approved_for_reference" || state === "approved_for_correlation");
-  const approvedCorrelation = Boolean(authority) && state === "approved_for_correlation";
+  const approvedCorrelation = Boolean(authority) && provenanceVerified === true && state === "approved_for_correlation";
   return Object.freeze({
     version: "trusted-email-semantic-review-resolution-v2",
     candidateFamily: base.candidateFamily,
@@ -235,7 +277,7 @@ function trustedResolution(base, { state, decision, authority, limitationCodes }
     authorityTrust: authority ? "trusted_local_operator_journal" : "none",
     candidateProvenanceEventKey: authority?.candidateProvenanceEventKey ?? null,
     candidateProvenanceSequence: authority?.candidateProvenanceSequence ?? null,
-    candidateProvenanceTrust: authority ? "trusted_local_normalizer_journal" : "none",
+    candidateProvenanceTrust: provenanceVerified === true ? "trusted_local_normalizer_journal" : "none",
     orderingAuthority: authority ? "authority_sequence" : "none",
     semanticReferenceAuthorized: approvedReference,
     academicCorrelationAuthorized: approvedCorrelation,
