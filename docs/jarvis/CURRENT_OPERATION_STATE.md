@@ -2,96 +2,119 @@
 
 Updated: **2026-09-06**
 
-This is the highest-precedence compact operational handoff. If status or next-step text conflicts with older continuity/status docs, this file wins. Immutable proof documents remain authoritative for recorded live evidence.
+This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work; do not recursively edit continuity merely to pin a docs-only merge SHA.
 
-## Verified repository state
+## Integrated runtime / process baseline
 
-- canonical branch: `main`; always live-sync its exact HEAD before substantial work
-- latest runtime/security baseline: `0288a9647761b6b53419ec2627538789c15966a6` — PR #28 canonical email semantic candidate provenance
-- runtime/security post-merge gate: `34025144482` / #515 — success Ubuntu + Windows
-- canonical continuity reconciliation: PR #34, merge `4133b48d08087f98af29321f79cb2e70b278864d`
-- reconciliation post-merge gate: `34026496234` / #518 — success Ubuntu + Windows
+The latest substantive integration baseline before this reconciliation is:
 
-The runtime/security baseline and repository HEAD are intentionally separate concepts: docs-only/process merges may advance `main` without changing runtime behavior. Do not create recursive doc churn merely to pin every later docs-only HEAD.
+`ebc184ba0190e4cf010d2f545da5aecf048234d6`
+
+It contains:
+
+- **ContextPack v1** integrated through PR #37 as a standalone, resource-bounded deterministic context selector;
+- **CI economy** integrated through PR #38, removing duplicate automatic branch+PR verification while preserving PR verification, `main` post-merge verification and manual dispatch;
+- **Source Health Diagnostics v1** integrated through PR #35 as a standalone deterministic interpretation layer over already-authoritative source metadata;
+- active repository ruleset **`main-protection`** requiring PR integration, resolved review threads, strict Ubuntu + Windows required checks, normal `merge` method, and no configured bypass actor.
+
+Verification evidence for the current substantive baseline:
+
+- PR #38 post-merge Verification Gate #529 / `34028781139` — Ubuntu SUCCESS, Windows SUCCESS;
+- PR #35 pre-merge Verification Gate #533 / `34029320585` — Ubuntu SUCCESS, Windows SUCCESS;
+- PR #35 post-merge Verification Gate #534 / `34031255928` — Ubuntu SUCCESS, Windows SUCCESS.
+
+Hosted CI proves repository code/test state only. It never implies provider access, production mutation, OAuth expansion or external-write authority.
+
+## ContextPack v1
+
+ContextPack is integrated as a standalone library only. It selects already-normalized candidate facts under deterministic item/canonical-byte budgets and preserves UNKNOWN/STALE/PARTIAL/conflict signals.
+
+Pre-canonicalization resource hardening bounds candidate/metadata counts, structural depth/nodes, object/array sizes, UTF-8 strings/keys, aggregate structural cost and cycles. The Main-HQ acceptance proof also covers worst-case diagnostic metadata under a zero payload budget.
+
+ContextPack is **not** a source of truth, trust/authority/freshness engine, provider reader, World State adapter, Morning Shadow adapter, LLM integration or action authority.
+
+## Source Health Diagnostics v1
+
+Source Health Diagnostics is integrated as a standalone read-only interpreter over bounded upstream metadata.
+
+Its supplied axes remain independent:
+
+- `health`;
+- `freshness`;
+- `coverage`;
+- `absenceAuthority`;
+- refresh-attempt facts;
+- historical successful-observation facts.
+
+A failed refresh does not force stale freshness, failed health, erase historical success, or prove nothing changed. Mixed states such as failed-refresh + fresh historical evidence remain valid when supplied upstream. Only universal envelope contradictions fail closed.
+
+The diagnostic layer never becomes a second source-health/freshness authority, never grants absence authority, and has no provider, World State, checkpoint or write capability.
 
 ## Production source state
 
 ### Google Calendar
 
-Production read path is complete: readonly OAuth, registry/occurrence reads, staged persistence, production promotion, Morning Shadow verification, and conservative Calendar ↔ academic correlation are proven. The recorded live occurrence proof saw 4 calendars and 17 bounded occurrences.
-
-Do not repeat Calendar first-live, staging, promotion, or proof merely because a chat was migrated. Fuzzy/title-similarity and time-proximity matching never auto-authorize academic correlation.
+Readonly production path remains established: OAuth, bounded reads, staged persistence, production promotion, Morning Shadow verification and conservative academic correlation. Recorded live proof saw 4 calendars and 17 bounded occurrences. No repeat provider read is required merely because chat context changed.
 
 ### Gmail
 
-Production **health-only** path is complete: readonly OAuth/connectivity, bounded acquisition, privacy-minimal staged receipts, production promotion, production verifier, and Morning Shadow health consumption are proven.
+Production **health-only** path remains established: readonly connectivity, bounded acquisition, privacy-minimal receipts, production promotion and Morning Shadow health consumption. Recorded durable evidence contains 4 receipts + 1 health entity.
 
-Recorded production evidence contains 4 privacy-minimal receipts + 1 health entity. Semantic content remains unavailable and unauthorized; provider-derived content remains untrusted with `instructionAuthority=none`. No Gmail-global or Teams-global absence authority exists.
-
-Do not rerun Gmail provider acquisition or production promotion merely to refresh evidence.
+Semantic content is still unavailable/unauthorized in this path. Provider content remains untrusted with `instructionAuthority=none`. No Gmail-global or Teams-global absence claim is authorized.
 
 ### Moodle
 
-Established state remains: audited read-only connector, 26 allowlisted functions, 7 active courses and 35 assignments at the last authoritative refresh, Maximum-Context Wave 1 runtime-verified and Wave 2 structural surfaces live-verified within their exact scopes. Gradebook remains runtime-denied (`nopermissions`). Permission failure is never emptiness.
+Established read-only state remains: 26 allowlisted functions, 7 active courses and 35 assignments at the last authoritative refresh; Maximum-Context Wave 1 runtime-verified and Wave 2 bounded structural surfaces live-verified. Gradebook remains permission-denied; permission failure is not emptiness.
 
 ### Teams / Microsoft 365
 
-Signal/coverage and missed-activity mail contracts exist, but authoritative complete Teams live ingestion is not established. Direct VU Graph access may remain tenant/admin constrained. Mail/forwarding evidence cannot prove complete Teams absence.
+Signal/coverage and missed-activity mail contracts exist, but complete authoritative Teams live ingestion is not established. Partial/forwarded-mail evidence cannot prove complete Teams absence.
 
-## Email semantic correlation security
+## Email semantic authority security
 
-The authority-bearing academic-email chain is:
+The authority-bearing chain remains:
 
 `provider content -> canonical normalizer -> durable candidate provenance -> review decision -> trusted operator authority -> academic correlation`
 
-Integrated milestones:
+PR #16, #25, #26 and #28 remain integrated. No production semantic provenance/review/operator-authority event has been appended by those offline security gates. Existing Gmail production receipts remain health-only. Any future provider-backed semantic-email materialization requires a separate bounded gate.
 
-- PR #16 — exact-snapshot semantic review gate;
-- PR #25 — durable local review decisions;
-- PR #26 — trusted operator authority + monotonic revoke ordering; closes #17/#20;
-- PR #28 — canonical candidate provenance required before authority/correlation; closes #24.
+## Repository protection
 
-Current hard boundaries:
+Ruleset `main-protection` is active. Current configuration requires:
 
-- hand-crafted/unversioned academic commitment objects cannot obtain correlation authority;
-- operator authority cannot self-attest provenance;
-- correlation independently requires verified review integrity, candidate provenance, and operator authority;
-- stale/rejected/superseded/mismatched state fails closed;
-- task/provider/external/Gmail write and absence authorities remain false.
+- pull request before changing default branch;
+- resolved review threads;
+- strict required checks:
+  - `verify / ubuntu-latest / node-22.16.0`;
+  - `verify / windows-latest / node-22.16.0`;
+- allowed merge method: `merge`;
+- deletion and non-fast-forward protection;
+- no configured bypass actors; current connected identity reports `current_user_can_bypass=never`.
 
-No real production semantic provenance, review decision, or operator-authority event was appended by these offline security gates. Existing Gmail production receipts remain health-only. A future live semantic-email materialization/read requires a separate bounded gate and is not authorized by the health-only proof.
-
-## Manual commitments
-
-The real local manual source remains uninitialized unless a later proof says otherwise. Confirmed commitments remain:
-
-- ATDS/CST resit — 2026-09-11 12:00 Europe/Vilnius;
-- ISDB resit — 2026-09-15 12:40 Europe/Vilnius.
+Issue #23 remains open because its acceptance criteria also request practical negative-test evidence that direct push/force-update/delete and pending/failing-check merges are actually rejected. Configuration plus successful protected merges are positive evidence, but negative-test proof has not been fabricated or assumed.
 
 ## Parallel workstreams
 
 GitHub is persistent project memory; chats are disposable workspaces.
 
-- `primary-development` / Main HQ — final integration/order decisions and review of returned lab packages;
-- `feature-lab-1` — ContextPack v1 pre-canonicalization resource hardening;
-- `dev-lab-2` / Reliability Lab — Source Health Diagnostics v1 as a standalone deterministic diagnostic layer;
+- `primary-development` / Main HQ — final architecture, integration and merge-order authority;
+- `feature-lab-1` — ContextPack v1 package completed/integrated; no new substantive task until RDS dispatch;
+- `dev-lab-2` / Reliability Lab — Source Health Diagnostics v1 completed/integrated; no new substantive task until RDS dispatch;
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection.
 
-Auxiliary workstreams do not independently merge substantial runtime work into `main`.
+Auxiliary workstreams do not independently merge substantive runtime work into `main`.
 
-## Exact next sequence
+## Next substantive decision
 
-1. Review the **hardened** ContextPack package when Feature Lab returns its handoff; do not merge old PR #27 unchanged.
-2. Review Source Health Diagnostics v1 when Reliability Lab returns its standalone package; it must interpret existing state, not become a second freshness/health authority layer.
-3. Integrate packages only after exact-base collision review and Ubuntu + Windows PR verification.
-4. Keep live semantic-email materialization deferred to a separate explicit gate.
-5. Preserve independent pending work: manual commitment apply, Teams/M365 coverage, and branch-protection hardening (#23).
+**STOP substantive development after this reconciliation and wait for RDS #2.**
 
-If neither lab package is ready, Main HQ should perform review/process hardening that does not collide with their reserved surfaces rather than duplicate their implementation.
+Morning Brief Context Assembly is **not started** and is not implicitly authorized by ContextPack or Source Health integration.
+
+Independent deferred work remains separate unless RDS explicitly prioritizes it: manual commitment apply, Teams/M365 coverage, future bounded semantic-email live gate, and practical completion evidence for issue #23.
 
 ## Authority state
 
-Repository development through isolated branches and verified gates is authorized. Repeat provider reads merely to refresh evidence, semantic-email live reads, broader OAuth scopes, provider writes, arbitrary remote shell authority, and global absence claims are not implicitly authorized.
+Repository development through isolated branches and protected verified merges is authorized. Repeat provider reads merely to refresh evidence, broader OAuth scopes, provider writes, arbitrary remote shell authority and global absence claims are not implicitly authorized.
 
 ## Critical invariants
 
@@ -100,9 +123,9 @@ Repository development through isolated branches and verified gates is authorize
 `UNKNOWN != EMPTY`  
 `STALE != FRESH`  
 `PARTIAL != COMPLETE`  
+failed refresh != nothing changed  
 permission failure != empty  
 bounded zero != global absence  
 extraction != canonical provenance  
-canonical provenance != review  
 review integrity != operator authority  
 operator authority != provider/task/write authority
