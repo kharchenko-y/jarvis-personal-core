@@ -32,7 +32,7 @@ export function buildEmailSemanticReviewAuthorityReadModel({ store, account } = 
   const correlationAuthorityAvailable = contract.valid && projection.status === "verified";
 
   return Object.freeze({
-    version: "email-semantic-review-authority-read-model-v1",
+    version: "email-semantic-review-authority-read-model-v2",
     identity,
     projection,
     checkpoint,
@@ -47,6 +47,7 @@ export function buildEmailSemanticReviewAuthorityReadModel({ store, account } = 
     records,
     correlationAuthorityAvailable,
     authorityTrust: correlationAuthorityAvailable ? "trusted_local_operator_journal" : "none",
+    candidateProvenanceTrust: correlationAuthorityAvailable ? "trusted_local_normalizer_journal" : "none",
     orderingAuthority: correlationAuthorityAvailable ? "authority_sequence" : "none",
     instructionAuthority: "none",
     taskCreationAuthorized: false,
@@ -146,6 +147,8 @@ function evidenceMatches(evidence, event) {
     candidateFamily: event.candidateFamily,
     candidateKeyHash: event.candidateKeyHash,
     candidateFingerprint: event.candidateFingerprint,
+    candidateProvenanceEventKey: event.candidateProvenanceEventKey,
+    candidateProvenanceSequence: event.candidateProvenanceSequence,
     decision: event.decision,
     scope: event.scope,
     recordedUnix: event.recordedUnix,
@@ -165,7 +168,7 @@ function buildLimitations({ projection, contract }) {
   if (!contract.valid) {
     limitations.push(limitation(
       "email_semantic_review_authority_state_invalid",
-      "Trusted email review authority state failed its projection, checkpoint, entity, evidence or sequence contract.",
+      "Trusted email review authority state failed its projection, checkpoint, entity, evidence, provenance binding or sequence contract.",
     ));
   }
   if (!projection || projection.status === "uninitialized") {
