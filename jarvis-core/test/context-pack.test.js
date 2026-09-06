@@ -4,13 +4,57 @@ import { canonicalJson } from "../src/canonical.js";
 import {
   buildContextPack,
   CONTEXT_PACK_BUDGET_UNIT,
+  CONTEXT_PACK_STRUCTURAL_LIMITS,
   CONTEXT_PACK_VERSION,
   ContextPackError,
 } from "../src/context/context-pack.js";
 import { syntheticContextPackCandidates } from "./fixtures/context-pack-v1.js";
 
 function generousBudget() {
-  return { maxItems: 20, maxContextBytes: 100_000 };
+  return { maxItems: 100, maxContextBytes: 10_000_000 };
+}
+
+function baseCandidate(overrides = {}) {
+  const base = syntheticContextPackCandidates()[0];
+  return {
+    ...base,
+    state: { ...base.state },
+    provenance: base.provenance.map((entry) => ({ ...entry })),
+    conflicts: base.conflicts.map((entry) => ({ ...entry })),
+    content: { ...base.content },
+    ...overrides,
+  };
+}
+
+function resourceError(resource) {
+  return (error) => error instanceof ContextPackError
+    && error.code === "context_pack_resource_limit"
+    && error.details?.resource === resource
+    && error.details?.reason === "resource_limit_exceeded";
+}
+
+function errorSnapshot(error) {
+  return {
+    name: error.name,
+    code: error.code,
+    message: error.message,
+    details: error.details,
+  };
+}
+
+function captureError(fn) {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  assert.fail("expected ContextPack to throw");
+}
+
+function nestedContentObject(objectCount) {
+  let value = "leaf";
+  for (let index = 0; index < objectCount; index += 1) value = { next: value };
+  return value;
 }
 
 test("ContextPack v1 is deterministic across candidate input order", () => {
@@ -149,4 +193,241 @@ test("output is deeply frozen and input candidates remain untouched", () => {
   assert.equal(Object.isFrozen(pack.included), true);
   assert.equal(Object.isFrozen(pack.included[0].candidate.content), true);
   assert.equal(Object.isFrozen(pack.safetyLedger[0]), true);
+});
+
+test("candidate count exact boundary is accepted and boundary + 1 is rejected before candidate traversal", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxCandidates;
+  const exact = Array.from({ length: limit }, (_, index) => baseCandidate({ id: `candidate:${index}` }));
+  const pack = buildContextPack({ candidates: exact, budget: generousBudget() });
+  assert.equal(pack.included.length, limit);
+
+  let getterTouched = false;
+  const poison = {};
+  Object.defineProperty(poison, "content", {
+    enumerable: true,
+    get() {
+      getterTouched = true;
+      throw new Error("candidate should not be traversed");
+    },
+  });
+  const tooMany = Array.from({ length: limit + 1 }, () => poison);
+  assert.throws(
+    () => buildContextPack({ candidates: tooMany, budget: generousBudget() }),
+    resourceError("candidate_count"),
+  );
+  assert.equal(getterTouched, false);
+});
+
+test("provenance entry count exact boundary is accepted and boundary + 1 fails before entry traversal", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxProvenanceEntriesPerCandidate;
+  const exact = Array.from({ length: limit }, (_, index) => ({ source: "synthetic:test", reference: `p-${index}` }));
+  assert.doesNotThrow(() => buildContextPack({
+    candidates: [baseCandidate({ provenance: exact })],
+    budget: generousBudget(),
+  }));
+
+  let getterTouched = false;
+  const poison = {};
+  Object.defineProperty(poison, "source", {
+    enumerable: true,
+    get() {
+      getterTouched = true;
+      throw new Error("provenance entry should not be traversed");
+    },
+  });
+  const tooMany = Array.from({ length: limit + 1 }, () => poison);
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ provenance: tooMany })], budget: generousBudget() }),
+    resourceError("provenance_entry_count"),
+  );
+  assert.equal(getterTouched, false);
+});
+
+test("conflict entry count exact boundary is accepted and boundary + 1 is rejected", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxConflictEntriesPerCandidate;
+  const exact = Array.from({ length: limit }, (_, index) => ({ id: `conflict:${index}`, kind: "synthetic" }));
+  assert.doesNotThrow(() => buildContextPack({
+    candidates: [baseCandidate({ conflicts: exact })],
+    budget: generousBudget(),
+  }));
+
+  const tooMany = [...exact, { id: "conflict:overflow", kind: "synthetic" }];
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ conflicts: tooMany })], budget: generousBudget() }),
+    resourceError("conflict_entry_count"),
+  );
+});
+
+test("combined metadata collection size is independently bounded", () => {
+  const exactProvenance = Array.from({ length: 24 }, (_, index) => ({ source: "synthetic:test", reference: `p-${index}` }));
+  const exactConflicts = Array.from({ length: 24 }, (_, index) => ({ id: `conflict:${index}`, kind: "synthetic" }));
+  assert.equal(exactProvenance.length + exactConflicts.length, CONTEXT_PACK_STRUCTURAL_LIMITS.maxMetadataEntriesPerCandidate);
+  assert.doesNotThrow(() => buildContextPack({
+    candidates: [baseCandidate({ provenance: exactProvenance, conflicts: exactConflicts })],
+    budget: generousBudget(),
+  }));
+
+  const overflowConflicts = [...exactConflicts, { id: "conflict:metadata-overflow", kind: "synthetic" }];
+  assert.throws(
+    () => buildContextPack({
+      candidates: [baseCandidate({ provenance: exactProvenance, conflicts: overflowConflicts })],
+      budget: generousBudget(),
+    }),
+    resourceError("metadata_entry_count"),
+  );
+});
+
+test("structural depth exact boundary is accepted and boundary + 1 is rejected without recursive validation", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxDepth;
+  assert.doesNotThrow(() => buildContextPack({
+    candidates: [baseCandidate({ content: nestedContentObject(limit - 1) })],
+    budget: generousBudget(),
+  }));
+
+  assert.throws(
+    () => buildContextPack({
+      candidates: [baseCandidate({ content: nestedContentObject(limit) })],
+      budget: generousBudget(),
+    }),
+    resourceError("structural_depth"),
+  );
+});
+
+test("visited node count is bounded independently from depth and array length", () => {
+  const buckets = Array.from({ length: 100 }, (_, row) => Array.from({ length: 100 }, (_, column) => row + column));
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: { buckets } })], budget: generousBudget() }),
+    resourceError("visited_node_count"),
+  );
+});
+
+test("string UTF-8 bytes are bounded using bytes rather than JavaScript character count", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxStringUtf8Bytes;
+  const exact = "é".repeat(limit / 2);
+  assert.equal(Buffer.byteLength(exact, "utf8"), limit);
+  assert.doesNotThrow(() => buildContextPack({
+    candidates: [baseCandidate({ content: { text: exact } })],
+    budget: generousBudget(),
+  }));
+
+  const overflow = `${exact}x`;
+  assert.equal(Buffer.byteLength(overflow, "utf8"), limit + 1);
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: { text: overflow } })], budget: generousBudget() }),
+    resourceError("string_utf8_bytes"),
+  );
+});
+
+test("object key UTF-8 bytes are bounded with exact boundary and boundary + 1", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxKeyUtf8Bytes;
+  const exactKey = "é".repeat(limit / 2);
+  assert.equal(Buffer.byteLength(exactKey, "utf8"), limit);
+  assert.doesNotThrow(() => buildContextPack({
+    candidates: [baseCandidate({ content: { [exactKey]: true } })],
+    budget: generousBudget(),
+  }));
+
+  const overflowKey = `${exactKey}x`;
+  assert.equal(Buffer.byteLength(overflowKey, "utf8"), limit + 1);
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: { [overflowKey]: true } })], budget: generousBudget() }),
+    resourceError("key_utf8_bytes"),
+  );
+});
+
+test("array length is bounded before array element traversal", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxArrayLength;
+  const values = Array.from({ length: limit + 1 }, () => 0);
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: { values } })], budget: generousBudget() }),
+    resourceError("array_length"),
+  );
+});
+
+test("large nested object fanout is bounded by object key count", () => {
+  const limit = CONTEXT_PACK_STRUCTURAL_LIMITS.maxObjectKeys;
+  const hugeObject = Object.fromEntries(Array.from({ length: limit + 1 }, (_, index) => [`k${index}`, index]));
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: { nested: hugeObject } })], budget: generousBudget() }),
+    resourceError("object_key_count"),
+  );
+});
+
+test("total structural cost is bounded even when every individual string is within its own limit", () => {
+  const values = Array.from({ length: 20 }, (_, index) => `${index}:`.padEnd(16_000, "x"));
+  for (const value of values) {
+    assert.equal(Buffer.byteLength(value, "utf8") <= CONTEXT_PACK_STRUCTURAL_LIMITS.maxStringUtf8Bytes, true);
+  }
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: { values } })], budget: generousBudget() }),
+    resourceError("total_structural_cost"),
+  );
+});
+
+test("cyclic input fails closed with a deterministic cycle error", () => {
+  const content = { value: "synthetic" };
+  content.self = content;
+  const first = captureError(() => buildContextPack({ candidates: [baseCandidate({ content })], budget: generousBudget() }));
+  const second = captureError(() => buildContextPack({ candidates: [baseCandidate({ content })], budget: generousBudget() }));
+
+  assert.equal(first.code, "context_pack_cycle_detected");
+  assert.equal(first.details?.reason, "cycle_detected");
+  assert.deepEqual(errorSnapshot(first), errorSnapshot(second));
+});
+
+test("accessor, custom-prototype, sparse and unsupported values fail closed without invoking accessors", () => {
+  let getterTouched = false;
+  const accessorContent = {};
+  Object.defineProperty(accessorContent, "secret", {
+    enumerable: true,
+    get() {
+      getterTouched = true;
+      return "should-not-run";
+    },
+  });
+
+  assert.throws(
+    () => buildContextPack({ candidates: [baseCandidate({ content: accessorContent })], budget: generousBudget() }),
+    (error) => error instanceof ContextPackError
+      && error.code === "invalid_context_pack_json"
+      && error.details?.reason === "accessor_or_non_enumerable_property",
+  );
+  assert.equal(getterTouched, false);
+
+  const sparse = [];
+  sparse.length = 2;
+  sparse[1] = "present";
+  const unsupported = [
+    new Date(0),
+    sparse,
+    { value: undefined },
+    { value: () => "nope" },
+    { value: Symbol("nope") },
+    { value: 1n },
+    { value: Number.NaN },
+    { value: Number.POSITIVE_INFINITY },
+  ];
+
+  for (const content of unsupported) {
+    assert.throws(
+      () => buildContextPack({ candidates: [baseCandidate({ content })], budget: generousBudget() }),
+      (error) => error instanceof ContextPackError && error.code === "invalid_context_pack_json",
+    );
+  }
+});
+
+test("resource errors are deterministic and oversized safety-relevant candidates never become absence", () => {
+  const candidate = baseCandidate({
+    state: { knowledge: "UNKNOWN", freshness: "STALE", coverage: "PARTIAL" },
+    trust: "unknown",
+    authority: "none",
+    conflicts: [{ id: "conflict:synthetic", kind: "synthetic" }],
+    content: { text: "x".repeat(CONTEXT_PACK_STRUCTURAL_LIMITS.maxStringUtf8Bytes + 1) },
+  });
+
+  const first = captureError(() => buildContextPack({ candidates: [candidate], budget: generousBudget() }));
+  const second = captureError(() => buildContextPack({ candidates: [candidate], budget: generousBudget() }));
+  assert.equal(first.code, "context_pack_resource_limit");
+  assert.equal(first.details?.resource, "string_utf8_bytes");
+  assert.deepEqual(errorSnapshot(first), errorSnapshot(second));
 });

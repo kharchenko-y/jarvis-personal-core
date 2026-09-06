@@ -2,6 +2,19 @@ import { canonicalJson } from "../canonical.js";
 
 export const CONTEXT_PACK_VERSION = "context-pack-v1";
 export const CONTEXT_PACK_BUDGET_UNIT = "canonical_utf8_bytes";
+export const CONTEXT_PACK_STRUCTURAL_LIMITS = Object.freeze({
+  maxCandidates: 64,
+  maxProvenanceEntriesPerCandidate: 32,
+  maxConflictEntriesPerCandidate: 32,
+  maxMetadataEntriesPerCandidate: 48,
+  maxDepth: 32,
+  maxVisitedNodes: 10_000,
+  maxObjectKeys: 128,
+  maxArrayLength: 256,
+  maxStringUtf8Bytes: 16_384,
+  maxKeyUtf8Bytes: 256,
+  maxStructuralCost: 262_144,
+});
 
 const KNOWLEDGE_STATES = new Set(["KNOWN", "UNKNOWN"]);
 const FRESHNESS_STATES = new Set(["FRESH", "STALE", "EXPIRED", "UNKNOWN"]);
@@ -13,6 +26,7 @@ export function buildContextPack({ candidates = [], budget } = {}) {
   }
 
   const normalizedBudget = normalizeBudget(budget);
+  preflightCandidates(candidates);
   const normalizedCandidates = candidates.map((candidate, index) => normalizeCandidate(candidate, index));
   assertUniqueCandidateIds(normalizedCandidates);
 
@@ -91,10 +105,11 @@ export function buildContextPack({ candidates = [], budget } = {}) {
 }
 
 export class ContextPackError extends Error {
-  constructor(message, code = "context_pack_error", cause) {
+  constructor(message, code = "context_pack_error", cause, details = null) {
     super(message, { cause });
     this.name = "ContextPackError";
     this.code = code;
+    this.details = details === null ? null : Object.freeze({ ...details });
   }
 }
 
@@ -105,6 +120,340 @@ function normalizeBudget(value) {
   const maxItems = requiredNonNegativeSafeInteger(value.maxItems, "budget.maxItems");
   const maxContextBytes = requiredNonNegativeSafeInteger(value.maxContextBytes, "budget.maxContextBytes");
   return Object.freeze({ maxItems, maxContextBytes });
+}
+
+function preflightCandidates(candidates) {
+  if (candidates.length > CONTEXT_PACK_STRUCTURAL_LIMITS.maxCandidates) {
+    throw resourceLimit({
+      resource: "candidate_count",
+      path: "candidates",
+      limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxCandidates,
+      actual: candidates.length,
+      unit: "entries",
+    });
+  }
+
+  const tracker = { visitedNodes: 0, structuralCost: 0 };
+  for (let index = 0; index < candidates.length; index += 1) {
+    preflightCandidateCollections(candidates[index], index);
+    assertBoundedJsonValue(candidates[index], `candidate[${index}]`, tracker);
+  }
+}
+
+function preflightCandidateCollections(candidate, index) {
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return;
+  if (Object.getPrototypeOf(candidate) !== Object.prototype) return;
+
+  const provenance = ownDataProperty(candidate, "provenance", `candidate[${index}].provenance`);
+  const conflicts = ownDataProperty(candidate, "conflicts", `candidate[${index}].conflicts`);
+
+  const provenanceCount = provenance.present && Array.isArray(provenance.value)
+    ? provenance.value.length
+    : null;
+  const conflictCount = conflicts.present && Array.isArray(conflicts.value)
+    ? conflicts.value.length
+    : 0;
+
+  if (provenanceCount !== null && provenanceCount > CONTEXT_PACK_STRUCTURAL_LIMITS.maxProvenanceEntriesPerCandidate) {
+    throw resourceLimit({
+      resource: "provenance_entry_count",
+      path: `candidate[${index}].provenance`,
+      limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxProvenanceEntriesPerCandidate,
+      actual: provenanceCount,
+      unit: "entries",
+    });
+  }
+
+  if (conflictCount > CONTEXT_PACK_STRUCTURAL_LIMITS.maxConflictEntriesPerCandidate) {
+    throw resourceLimit({
+      resource: "conflict_entry_count",
+      path: `candidate[${index}].conflicts`,
+      limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxConflictEntriesPerCandidate,
+      actual: conflictCount,
+      unit: "entries",
+    });
+  }
+
+  if (provenanceCount !== null) {
+    const metadataEntries = provenanceCount + conflictCount;
+    if (metadataEntries > CONTEXT_PACK_STRUCTURAL_LIMITS.maxMetadataEntriesPerCandidate) {
+      throw resourceLimit({
+        resource: "metadata_entry_count",
+        path: `candidate[${index}]`,
+        limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxMetadataEntriesPerCandidate,
+        actual: metadataEntries,
+        unit: "provenance_plus_conflict_entries",
+      });
+    }
+  }
+}
+
+function ownDataProperty(value, key, path) {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  if (!descriptor) return { present: false, value: undefined };
+  if (!("value" in descriptor) || !descriptor.enumerable) {
+    throw invalid(
+      `${path} must be an enumerable own data property`,
+      "invalid_context_pack_json",
+      undefined,
+      { reason: "accessor_or_non_enumerable_property", path },
+    );
+  }
+  return { present: true, value: descriptor.value };
+}
+
+function assertBoundedJsonValue(root, rootPath, tracker) {
+  const active = new WeakSet();
+  const stack = [{ kind: "enter", value: root, path: rootPath, depth: 0 }];
+
+  while (stack.length > 0) {
+    const frame = stack.pop();
+    if (frame.kind === "exit") {
+      active.delete(frame.value);
+      continue;
+    }
+
+    const { value, path, depth } = frame;
+    if (depth > CONTEXT_PACK_STRUCTURAL_LIMITS.maxDepth) {
+      throw resourceLimit({
+        resource: "structural_depth",
+        path,
+        limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxDepth,
+        actual: depth,
+        unit: "edges_from_candidate_root",
+      });
+    }
+
+    tracker.visitedNodes += 1;
+    if (tracker.visitedNodes > CONTEXT_PACK_STRUCTURAL_LIMITS.maxVisitedNodes) {
+      throw resourceLimit({
+        resource: "visited_node_count",
+        path,
+        limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxVisitedNodes,
+        actual: tracker.visitedNodes,
+        unit: "value_nodes",
+      });
+    }
+    addStructuralCost(tracker, 1, path);
+
+    if (value === null || typeof value === "boolean") continue;
+
+    if (typeof value === "string") {
+      const stringBytes = boundedUtf8Bytes(
+        value,
+        CONTEXT_PACK_STRUCTURAL_LIMITS.maxStringUtf8Bytes,
+        "string_utf8_bytes",
+        path,
+      );
+      addStructuralCost(tracker, stringBytes, path);
+      continue;
+    }
+
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw invalid(
+          `${path} must contain only finite JSON numbers`,
+          "invalid_context_pack_json",
+          undefined,
+          { reason: "non_finite_number", path },
+        );
+      }
+      continue;
+    }
+
+    if (typeof value !== "object") {
+      throw invalid(
+        `${path} must be JSON-safe`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "unsupported_type", path, valueType: typeof value },
+      );
+    }
+
+    if (active.has(value)) {
+      throw invalid(
+        `${path} must not contain cycles`,
+        "context_pack_cycle_detected",
+        undefined,
+        { reason: "cycle_detected", path },
+      );
+    }
+
+    active.add(value);
+    stack.push({ kind: "exit", value });
+
+    if (Array.isArray(value)) {
+      pushArrayChildren(value, path, depth, tracker, stack);
+      continue;
+    }
+
+    if (Object.getPrototypeOf(value) !== Object.prototype) {
+      throw invalid(
+        `${path} must be a plain JSON object`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "unsupported_object_prototype", path },
+      );
+    }
+
+    pushObjectChildren(value, path, depth, tracker, stack);
+  }
+}
+
+function pushArrayChildren(value, path, depth, tracker, stack) {
+  if (value.length > CONTEXT_PACK_STRUCTURAL_LIMITS.maxArrayLength) {
+    throw resourceLimit({
+      resource: "array_length",
+      path,
+      limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxArrayLength,
+      actual: value.length,
+      unit: "entries",
+    });
+  }
+
+  addStructuralCost(tracker, value.length, path);
+
+  const ownKeys = Reflect.ownKeys(value);
+  for (const key of ownKeys) {
+    if (typeof key === "symbol") {
+      throw invalid(
+        `${path} must not contain symbol properties`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "symbol_property", path },
+      );
+    }
+    if (key === "length") continue;
+    boundedUtf8Bytes(
+      key,
+      CONTEXT_PACK_STRUCTURAL_LIMITS.maxKeyUtf8Bytes,
+      "key_utf8_bytes",
+      `${path}.[array-key]`,
+    );
+    if (!isCanonicalArrayIndex(key, value.length)) {
+      throw invalid(
+        `${path} must not contain non-index array properties`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "non_index_array_property", path: `${path}.${key}` },
+      );
+    }
+  }
+
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    const childPath = `${path}[${index}]`;
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+      throw invalid(
+        `${childPath} must be a dense enumerable data element`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "sparse_or_accessor_array_element", path: childPath },
+      );
+    }
+    stack.push({ kind: "enter", value: descriptor.value, path: childPath, depth: depth + 1 });
+  }
+}
+
+function pushObjectChildren(value, path, depth, tracker, stack) {
+  const ownKeys = Reflect.ownKeys(value);
+  if (ownKeys.length > CONTEXT_PACK_STRUCTURAL_LIMITS.maxObjectKeys) {
+    throw resourceLimit({
+      resource: "object_key_count",
+      path,
+      limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxObjectKeys,
+      actual: ownKeys.length,
+      unit: "own_properties",
+    });
+  }
+
+  const keys = [];
+  for (const key of ownKeys) {
+    if (typeof key === "symbol") {
+      throw invalid(
+        `${path} must not contain symbol properties`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "symbol_property", path },
+      );
+    }
+    const keyBytes = boundedUtf8Bytes(
+      key,
+      CONTEXT_PACK_STRUCTURAL_LIMITS.maxKeyUtf8Bytes,
+      "key_utf8_bytes",
+      `${path}.[object-key]`,
+    );
+    keys.push({ key, keyBytes });
+  }
+  keys.sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+
+  addStructuralCost(tracker, keys.length, path);
+
+  const children = [];
+  for (const { key, keyBytes } of keys) {
+    const keyPath = `${path}.${key}`;
+    addStructuralCost(tracker, keyBytes, keyPath);
+
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+      throw invalid(
+        `${keyPath} must be an enumerable own data property`,
+        "invalid_context_pack_json",
+        undefined,
+        { reason: "accessor_or_non_enumerable_property", path: keyPath },
+      );
+    }
+    children.push({ value: descriptor.value, path: keyPath });
+  }
+
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    stack.push({ kind: "enter", ...children[index], depth: depth + 1 });
+  }
+}
+
+function isCanonicalArrayIndex(key, length) {
+  if (!/^(0|[1-9]\d*)$/.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length && String(index) === key;
+}
+
+function boundedUtf8Bytes(value, limit, resource, path) {
+  if (value.length > limit) {
+    throw resourceLimit({
+      resource,
+      path,
+      limit,
+      actual: value.length,
+      unit: "utf8_bytes_at_least",
+      measurement: "code_unit_lower_bound",
+    });
+  }
+
+  const bytes = Buffer.byteLength(value, "utf8");
+  if (bytes > limit) {
+    throw resourceLimit({
+      resource,
+      path,
+      limit,
+      actual: bytes,
+      unit: "utf8_bytes",
+      measurement: "exact",
+    });
+  }
+  return bytes;
+}
+
+function addStructuralCost(tracker, amount, path) {
+  tracker.structuralCost += amount;
+  if (tracker.structuralCost > CONTEXT_PACK_STRUCTURAL_LIMITS.maxStructuralCost) {
+    throw resourceLimit({
+      resource: "total_structural_cost",
+      path,
+      limit: CONTEXT_PACK_STRUCTURAL_LIMITS.maxStructuralCost,
+      actual: tracker.structuralCost,
+      unit: "preflight_units",
+    });
+  }
 }
 
 function normalizeCandidate(value, index) {
@@ -235,33 +584,16 @@ function hasExplicitSafetySignal(candidate) {
 }
 
 function cloneJsonValue(value, label) {
-  assertJsonValue(value, label, new Set());
-  return JSON.parse(canonicalJson(value));
-}
-
-function assertJsonValue(value, label, seen) {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw invalid(`${label} must contain only finite JSON numbers`, "invalid_context_pack_json");
-    return;
-  }
-  if (Array.isArray(value)) {
-    if (seen.has(value)) throw invalid(`${label} must not contain cycles`, "invalid_context_pack_json");
-    seen.add(value);
-    value.forEach((entry, index) => assertJsonValue(entry, `${label}[${index}]`, seen));
-    seen.delete(value);
-    return;
-  }
-  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
-    if (seen.has(value)) throw invalid(`${label} must not contain cycles`, "invalid_context_pack_json");
-    seen.add(value);
-    for (const [key, entry] of Object.entries(value)) {
-      assertJsonValue(entry, `${label}.${key}`, seen);
+  try {
+    const serialized = canonicalJson(value);
+    if (typeof serialized !== "string") {
+      throw invalid(`${label} must be JSON-safe`, "invalid_context_pack_json");
     }
-    seen.delete(value);
-    return;
+    return JSON.parse(serialized);
+  } catch (error) {
+    if (error instanceof ContextPackError) throw error;
+    throw invalid(`${label} must be JSON-safe`, "invalid_context_pack_json", error);
   }
-  throw invalid(`${label} must be JSON-safe`, "invalid_context_pack_json");
 }
 
 function requiredText(value, maxLength, label) {
@@ -285,12 +617,31 @@ function requiredNonNegativeSafeInteger(value, label) {
   return value;
 }
 
-function deepFreeze(value) {
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
-  for (const entry of Object.values(value)) deepFreeze(entry);
-  return Object.freeze(value);
+function deepFreeze(root) {
+  if (!root || typeof root !== "object") return root;
+  const seen = new WeakSet();
+  const stack = [root];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (!value || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    for (const entry of Object.values(value)) {
+      if (entry && typeof entry === "object" && !seen.has(entry)) stack.push(entry);
+    }
+    Object.freeze(value);
+  }
+  return root;
 }
 
-function invalid(message, code, cause) {
-  return new ContextPackError(message, code, cause);
+function resourceLimit({ resource, path, limit, actual, unit, measurement = "exact" }) {
+  return invalid(
+    `${path} exceeds ContextPack structural limit ${resource}: ${actual} ${unit} > ${limit}`,
+    "context_pack_resource_limit",
+    undefined,
+    { reason: "resource_limit_exceeded", resource, path, limit, actual, unit, measurement },
+  );
+}
+
+function invalid(message, code, cause, details = null) {
+  return new ContextPackError(message, code, cause, details);
 }
