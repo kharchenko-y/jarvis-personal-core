@@ -138,12 +138,20 @@ export function resolveEmailSemanticReview({ candidate, reviewDecisions = [] } =
 export function selectEmailSemanticCandidatesForAcademicCorrelation({ candidates = [], reviewDecisions = [] } = {}) {
   if (!Array.isArray(candidates)) throw new TypeError("candidates must be an array");
   if (!Array.isArray(reviewDecisions)) throw new TypeError("reviewDecisions must be an array");
+  const normalizedDecisions = reviewDecisions.map(normalizeEmailSemanticReviewDecision);
   const authorized = [];
   const blocked = [];
   for (const candidate of candidates) {
-    const outcome = resolveEmailSemanticReview({ candidate, reviewDecisions });
+    const outcome = resolveEmailSemanticReview({ candidate, reviewDecisions: normalizedDecisions });
     if (outcome.academicCorrelationAuthorized) {
-      authorized.push(Object.freeze({ candidate, review: outcome }));
+      const decision = normalizedDecisions.find((item) => item.reviewDecisionKey === outcome.reviewDecisionKey);
+      if (!decision) {
+        throw invalid(
+          "Authorized review resolution has no matching integrity-valid decision",
+          "email_semantic_review_resolution_inconsistent",
+        );
+      }
+      authorized.push(Object.freeze({ candidate, reviewDecision: decision, review: outcome }));
     } else {
       blocked.push(Object.freeze({
         candidateFamily: outcome.candidateFamily,
