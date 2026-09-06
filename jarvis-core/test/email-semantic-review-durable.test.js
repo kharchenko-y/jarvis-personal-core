@@ -85,15 +85,18 @@ async function ingestReviewDocument({ store, filePath, account = "jarvis-test", 
 
 test("verified durable review scope authorizes only the exact reviewed candidate and feeds hardened course correlation", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jarvis-email-review-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let store = null;
+  t.after(() => {
+    store?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const filePath = join(dir, "reviews.json");
   const dbPath = join(dir, "world-state.sqlite");
   const reviewedCandidate = candidate();
   const decision = reviewDecision(reviewedCandidate);
   writeReviewDocument(filePath, [decision]);
 
-  const store = openStore(dbPath);
-  t.after(() => store.close());
+  store = openStore(dbPath);
   const result = await ingestReviewDocument({ store, filePath });
   assert.equal(result.status, "verified");
 
@@ -128,14 +131,17 @@ test("verified durable review scope authorizes only the exact reviewed candidate
 
 test("a failed later local review read makes retained approvals unavailable for correlation", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "jarvis-email-review-stale-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let store = null;
+  t.after(() => {
+    store?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const filePath = join(dir, "reviews.json");
   const dbPath = join(dir, "world-state.sqlite");
   const reviewedCandidate = candidate();
   writeReviewDocument(filePath, [reviewDecision(reviewedCandidate)]);
 
-  const store = openStore(dbPath);
-  t.after(() => store.close());
+  store = openStore(dbPath);
   await ingestReviewDocument({ store, filePath });
   writeFileSync(filePath, "{not-json", "utf8");
   await assert.rejects(
