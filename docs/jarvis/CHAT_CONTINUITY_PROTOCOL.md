@@ -1,100 +1,147 @@
 # Jarvis — Chat Continuity Protocol
 
-Updated: **2026-09-05**
+Updated: **2026-09-06**
 
 ## Purpose
 
-Jarvis development is expected to move between ChatGPT conversations because conversation limits, Work-mode limits, context windows, or parallel R&D may require a new chat. Chat memory is therefore never the authoritative project state.
+Jarvis development moves between chats, models and parallel R&D workstreams. Chat memory is therefore never authoritative project state.
 
 The repository is the continuity boundary.
 
 ## Source-of-truth order
 
-When a new primary Jarvis development chat starts, reconstruct state in this order:
+When any primary or auxiliary workstream starts or recovers, reconstruct state in this order:
 
 1. current GitHub `main` HEAD;
-2. `docs/jarvis/CURRENT_OPERATION_STATE.md` for the latest exact operational handoff;
-3. `docs/jarvis/CONTINUITY_STATE.md` for deeper accumulated project history;
-4. `docs/jarvis/PHASE_3_STATUS.md`;
-5. the gate/protocol document for the active integration;
-6. current implementation/tests on `main`;
-7. immutable proof documents for any cited live evidence;
-8. prior-chat handoff text only as historical context.
+2. `docs/jarvis/CURRENT_OPERATION_STATE.md` for exact current status, authority and next sequence;
+3. `docs/jarvis/WORKSTREAM_COORDINATION.md` for ownership, collision rules and integration queue;
+4. `docs/jarvis/CONTINUITY_STATE.md` for deeper accumulated state;
+5. `docs/jarvis/PHASE_3_STATUS.md`;
+6. active branch/PR and its CI;
+7. gate/protocol docs for the active integration;
+8. immutable proof documents for cited live evidence;
+9. prior-chat handoff text only as supplementary historical context.
 
-`CURRENT_OPERATION_STATE.md` is intentionally compact and may advance more frequently than the larger continuity document. When its current status or next-step statement conflicts with an older status/next section in `CONTINUITY_STATE.md`, the current-operation file wins. Immutable proof documents remain authoritative for the evidence they record.
+`CURRENT_OPERATION_STATE.md` has precedence for current status/next-step statements. Immutable proof docs retain precedence for the exact evidence they record.
 
-If chat memory conflicts with GitHub, GitHub wins unless the operator explicitly states that a local uncommitted action occurred after the recorded repository state.
+If chat memory conflicts with GitHub, GitHub wins unless the operator explicitly reports a newer local uncommitted action.
 
-## Required handoff state
+## Stable workstream identity
 
-Before intentionally moving primary development to another chat, the current primary chat should record or explicitly hand off:
+Chat names and numbers are disposable. Stable identities are:
 
-- current `main` HEAD;
-- active branch/PR, if any;
-- latest hosted CI run and Windows/Ubuntu result when relevant;
-- latest trusted local World State proof;
-- current operation mode and network state after live reads;
-- provider live-read status by integration;
-- explicit approvals already granted and what they did or did not authorize;
-- local credential **filenames only**, never secret values;
-- already configured external infrastructure that must not be recreated without evidence;
-- unresolved conflicts/limitations;
-- exact next action and whether it requires fresh explicit approval.
+- `primary-development` / Main HQ;
+- `research` / `security-review` / `docs-watchtower`;
+- `feature-lab-1`;
+- `dev-lab-2` / `reliability-lab`;
+- future named workstreams explicitly registered in `WORKSTREAM_COORDINATION.md`.
 
-For fast-moving integration work, update `CURRENT_OPERATION_STATE.md` at the same boundary where a material live proof, merge, hosted verification, authority change, or exact next action changes. Do not leave the newest operational truth only in chat.
+A replacement chat inherits the workstream identity, not authority from the old chat session.
 
-## External setup reuse rule
+## Startup live-sync rule
 
-Do not instruct the operator to recreate an external project, OAuth client, app registration, connector, tunnel, forwarding rule, calendar subscription, or other infrastructure until current continuity documents and local filename evidence have been checked.
+Before every substantial new task, the workstream must check:
 
-Existing infrastructure should be reused when its authority and security boundary are compatible with the new integration.
+1. exact current `main` SHA;
+2. current operation state;
+3. active branches and open PRs;
+4. current CI;
+5. surfaces owned by other workstreams;
+6. whether the task touches shared/foundational contracts;
+7. smallest safe next action and whether fresh provider/operator authority is required.
 
-A separate credential/token may still be required even when the same external project/client is reused.
+If foundational overlap is found, stop implementation and report `PARALLEL WORK COLLISION` according to `WORKSTREAM_COORDINATION.md`.
 
-## Google Cloud state
+## Required material handoff
 
-As of 2026-09-05:
+Before a workstream intentionally migrates or returns substantial work to Main HQ, record:
 
-- one Google Cloud OAuth setup already exists from Gmail read-only integration;
-- local Desktop OAuth client JSON filename: `data/credentials/gmail-desktop-client.json`;
-- Gmail credential filename: `data/credentials/gmail-readonly.env`;
-- Gmail live OAuth bootstrap and bounded provider reads are already verified;
-- Google Calendar reuses the existing Google Cloud project and Desktop OAuth client;
-- Google Calendar has its own exact `calendar.readonly` grant/refresh token stored separately in `data/credentials/google-calendar.env`;
-- do not reuse the Gmail refresh token as a Calendar credential;
-- do not recreate the Google Cloud project/Desktop client merely because a new chat lacks conversational memory.
+- stable `ORIGIN_WORKSTREAM`;
+- exact base `main` SHA;
+- branch and exact HEAD;
+- changed files/scope;
+- architectural contract;
+- tests and verify result;
+- hosted CI state when applicable;
+- security/privacy boundary;
+- World State/replay impact;
+- provider/live-read impact;
+- known limitations and integration risks;
+- dependencies and recommended merge order;
+- exact next possible step.
 
-No client secret, refresh token, access token, authorization code, PKCE verifier, raw credential file content, or authorization URL belongs in continuity documentation or chat handoffs.
+Use the standardized Integration Handoff format in `WORKSTREAM_COORDINATION.md`.
 
-## Primary vs auxiliary chats
+Handoff provenance is descriptive. It never grants merge, provider, production, OAuth, external-write or absence authority.
 
-The user-designated primary Jarvis chat owns architecture, integration decisions, `main`, and authoritative handoffs.
+## Primary vs auxiliary workstreams
 
-Auxiliary chats may perform bounded R&D or isolated implementation on separate branches. They must not independently broaden provider authority or merge substantial runtime code into `main`. Their result should be returned as an integration handoff containing base commit, branch, HEAD, tests/CI, safety boundary, unresolved findings, and recommended integration action.
+`primary-development` owns architecture, final integration/merge order, canonical operational docs and `main` acceptance decisions.
+
+Auxiliary workstreams may perform bounded R&D, review or isolated implementation on separate branches. They must not independently broaden provider authority, mutate production World State, or merge substantial runtime work into `main`.
+
+Main HQ should integrate from the package PR/handoff and must not need to read entire auxiliary chat histories.
 
 ## Live-operation continuity
 
-A live provider read is not inferred from code presence or hosted CI. Record it only after an actual local/provider-backed proof.
+A live provider read is recorded only after an actual provider-backed proof. Code presence, test fixtures and hosted CI are not live-read evidence.
 
-After every live read, the handoff must state the restored parent-shell state. Default expected state is:
+After a live operation, continuity must record the restored safe execution boundary. Default expected parent state remains:
 
-- `JARVIS_OPERATION_MODE=halt`
-- `JARVIS_ALLOW_NETWORK=false`
+- operation mode `halt`;
+- network disabled.
 
 Provider-specific absence authority remains false unless separately and explicitly proven.
 
-A staged World State proof is evidence only unless a separate promotion gate and explicit operator decision authorize canonical production mutation. Development permission, staged ingestion permission, and production promotion permission are distinct authorities.
+A staged World State proof is evidence only. Development permission, staged-ingestion permission, production-promotion permission, provider-read permission and external-write permission are distinct authorities.
 
-## Startup rule for a new primary chat
+## External setup reuse
 
-Before proposing new setup or a live operation, the new primary chat should answer internally:
+Do not recreate external projects, OAuth clients, app registrations, connectors, forwarding rules or similar infrastructure merely because a chat lacks memory.
 
-1. What is current `main` HEAD?
-2. What does `CURRENT_OPERATION_STATE.md` say is the exact current gate and next action?
-3. What does deeper continuity say is already configured and verified?
-4. What local artifacts are expected to exist by filename?
-5. What was the last live provider proof?
-6. What authority remains ungranted?
-7. What is the smallest safe next step?
+First check current continuity/runbook docs and privacy-safe local filename evidence. Reuse compatible existing infrastructure; obtain a separate credential/grant when the authority boundary requires it.
 
-If any of these are uncertain and materially affect the next action, verify against GitHub or ask only for a privacy-safe local existence check rather than recreating infrastructure.
+Never copy secret values into continuity docs, handoffs, commits or auxiliary packages.
+
+## Fast-moving operational updates
+
+Update `CURRENT_OPERATION_STATE.md` when any of these materially changes:
+
+- verified `main` baseline;
+- live provider proof;
+- production World State state;
+- security/authority boundary;
+- exact next development sequence;
+- active workstream ownership when it affects collision risk.
+
+Update `WORKSTREAM_COORDINATION.md` when stable ownership, active package state or integration queue changes materially.
+
+Do not leave the newest operational truth only in chat.
+
+## Recovery when a chat disappears without handoff
+
+Reconstruct from GitHub rather than guessing:
+
+1. `main` and recent merged PRs;
+2. active branch commits;
+3. PR descriptions/review threads;
+4. CI runs/artifacts;
+5. current operation + coordination docs;
+6. immutable proofs;
+7. open security/coordination issues.
+
+Never infer missing authority from the disappearance of a chat.
+
+## Continuity invariants
+
+- `UNKNOWN != EMPTY`
+- `STALE != FRESH`
+- `PARTIAL != COMPLETE`
+- permission failure != verified empty
+- failed refresh != nothing changed
+- bounded zero != global absence
+- audit/discovery != execution authority
+- code integration != live provider proof
+- review/provenance != provider/task/write authority
+
+The project is recoverable only when important state is repository-resident and every workstream can be replaced without inventing facts or authority.
