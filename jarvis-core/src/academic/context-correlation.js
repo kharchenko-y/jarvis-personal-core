@@ -1,7 +1,7 @@
 import {
   normalizeEmailSemanticReviewDecision,
-  resolveEmailSemanticReview,
 } from "./email-semantic-review.js";
+import { resolveTrustedEmailSemanticReview } from "./email-semantic-review-authority.js";
 
 const SOURCE_TYPES = new Set(["teams", "calendar", "email", "manual", "local_file", "moodle"]);
 
@@ -81,6 +81,7 @@ export function createCourseExternalRefs({
   teamsSignals = [],
   manualCommitments = [],
   emailCommitments = [],
+  emailReviewAuthority = null,
 } = {}) {
   if (!Array.isArray(teamsSignals) || !Array.isArray(manualCommitments) || !Array.isArray(emailCommitments)) {
     throw new TypeError("source collections must be arrays");
@@ -105,7 +106,7 @@ export function createCourseExternalRefs({
     });
   }
   for (const reviewedItem of emailCommitments) {
-    const item = requireReviewedEmailCorrelationInput(reviewedItem);
+    const item = requireReviewedEmailCorrelationInput(reviewedItem, emailReviewAuthority);
     const key = item.candidateKey;
     refs.push({
       refKey: `email:${requiredKey(key, "email candidate key")}`,
@@ -129,7 +130,7 @@ export function normalizeCourseName(value) {
     .trim();
 }
 
-function requireReviewedEmailCorrelationInput(value) {
+function requireReviewedEmailCorrelationInput(value, emailReviewAuthority) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !value.candidate || !value.reviewDecision) {
     throw new CorrelationError("Email candidate requires an explicit review decision", "email_semantic_review_required");
   }
@@ -154,17 +155,34 @@ function requireReviewedEmailCorrelationInput(value) {
 
   let review;
   try {
-    review = resolveEmailSemanticReview({ candidate, reviewDecisions: [decision] });
+    review = resolveTrustedEmailSemanticReview({
+      candidate,
+      reviewDecisions: [decision],
+      authorityReadModel: emailReviewAuthority,
+    });
   } catch (error) {
-    throw new CorrelationError("Email candidate failed semantic review validation", error?.code || "email_semantic_review_required");
+    throw new CorrelationError(
+      "Email candidate failed trusted semantic review validation",
+      error?.code || "email_semantic_review_authority_required",
+    );
   }
 
   if (review.state === "stale_review") {
     throw new CorrelationError("Email candidate changed after review", "email_semantic_review_stale");
   }
+  if (review.state === "review_authority_mismatch") {
+    throw new CorrelationError("Email review authority does not match the durable review decision", "email_semantic_review_authority_mismatch");
+  }
+  if (review.state === "review_authority_decision_missing") {
+    throw new CorrelationError("Latest trusted email review authority references another decision", "email_semantic_review_authority_decision_missing");
+  }
   if (review.state !== "approved_for_correlation"
       || review.semanticReferenceAuthorized !== true
       || review.academicCorrelationAuthorized !== true
+      || review.authorityTrust !== "trusted_local_operator_journal"
+      || review.orderingAuthority !== "authority_sequence"
+      || !Number.isSafeInteger(review.authoritySequence)
+      || review.authoritySequence <= 0
       || review.externalWriteAuthorized !== false
       || review.gmailWriteAuthorized !== false
       || review.taskCreationAuthorized !== false
@@ -172,7 +190,7 @@ function requireReviewedEmailCorrelationInput(value) {
       || review.teamsAbsenceClaimAllowed !== false
       || review.contentTrust !== "untrusted"
       || review.instructionAuthority !== "none") {
-    throw new CorrelationError("Email candidate is not authorized for academic correlation", "email_semantic_review_required");
+    throw new CorrelationError("Email candidate lacks trusted operator authority for academic correlation", "email_semantic_review_authority_required");
   }
 
   return candidate;
