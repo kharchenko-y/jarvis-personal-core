@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildCalendarAcademicCorrelation } from "../src/academic/calendar-academic-correlation.js";
 import {
   MORNING_SHADOW_MATERIALIZATION_FAILURE_VERSION,
   MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN,
   MorningShadowMaterializationError,
+  assertCrossSourceCandidateFactKeyBounds,
   assertCrossSourceCandidateFactKeyTotals,
   assertTimedCalendarConflictBounds,
   buildBoundedLocalMorningShadowReadModel,
 } from "../src/academic/morning-shadow-materialization.js";
 
 const NOW = 1_800_000_000;
+const MIRROR_COURSE = "Semantic Mirror Course";
+const MIRROR_TITLE = "Semantic Mirror Assignment";
+const MIRROR_START = NOW + 3_600;
+const MIRROR_DEADLINE = NOW + 7_200;
 
 test("bounded orchestrator preserves canonical v5 result on admitted empty Moodle scope", () => {
   let call = null;
@@ -55,6 +61,91 @@ test("cross-source derived-change refs accept 2048 and fail whole operation at 2
   assertMaterializationFailure(error, "morning_cross_source_ref_limit_exceeded", 2_048, 2_049);
 });
 
+test("guard mirrors canonical Moodle assignment item.id for explicit links at the unresolved 2048 boundary", () => {
+  const academicBrief = mirrorAcademicBrief(512);
+  const manual = mirrorManual(512);
+  const occurrences = [
+    mirrorOccurrence("ambiguous-1"),
+    mirrorOccurrence("ambiguous-2"),
+    mirrorOccurrence("canonical-explicit", { summary: "Lecturer wording" }),
+  ];
+  const explicitLinks = { "canonical-explicit": "moodle:assignment:1" };
+  const canonical = canonicalCorrelation({ academicBrief, manual, occurrences, explicitLinks });
+
+  assert.equal(canonical.summary.explicitConfirmedLinks, 1);
+  assert.equal(candidateFactKeyTotal(canonical, "calendar"), 2_048);
+  assert.equal(assertCrossSourceCandidateFactKeyBounds({
+    academicBrief, calendarOccurrences: occurrences, manual, explicitLinks,
+  }), true);
+});
+
+test("guard uses explicit manual deadlineUnix before startsUnix and catches canonical derived refs at 2049", () => {
+  const academicBrief = mirrorAcademicBrief(512);
+  const manual = mirrorManual(170, [mirrorManualFact("deadline-target", {
+    kind: "assignment",
+    startsUnix: MIRROR_START,
+    endsUnix: MIRROR_START,
+    pointInTime: false,
+    deadlineUnix: MIRROR_DEADLINE,
+  })]);
+  const occurrences = [1, 2, 3].map((index) => mirrorOccurrence(`manual-deadline-${index}`, {
+    startsUnix: MIRROR_START,
+    endsUnix: MIRROR_START,
+  }));
+  const explicitLinks = Object.fromEntries(occurrences.map((item) => [item.providerKey, "manual:deadline-target"]));
+  const canonical = canonicalCorrelation({ academicBrief, manual, occurrences, explicitLinks });
+
+  assert.equal(canonical.knownFacts.find((item) => item.factKey === "manual:deadline-target")?.deadlineUnix, MIRROR_DEADLINE);
+  assert.equal(canonical.summary.derivedChangeCandidates, 3);
+  assert.equal(candidateFactKeyTotal(canonical, "derived_change_candidate"), 2_049);
+  const error = capture(() => assertCrossSourceCandidateFactKeyBounds({
+    academicBrief, calendarOccurrences: occurrences, manual, explicitLinks,
+  }));
+  assertMaterializationFailure(error, "morning_cross_source_ref_limit_exceeded", 2_048, 2_049);
+});
+
+test("manual point-in-time fallback remains aligned with canonical manualDeadline semantics", () => {
+  const academicBrief = { nextItems: [] };
+  const manual = mirrorManual(0, [mirrorManualFact("point-target", {
+    kind: "assignment",
+    startsUnix: MIRROR_START,
+    endsUnix: MIRROR_START,
+    pointInTime: true,
+  })]);
+  const occurrence = mirrorOccurrence("manual-point", {
+    startsUnix: MIRROR_START + 60,
+    endsUnix: MIRROR_START + 60,
+  });
+  const explicitLinks = { "manual-point": "manual:point-target" };
+  const canonical = canonicalCorrelation({ academicBrief, manual, occurrences: [occurrence], explicitLinks });
+
+  assert.equal(canonical.knownFacts[0].deadlineUnix, MIRROR_START);
+  assert.equal(canonical.changeCandidates[0].changeType, "deadline_change");
+  assert.equal(assertCrossSourceCandidateFactKeyBounds({
+    academicBrief, calendarOccurrences: [occurrence], manual, explicitLinks,
+  }), true);
+});
+
+test("ambiguous exact-target derived-change candidateFactKeys are not under-counted after canonical item.id resolution", () => {
+  const academicBrief = mirrorAcademicBrief(512);
+  const manual = mirrorManual(171);
+  const occurrences = [1, 2, 3].map((index) => mirrorOccurrence(`moodle-derived-${index}`, {
+    summary: "Lecturer wording",
+    startsUnix: MIRROR_DEADLINE + 60,
+    endsUnix: MIRROR_DEADLINE + 60,
+  }));
+  const explicitLinks = Object.fromEntries(occurrences.map((item) => [item.providerKey, "moodle:assignment:1"]));
+  const canonical = canonicalCorrelation({ academicBrief, manual, occurrences, explicitLinks });
+
+  assert.equal(canonical.summary.explicitConfirmedLinks, 3);
+  assert.equal(canonical.summary.derivedChangeCandidates, 3);
+  assert.equal(candidateFactKeyTotal(canonical, "derived_change_candidate"), 2_049);
+  const error = capture(() => assertCrossSourceCandidateFactKeyBounds({
+    academicBrief, calendarOccurrences: occurrences, manual, explicitLinks,
+  }));
+  assertMaterializationFailure(error, "morning_cross_source_ref_limit_exceeded", 2_048, 2_049);
+});
+
 test("bounded failure envelope is closed, <=1024 bytes, flat, and never echoes rejected account content", () => {
   const secret = "DO_NOT_ECHO_SECRET_";
   const oversizedAccount = secret.repeat(40);
@@ -76,6 +167,75 @@ test("bounded failure envelope is closed, <=1024 bytes, flat, and never echoes r
     if (typeof value === "string") assert.ok(Buffer.byteLength(value, "utf8") <= 96);
   }
 });
+
+function canonicalCorrelation({ academicBrief, manual, occurrences, explicitLinks }) {
+  return buildCalendarAcademicCorrelation({
+    academicBrief,
+    manual,
+    calendar: { occurrences, freshness: { state: "fresh" } },
+    nowUnix: NOW,
+    explicitLinks,
+  });
+}
+
+function mirrorAcademicBrief(count) {
+  return {
+    nextItems: Array.from({ length: count }, (_, index) => ({
+      kind: "assignment",
+      id: index + 1,
+      assignmentId: `legacy-${index + 1}`,
+      courseName: MIRROR_COURSE,
+      name: MIRROR_TITLE,
+      effectiveDeadlineUnix: MIRROR_DEADLINE,
+    })),
+  };
+}
+
+function mirrorManual(count, prefix = []) {
+  return {
+    status: "verified",
+    active: [
+      ...prefix,
+      ...Array.from({ length: count }, (_, index) => mirrorManualFact(`manual-${index + 1}`)),
+    ],
+  };
+}
+
+function mirrorManualFact(id, overrides = {}) {
+  return {
+    id,
+    title: MIRROR_TITLE,
+    courseName: MIRROR_COURSE,
+    kind: "event",
+    status: "active",
+    startsUnix: null,
+    endsUnix: null,
+    pointInTime: false,
+    location: null,
+    ...overrides,
+  };
+}
+
+function mirrorOccurrence(providerKey, overrides = {}) {
+  return {
+    providerKey,
+    summary: MIRROR_TITLE,
+    status: "confirmed",
+    startsUnix: MIRROR_DEADLINE,
+    endsUnix: MIRROR_DEADLINE,
+    pointInTime: true,
+    calendarRole: "reference",
+    sourceUpdatedUnix: NOW - 60,
+    location: null,
+    ...overrides,
+  };
+}
+
+function candidateFactKeyTotal(model, sourceType) {
+  return model.unresolved
+    .filter((item) => item.sourceType === sourceType)
+    .reduce((total, item) => total + item.candidateFactKeys.length, 0);
+}
 
 function fakeBoundedStore() {
   return {
