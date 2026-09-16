@@ -339,17 +339,24 @@ function buildFactDescriptors(academicBrief, manual) {
   const facts = [];
   for (const item of academicBrief.nextItems || []) {
     if (item.kind !== "assignment" || !Number.isInteger(item.effectiveDeadlineUnix)) continue;
-    facts.push({ factKey: `moodle:assignment:${item.assignmentId}`, courseName: item.courseName || null, title: item.name || null,
+    facts.push({ factKey: `moodle:assignment:${item.id}`, courseName: item.courseName || null, title: item.name || null,
       deadlineUnix: item.effectiveDeadlineUnix, startsUnix: null, location: null, active: true });
   }
   for (const commitment of manual?.active || []) {
     if (commitment.status === "cancelled") continue;
     facts.push({ factKey: `manual:${commitment.id}`, courseName: commitment.courseName || null, title: commitment.title || null,
-      deadlineUnix: commitment.kind === "assignment" && Number.isInteger(commitment.startsUnix) ? commitment.startsUnix : null,
+      deadlineUnix: manualDeadlineForCount(commitment),
       startsUnix: Number.isInteger(commitment.startsUnix) ? commitment.startsUnix : null, location: commitment.location || null,
       active: commitment.status !== "cancelled" });
   }
   return facts;
+}
+
+function manualDeadlineForCount(item) {
+  if (item?.kind !== "assignment") return null;
+  if (Number.isInteger(item.deadlineUnix)) return item.deadlineUnix;
+  if (item.pointInTime === true && Number.isInteger(item.startsUnix)) return item.startsUnix;
+  return null;
 }
 
 function resolveForCount(occurrence, explicitLinks, factByKey, titleIndex) {
