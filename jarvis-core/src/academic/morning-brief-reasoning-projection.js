@@ -175,6 +175,9 @@ const AUTHORITY_BOUNDARY = Object.freeze({
   externalWritesAllowed: false,
 });
 
+// This is a Projection-side guard over the already-authorized trusted/materialized
+// Morning object. It is deliberately separate from both Package-A producer bounds
+// and the final Projection output ceilings below.
 const SNAPSHOT_PREFLIGHT_LIMITS = Object.freeze({
   maxDepth: 64,
   maxVisitedNodes: 262_144,
@@ -201,17 +204,25 @@ export function buildMorningBriefReasoningProjection({ morningShadowReadModel, p
   validateSnapshotIntegrity(model);
   validateRawSourceHealthDomains(model.sourceHealth);
 
-  const adaptedCandidates = buildMorningBriefContextCandidates({ morningShadowReadModel: model });
+  const adaptedCandidates = runCanonicalStage(
+    "morning_brief_reasoning_candidate_adapter_failed",
+    () => buildMorningBriefContextCandidates({ morningShadowReadModel: model }),
+  );
   validateCandidateEnvelope(adaptedCandidates, model.generatedAtUnix);
   validateEvidenceSafetyDomains(adaptedCandidates.candidates);
 
-  const adaptedHealth = buildMorningBriefSourceHealthDiagnostics({ sourceHealth: model.sourceHealth });
+  const adaptedHealth = runCanonicalStage(
+    "morning_brief_reasoning_source_health_adapter_failed",
+    () => buildMorningBriefSourceHealthDiagnostics({ sourceHealth: model.sourceHealth }),
+  );
   validateSourceHealthEnvelope(adaptedHealth, model.generatedAtUnix);
 
-  const contextPack = buildContextPack({
-    candidates: adaptedCandidates.candidates,
-    budget: payloadBudget,
-  });
+  // The only payload-selection invocation in this module. No retry, rebudget,
+  // fallback selector, or Assembly call is permitted.
+  const contextPack = runCanonicalStage(
+    "morning_brief_reasoning_context_pack_failed",
+    () => buildContextPack({ candidates: adaptedCandidates.candidates, budget: payloadBudget }),
+  );
   validateContextPackCorrelation({
     contextPack,
     candidates: adaptedCandidates.candidates,
@@ -235,6 +246,15 @@ export function buildMorningBriefReasoningProjection({ morningShadowReadModel, p
   return deepFreeze(projection);
 }
 
+function runCanonicalStage(code, operation) {
+  try {
+    return operation();
+  } catch (error) {
+    if (error instanceof MorningBriefReasoningProjectionError) throw error;
+    fail(code);
+  }
+}
+
 function preflightProjectionReachableSnapshot(model) {
   const morning = requirePlainObject(model.morning, "morningShadowReadModel.morning");
   const sourceHealth = requirePlainObject(model.sourceHealth, "morningShadowReadModel.sourceHealth");
@@ -253,24 +273,16 @@ function validateSnapshotIntegrity(model) {
 
   const morning = requirePlainObject(model.morning, "morningShadowReadModel.morning");
   if (morning.version !== BRIEF_VERSION) fail("unsupported_morning_shadow_brief_version");
-  if (morning.generatedAtUnix !== model.generatedAtUnix) {
-    fail("inconsistent_morning_brief_reasoning_snapshot");
-  }
+  if (morning.generatedAtUnix !== model.generatedAtUnix) fail("inconsistent_morning_brief_reasoning_snapshot");
 
   const sourceHealth = requirePlainObject(model.sourceHealth, "morningShadowReadModel.sourceHealth");
   if (sourceHealth.version !== SOURCE_HEALTH_VERSION) fail("unsupported_morning_source_health_version");
-  if (sourceHealth.generatedAtUnix !== model.generatedAtUnix) {
-    fail("inconsistent_morning_brief_reasoning_snapshot");
-  }
-  if (morning.sourceHealthVersion !== sourceHealth.version) {
-    fail("inconsistent_morning_brief_reasoning_snapshot");
-  }
+  if (sourceHealth.generatedAtUnix !== model.generatedAtUnix) fail("inconsistent_morning_brief_reasoning_snapshot");
+  if (morning.sourceHealthVersion !== sourceHealth.version) fail("inconsistent_morning_brief_reasoning_snapshot");
 
   const mirror = requirePlainObject(morning.sourceHealth, "morningShadowReadModel.morning.sourceHealth");
   const canonicalSources = requirePlainObject(sourceHealth.sources, "morningShadowReadModel.sourceHealth.sources");
-  if (canonicalJson(mirror) !== canonicalJson(canonicalSources)) {
-    fail("inconsistent_morning_brief_reasoning_snapshot");
-  }
+  if (canonicalJson(mirror) !== canonicalJson(canonicalSources)) fail("inconsistent_morning_brief_reasoning_snapshot");
 }
 
 function validateCandidateEnvelope(adapted, generatedAtUnix) {
@@ -309,8 +321,8 @@ function validateCandidateEpistemicShape(candidate) {
     || !KNOWLEDGE_STATES.has(candidate.state.knowledge)
     || !FRESHNESS_STATES.has(candidate.state.freshness)
     || !COVERAGE_STATES.has(candidate.state.coverage)
-    || typeof candidate.trust !== "string"
-    || typeof candidate.authority !== "string") {
+    || candidate.trust !== "preserve_upstream_no_new_trust"
+    || candidate.authority !== "preserve_upstream_no_new_authority") {
     fail("invalid_morning_brief_reasoning_candidate_state");
   }
 }
@@ -415,10 +427,10 @@ function validateRawSourceHealthDomains(sourceHealth) {
   }
 }
 
-function canonicalSourceHealthOriginPath(sourceId, fieldFamily) {
+function canonicalSourceHealthOriginPath(sourceId, family) {
   if (!SOURCE_ID_SET.has(sourceId)) fail("invalid_source_health_reason_domain");
-  if (fieldFamily === "status") return `morningShadowReadModel.sourceHealth.sources.${sourceId}.status`;
-  if (fieldFamily === "limitations") return `morningShadowReadModel.sourceHealth.sources.${sourceId}.limitations[*]`;
+  if (family === "status") return `morningShadowReadModel.sourceHealth.sources.${sourceId}.status`;
+  if (family === "limitations") return `morningShadowReadModel.sourceHealth.sources.${sourceId}.limitations[*]`;
   fail("invalid_source_health_reason_domain");
 }
 
@@ -466,8 +478,8 @@ function validateProjectedDiagnosticCodes(sourceId, diagnostic) {
     ...[...raw.status].map((value) => `upstream_reason:${value}`),
     ...[...raw.limitations].map((value) => `upstream_reason:${value}`),
   ]);
-  const codeArrays = [diagnostic.reasons, diagnostic.warnings, diagnostic.unknowns, diagnostic.notProven];
-  for (const entries of codeArrays) {
+  const arrays = [diagnostic.reasons, diagnostic.warnings, diagnostic.unknowns, diagnostic.notProven];
+  for (const entries of arrays) {
     if (!Array.isArray(entries)) fail("invalid_source_health_diagnostic_codes");
     for (const entry of entries) {
       if (!isPlainObject(entry) || typeof entry.code !== "string") fail("invalid_source_health_diagnostic_codes");
@@ -492,29 +504,28 @@ function validateContextPackCorrelation({ contextPack, candidates, payloadBudget
   }
 
   const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  const decisionById = new Map();
+  const decisions = new Map();
   let includedBytes = 0;
 
   for (const entry of contextPack.included) {
     if (!isPlainObject(entry) || !isPlainObject(entry.candidate) || !isPlainObject(entry.inclusion)) {
       fail("inconsistent_context_pack_result");
     }
-    const id = entry.candidate.id;
-    const source = candidateById.get(id);
-    if (!source || decisionById.has(id)) fail("inconsistent_context_pack_partition");
+    const source = candidateById.get(entry.candidate.id);
+    if (!source || decisions.has(entry.candidate.id)) fail("inconsistent_context_pack_partition");
     if (canonicalJson(entry.candidate) !== canonicalJson(source)) fail("inconsistent_context_pack_candidate");
     const bytes = canonicalUtf8Bytes(source);
     if (entry.inclusion.reason !== "selected_by_priority_within_budget"
       || entry.inclusion.selectionPriority !== source.selectionPriority
       || entry.inclusion.contextBytes !== bytes) fail("inconsistent_context_pack_accounting");
     includedBytes += bytes;
-    decisionById.set(id, { state: "included", entry });
+    decisions.set(source.id, { state: "included", entry });
   }
 
   for (const exclusion of contextPack.excluded) {
     if (!isPlainObject(exclusion) || typeof exclusion.candidateId !== "string") fail("inconsistent_context_pack_result");
     const source = candidateById.get(exclusion.candidateId);
-    if (!source || decisionById.has(exclusion.candidateId)) fail("inconsistent_context_pack_partition");
+    if (!source || decisions.has(exclusion.candidateId)) fail("inconsistent_context_pack_partition");
     const bytes = canonicalUtf8Bytes(source);
     if (!CONTEXT_PACK_EXCLUSION_REASONS.has(exclusion.reason)
       || exclusion.selectionPriority !== source.selectionPriority
@@ -527,11 +538,11 @@ function validateContextPackCorrelation({ contextPack, candidates, payloadBudget
       || canonicalJson(exclusion.conflictIds) !== canonicalJson(source.conflicts.map((conflict) => conflict.id))) {
       fail("inconsistent_context_pack_accounting");
     }
-    decisionById.set(exclusion.candidateId, { state: "excluded", exclusion });
+    decisions.set(exclusion.candidateId, { state: "excluded", exclusion });
   }
 
-  if (decisionById.size !== candidates.length) fail("inconsistent_context_pack_partition");
-  for (const candidate of candidates) if (!decisionById.has(candidate.id)) fail("inconsistent_context_pack_partition");
+  if (decisions.size !== candidates.length) fail("inconsistent_context_pack_partition");
+  for (const candidate of candidates) if (!decisions.has(candidate.id)) fail("inconsistent_context_pack_partition");
 
   if (contextPack.usage.includedItems !== contextPack.included.length
     || contextPack.usage.excludedItems !== contextPack.excluded.length
@@ -541,11 +552,11 @@ function validateContextPackCorrelation({ contextPack, candidates, payloadBudget
   }
 
   const ordered = [...candidates].sort(compareContextPackCandidates);
-  let runningBytes = 0;
+  let usedBytes = 0;
   for (const candidate of ordered) {
-    const decision = decisionById.get(candidate.id);
-    if (decision.state === "included") runningBytes += canonicalUtf8Bytes(candidate);
-    else if (decision.exclusion.usedContextBytesAtDecision !== runningBytes) fail("inconsistent_context_pack_accounting");
+    const decision = decisions.get(candidate.id);
+    if (decision.state === "included") usedBytes += canonicalUtf8Bytes(candidate);
+    else if (decision.exclusion.usedContextBytesAtDecision !== usedBytes) fail("inconsistent_context_pack_accounting");
   }
 }
 
@@ -560,7 +571,6 @@ function buildEvidenceRecords({ contextPack, candidateById }) {
         reason: included.inclusion.reason,
         selectionPriority: included.inclusion.selectionPriority,
         candidateContextBytes: included.inclusion.contextBytes,
-        usedContextBytesAtDecision: null,
       },
       included: true,
     }));
@@ -584,9 +594,7 @@ function buildEvidenceRecords({ contextPack, candidateById }) {
 }
 
 function buildEvidenceRecord({ candidate, selection, included }) {
-  const conflictRefs = candidate.conflicts.map((conflict) => ({ evidenceId: candidate.id, conflictId: conflict.id }));
-  const safetyLimitationCodes = collectSafetyLimitationCodes(candidate);
-  return {
+  const record = {
     evidenceId: candidate.id,
     kind: candidate.kind,
     selection,
@@ -600,23 +608,25 @@ function buildEvidenceRecord({ candidate, selection, included }) {
     trust: candidate.trust,
     authority: candidate.authority,
     provenance: candidate.provenance.map(({ source, section = null }) => ({ source, section })),
-    conflictRefs,
-    safetyLimitationCodes,
-    payload: included ? candidate.content : null,
-    payloadState: included ? "INCLUDED_BY_CONTEXT_PACK" : "WITHHELD_BY_CONTEXT_PACK",
+    conflictRefs: candidate.conflicts.map((conflict) => ({ evidenceId: candidate.id, conflictId: conflict.id })),
+    safetyLimitationCodes: collectSafetyLimitationCodes(candidate),
   };
+  if (included) {
+    record.payload = {
+      content: candidate.content,
+      conflicts: candidate.conflicts,
+    };
+  } else {
+    record.payload = null;
+    record.payloadState = "WITHHELD_BY_CONTEXT_PACK";
+  }
+  return record;
 }
 
 function collectSafetyLimitationCodes(candidate) {
-  if (candidate.id === "morning.limitations") {
-    const values = candidate.content.items.map((item) => item.code);
-    assertNoDuplicates(values, "duplicate_evidence_safety_code");
-    return [...values].sort(binaryCompare);
-  }
+  if (candidate.id === "morning.limitations") return candidate.content.items.map((item) => item.code);
   if (candidate.id === "morning.cross_source_academic") {
-    const values = candidate.content.available === false ? [] : [...candidate.content.limitationCodes];
-    assertNoDuplicates(values, "duplicate_evidence_safety_code");
-    return values.sort(binaryCompare);
+    return candidate.content.available === false ? [] : [...candidate.content.limitationCodes];
   }
   return [];
 }
@@ -643,10 +653,9 @@ function deriveEmptiness(candidate) {
     const totalRequired = requiredCount(content.totalRequired);
     const totalOptional = requiredCount(content.totalOptional);
     const totalUnknown = requiredCount(content.totalUnknownObligation);
-    const requiredItems = retainedManualItems(content.required);
-    const optionalItems = retainedManualItems(content.optional);
-    const unknownItems = retainedManualItems(content.unknownObligation);
-    if (totalRequired < requiredItems || totalOptional < optionalItems || totalUnknown < unknownItems) {
+    if (totalRequired < retainedManualItems(content.required)
+      || totalOptional < retainedManualItems(content.optional)
+      || totalUnknown < retainedManualItems(content.unknownObligation)) {
       fail("contradictory_evidence_emptiness");
     }
     total = safeAdd(safeAdd(totalRequired, totalOptional), totalUnknown);
@@ -655,18 +664,17 @@ function deriveEmptiness(candidate) {
 }
 
 function validateRetainedCollectionAgainstTotal(candidate, total) {
-  const content = candidate.content;
-  let retainedLength = 0;
+  let retained = 0;
   if (candidate.id === "morning.limitations") {
-    if (!Array.isArray(content.items)) fail("contradictory_evidence_emptiness");
-    retainedLength = content.items.length;
+    if (!Array.isArray(candidate.content.items)) fail("contradictory_evidence_emptiness");
+    retained = candidate.content.items.length;
   } else if (candidate.id === "morning.conflicts") {
-    retainedLength = candidate.conflicts.length;
+    retained = candidate.conflicts.length;
   } else {
-    if (!Array.isArray(content.items)) fail("contradictory_evidence_emptiness");
-    retainedLength = content.items.length;
+    if (!Array.isArray(candidate.content.items)) fail("contradictory_evidence_emptiness");
+    retained = candidate.content.items.length;
   }
-  if (total < retainedLength) fail("contradictory_evidence_emptiness");
+  if (total < retained) fail("contradictory_evidence_emptiness");
 }
 
 function retainedManualItems(value) {
@@ -688,25 +696,29 @@ function buildSourceRecords(diagnostics) {
       lastRefreshAttempt: diagnostic.lastRefreshAttempt,
       refreshOutcome: diagnostic.refreshOutcome,
       observationCount: diagnostic.observationCount,
-      reasonCodes: projectDiagnosticCodes(diagnostic.reasons),
-      warningCodes: projectDiagnosticCodes(diagnostic.warnings),
-      unknownCodes: projectDiagnosticCodes(diagnostic.unknowns),
-      notProvenCodes: projectDiagnosticCodes(diagnostic.notProven),
-      evidenceRefs: validateAndCopyStrings(diagnostic.evidenceRefs, "invalid_source_health_evidence_refs"),
+      reasonCodes: diagnosticCodes(diagnostic.reasons),
+      warningCodes: diagnosticCodes(diagnostic.warnings),
+      unknownCodes: diagnosticCodes(diagnostic.unknowns),
+      notProvenCodes: diagnosticCodes(diagnostic.notProven),
+      evidenceRefs: copyStringArray(diagnostic.evidenceRefs, "invalid_source_health_evidence_refs"),
     };
   });
 }
 
-function projectDiagnosticCodes(entries) {
-  const values = entries.map((entry) => entry.code);
+function diagnosticCodes(entries) {
+  if (!Array.isArray(entries)) fail("invalid_source_health_diagnostic_codes");
+  const values = entries.map((entry) => {
+    if (!isPlainObject(entry) || typeof entry.code !== "string") fail("invalid_source_health_diagnostic_codes");
+    return entry.code;
+  });
   assertNoDuplicates(values, "duplicate_source_health_diagnostic_code");
-  return [...values].sort(binaryCompare);
+  return [...values];
 }
 
-function validateAndCopyStrings(values, code) {
+function copyStringArray(values, code) {
   if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) fail(code);
   assertNoDuplicates(values, code);
-  return [...values].sort(binaryCompare);
+  return [...values];
 }
 
 function validateProjectionIdentityCollections(evidence) {
@@ -715,12 +727,14 @@ function validateProjectionIdentityCollections(evidence) {
   for (const item of evidence) {
     if (evidenceIds.has(item.evidenceId)) fail("duplicate_projection_evidence_id");
     evidenceIds.add(item.evidenceId);
+
     const provenanceIds = new Set();
     for (const provenance of item.provenance) {
       const identity = `${provenance.source}\u0000${provenance.section ?? ""}`;
       if (provenanceIds.has(identity)) fail("duplicate_projection_provenance");
       provenanceIds.add(identity);
     }
+
     for (const conflictRef of item.conflictRefs) {
       if (conflictRef.evidenceId !== item.evidenceId) fail("invalid_projection_conflict_ref");
       const identity = `${conflictRef.evidenceId}\u0000${conflictRef.conflictId}`;
@@ -731,7 +745,10 @@ function validateProjectionIdentityCollections(evidence) {
 }
 
 function assertProjectionResourceBounds(projection) {
-  const metadata = metadataOnlyProjection(projection);
+  const metadata = {
+    ...projection,
+    evidence: projection.evidence.map((item) => ({ ...item, payload: null })),
+  };
   assertJsonBounds(metadata, {
     maxCanonicalUtf8Bytes: MORNING_BRIEF_REASONING_PROJECTION_LIMITS.maxMetadataCanonicalUtf8Bytes,
     maxDepth: MORNING_BRIEF_REASONING_PROJECTION_LIMITS.maxMetadataDepth,
@@ -754,16 +771,10 @@ function assertProjectionResourceBounds(projection) {
   }, "projection");
 }
 
-function metadataOnlyProjection(projection) {
-  return { ...projection, evidence: projection.evidence.map((item) => ({ ...item, payload: null })) };
-}
-
 function assertJsonBounds(value, limits, scope) {
   measureJsonStructure(value, limits, scope);
-  const canonicalBytes = Buffer.byteLength(canonicalJson(value), "utf8");
-  if (canonicalBytes > limits.maxCanonicalUtf8Bytes) {
-    resourceFail(scope, "canonical_utf8_bytes", limits.maxCanonicalUtf8Bytes, canonicalBytes);
-  }
+  const bytes = Buffer.byteLength(canonicalJson(value), "utf8");
+  if (bytes > limits.maxCanonicalUtf8Bytes) resourceFail(scope, "canonical_utf8_bytes", limits.maxCanonicalUtf8Bytes, bytes);
 }
 
 function measureJsonStructure(root, limits, scope) {
@@ -774,7 +785,7 @@ function measureJsonStructure(root, limits, scope) {
 
   while (stack.length > 0) {
     const frame = stack.pop();
-    if (frame.exit === true) {
+    if (frame.exit) {
       active.delete(frame.value);
       continue;
     }
@@ -782,8 +793,7 @@ function measureJsonStructure(root, limits, scope) {
     if (depth > limits.maxDepth) resourceFail(scope, "depth", limits.maxDepth, depth);
     visitedNodes += 1;
     if (visitedNodes > limits.maxVisitedNodes) resourceFail(scope, "visited_nodes", limits.maxVisitedNodes, visitedNodes);
-    structuralCost += 1;
-    if (structuralCost > limits.maxStructuralCost) resourceFail(scope, "structural_cost", limits.maxStructuralCost, structuralCost);
+    structuralCost = boundedCost(structuralCost, 1, limits, scope);
 
     if (value === null || typeof value === "boolean") continue;
     if (typeof value === "number") {
@@ -793,39 +803,38 @@ function measureJsonStructure(root, limits, scope) {
     if (typeof value === "string") {
       const bytes = Buffer.byteLength(value, "utf8");
       if (bytes > limits.maxStringUtf8Bytes) resourceFail(scope, "string_utf8_bytes", limits.maxStringUtf8Bytes, bytes);
-      structuralCost += bytes;
-      if (structuralCost > limits.maxStructuralCost) resourceFail(scope, "structural_cost", limits.maxStructuralCost, structuralCost);
+      structuralCost = boundedCost(structuralCost, bytes, limits, scope);
       continue;
     }
-    if (typeof value !== "object") fail("invalid_projection_json_value");
+    if (typeof value !== "object" || (!Array.isArray(value) && !isPlainObject(value))) fail("invalid_projection_json_value");
     if (active.has(value)) fail("projection_cycle_detected");
     active.add(value);
     stack.push({ value, exit: true });
 
     if (Array.isArray(value)) {
       if (value.length > limits.maxArrayLength) resourceFail(scope, "array_length", limits.maxArrayLength, value.length);
-      structuralCost += value.length;
-      if (structuralCost > limits.maxStructuralCost) resourceFail(scope, "structural_cost", limits.maxStructuralCost, structuralCost);
-      for (let index = value.length - 1; index >= 0; index -= 1) {
-        stack.push({ value: value[index], depth: depth + 1 });
-      }
+      structuralCost = boundedCost(structuralCost, value.length, limits, scope);
+      for (let index = value.length - 1; index >= 0; index -= 1) stack.push({ value: value[index], depth: depth + 1 });
       continue;
     }
 
-    if (!isPlainObject(value)) fail("invalid_projection_json_value");
     const keys = Object.keys(value);
     if (keys.length > limits.maxObjectKeys) resourceFail(scope, "object_keys", limits.maxObjectKeys, keys.length);
-    structuralCost += keys.length;
-    if (structuralCost > limits.maxStructuralCost) resourceFail(scope, "structural_cost", limits.maxStructuralCost, structuralCost);
+    structuralCost = boundedCost(structuralCost, keys.length, limits, scope);
     for (let index = keys.length - 1; index >= 0; index -= 1) {
       const key = keys[index];
       const keyBytes = Buffer.byteLength(key, "utf8");
       if (keyBytes > limits.maxKeyUtf8Bytes) resourceFail(scope, "key_utf8_bytes", limits.maxKeyUtf8Bytes, keyBytes);
-      structuralCost += keyBytes;
-      if (structuralCost > limits.maxStructuralCost) resourceFail(scope, "structural_cost", limits.maxStructuralCost, structuralCost);
+      structuralCost = boundedCost(structuralCost, keyBytes, limits, scope);
       stack.push({ value: value[key], depth: depth + 1 });
     }
   }
+}
+
+function boundedCost(current, increment, limits, scope) {
+  const next = current + increment;
+  if (next > limits.maxStructuralCost) resourceFail(scope, "structural_cost", limits.maxStructuralCost, next);
+  return next;
 }
 
 function preflightJsonLike(root, rootPath, limits) {
@@ -836,7 +845,7 @@ function preflightJsonLike(root, rootPath, limits) {
 
   while (stack.length > 0) {
     const frame = stack.pop();
-    if (frame.exit === true) {
+    if (frame.exit) {
       active.delete(frame.value);
       continue;
     }
@@ -859,9 +868,8 @@ function preflightJsonLike(root, rootPath, limits) {
       if (structuralCost > limits.maxStructuralCost) ingressResourceFail("structural_cost", limits.maxStructuralCost, structuralCost);
       continue;
     }
-    if (typeof value !== "object") fail("invalid_morning_brief_reasoning_snapshot");
+    if (typeof value !== "object" || (!Array.isArray(value) && !isPlainObject(value))) fail("invalid_morning_brief_reasoning_snapshot");
     if (active.has(value)) fail("invalid_morning_brief_reasoning_snapshot");
-    if (!Array.isArray(value) && !isPlainObject(value)) fail("invalid_morning_brief_reasoning_snapshot");
     active.add(value);
     stack.push({ value, exit: true });
 
@@ -969,6 +977,9 @@ function fail(code, details = null) {
     invalid_morning_brief_reasoning_snapshot: "Invalid Morning Brief reasoning snapshot",
     inconsistent_morning_brief_reasoning_snapshot: "Morning Brief reasoning snapshot is inconsistent",
     morning_brief_reasoning_snapshot_out_of_bounds: "Morning Brief reasoning snapshot exceeds a bounded preflight resource",
+    morning_brief_reasoning_candidate_adapter_failed: "Canonical Morning Brief candidate adaptation failed",
+    morning_brief_reasoning_source_health_adapter_failed: "Canonical Morning Brief Source Health adaptation failed",
+    morning_brief_reasoning_context_pack_failed: "Canonical ContextPack composition failed",
     inconsistent_morning_brief_reasoning_candidates: "Morning Brief reasoning candidates are inconsistent",
     invalid_morning_brief_reasoning_candidate_state: "Morning Brief reasoning candidate state is invalid",
     invalid_morning_brief_reasoning_provenance: "Morning Brief reasoning provenance is invalid",
@@ -986,7 +997,6 @@ function fail(code, details = null) {
     inconsistent_context_pack_partition: "ContextPack decisions do not form an exact candidate partition",
     inconsistent_context_pack_candidate: "ContextPack included candidate differs from the canonical adapter candidate",
     inconsistent_context_pack_accounting: "ContextPack accounting is inconsistent",
-    duplicate_evidence_safety_code: "Evidence safety-code identity is duplicated",
     invalid_evidence_knowledge_state: "Evidence knowledge state is invalid",
     contradictory_evidence_emptiness: "Evidence emptiness metadata contradicts represented candidate content",
     unsupported_evidence_family: "Evidence family is unsupported",
