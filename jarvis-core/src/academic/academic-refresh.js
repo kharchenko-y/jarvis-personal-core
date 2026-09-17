@@ -5,11 +5,15 @@ import {
 } from "../context/morning-brief-context-candidates.js";
 
 export const ACADEMIC_REFRESH_VERSION = "academic-refresh-v1";
+export const ACADEMIC_REFRESH_SOURCE_HEALTH_COMPATIBILITY_VERSION =
+  "academic-refresh-source-health-compatibility-v1";
 
 export const ACADEMIC_REFRESH_LIMITS = Object.freeze({
   maxSources: 3,
   maxLimitationsPerSource: 20,
   maxWarnings: 61,
+  maxCompatibilityReasonsPerConsumer: 4,
+  maxOmittedEvidenceFamilies: 4,
   maxOutputUtf8Bytes: 131_072,
   maxOutputDepth: 16,
   maxOutputArrayLength: 256,
@@ -102,7 +106,7 @@ const LIMITATION_DOMAINS = Object.freeze({
     ...STATUS_LIMITATIONS,
   ]),
 });
-const DELTA_FAMILIES = Object.freeze({
+const MATERIAL_FAMILIES = Object.freeze({
   urgentItems: "morning.urgent_items",
   nextActions: "morning.next_actions",
   announcements: "morning.announcements",
@@ -110,11 +114,58 @@ const DELTA_FAMILIES = Object.freeze({
   schedule: "morning.calendar_schedule",
   referenceSchedule: "morning.calendar_reference_schedule",
 });
+const RDS3_STATUS_DOMAINS = Object.freeze({
+  moodle: new Set(["fresh_verified", "stale_verified", "incomplete", "uninitialized"]),
+  gmail: new Set(["fresh_verified", "stale_verified", "incomplete", "uninitialized", "not_connected"]),
+  calendar: new Set(["fresh_verified", "stale_verified", "incomplete", "uninitialized", "not_connected"]),
+});
+const RDS3_LIMITATION_DOMAINS = Object.freeze({
+  moodle: new Set([
+    "capability_unavailable",
+    "capability_unknown",
+    "runtime_capability_denied",
+    "projection_stale",
+    "projection_uninitialized",
+    "freshness_expired",
+    "freshness_unknown",
+    "verified_state_stale",
+    "source_uninitialized",
+  ]),
+  gmail: new Set([
+    "gmail_durable_state_invalid",
+    "gmail_projection_uninitialized",
+    "gmail_projection_stale",
+    "gmail_health_entity_count_invalid",
+    "gmail_freshness_expired",
+    "gmail_freshness_unknown",
+    "verified_state_stale",
+    "source_uninitialized",
+    "source_not_connected",
+  ]),
+  calendar: new Set([
+    "calendar_projection_uninitialized",
+    "calendar_projection_stale",
+    "calendar_freshness_expired",
+    "calendar_freshness_unknown",
+    "calendar_role_unclassified",
+    "calendar_occurrence_registry_mismatch",
+    "verified_state_stale",
+    "source_uninitialized",
+    "source_not_connected",
+  ]),
+});
+const COMPATIBILITY_REASON_ORDER = Object.freeze([
+  "refresh_unavailable_not_attempted",
+  "upstream_diagnostics_incompatible",
+  "source_status_not_admitted",
+  "source_limitation_not_admitted",
+]);
 const FAILURE_CODES = new Set([
   "invalid_input",
   "unsupported_snapshot_version",
   "inconsistent_snapshot",
   "unsupported_source_health_value",
+  "source_health_consumer_incompatible",
   "canonical_delta_rejected",
   "resource_limit_exceeded",
 ]);
@@ -155,45 +206,123 @@ function buildSuccessEnvelope(modelValue) {
   }
 
   const candidateById = new Map(adapted.candidates.map((candidate) => [candidate.id, candidate]));
-  const delta = Object.freeze({
-    moodle: Object.freeze({
-      urgentItems: candidateContent(candidateById, DELTA_FAMILIES.urgentItems),
-      nextActions: candidateContent(candidateById, DELTA_FAMILIES.nextActions),
-      announcements: candidateContent(candidateById, DELTA_FAMILIES.announcements),
-      signals: candidateContent(candidateById, DELTA_FAMILIES.signals),
-    }),
-    calendar: Object.freeze({
-      schedule: candidateContent(candidateById, DELTA_FAMILIES.schedule),
-      referenceSchedule: candidateContent(candidateById, DELTA_FAMILIES.referenceSchedule),
-    }),
-    gmail: Object.freeze({
+  const currentAdmittedState = {
+    moodle: {
+      urgentItems: candidateContent(candidateById, MATERIAL_FAMILIES.urgentItems),
+      nextActions: candidateContent(candidateById, MATERIAL_FAMILIES.nextActions),
+      announcements: candidateContent(candidateById, MATERIAL_FAMILIES.announcements),
+      signals: candidateContent(candidateById, MATERIAL_FAMILIES.signals),
+    },
+    calendar: {
+      schedule: candidateContent(candidateById, MATERIAL_FAMILIES.schedule),
+      referenceSchedule: candidateContent(candidateById, MATERIAL_FAMILIES.referenceSchedule),
+    },
+    gmail: {
       mode: "health_only",
       semanticContentAvailable: false,
       semanticRecognitionAuthorized: false,
-      semanticItems: Object.freeze([]),
-    }),
-  });
+      semanticItems: [],
+    },
+  };
 
-  const sources = Object.freeze(SOURCE_ORDER.map((sourceId) => publicSourceRecord(sourceHealth.sources[sourceId])));
-  const coverage = buildCoverage(sources);
-  const warnings = buildWarnings(sources);
+  const sources = SOURCE_ORDER.map((sourceId) => publicSourceRecord(sourceHealth.sources[sourceId]));
   const envelope = {
     version: ACADEMIC_REFRESH_VERSION,
     outcome: "success",
     generatedAtUnix: model.generatedAtUnix,
-    sourceSnapshot: Object.freeze({
+    readSemantics: buildReadSemantics(),
+    sourceSnapshot: {
       readModelVersion: READ_MODEL_VERSION,
       briefVersion: BRIEF_VERSION,
       sourceHealthVersion: SOURCE_HEALTH_VERSION,
-    }),
-    coverage,
+    },
+    coverage: buildCoverage(sources),
+    sourceHealthCompatibility: buildSourceHealthCompatibility(sources),
     sources,
-    delta,
-    warnings,
+    currentAdmittedState,
+    safetyContext: buildSafetyContext(),
+    warnings: buildWarnings(sources),
   };
 
   assertOutputBounds(envelope);
   return deepFreeze(envelope);
+}
+
+function buildReadSemantics() {
+  return {
+    mode: "read_current_admitted_state",
+    providerAcquisitionPerformed: false,
+    checkpointComparisonPerformed: false,
+    temporalDeltaComputed: false,
+    noChangesClaimAllowed: false,
+    generatedAtUnixMeaning: "evaluation_materialization_time",
+    sourceLastVerifiedAtUnixMeaning: "provider_verification_time_when_available",
+  };
+}
+
+function buildSafetyContext() {
+  return {
+    viewClass: "scoped_read_current_admitted_state",
+    rds3ReasoningProjectionEquivalent: false,
+    selectedCandidateEnvelope: "content_only",
+    contextPackSelectionPerformed: false,
+    contextPackAuthorityWidened: false,
+    contextPackWithheldPayloadReintroduced: false,
+    omittedEvidence: [
+      { family: "morning.conflicts", state: "not_included_not_absent" },
+      { family: "morning.limitations", state: "not_included_not_absent" },
+      { family: "morning.cross_source_academic", state: "not_included_not_absent" },
+      { family: "morning.manual_commitments", state: "not_included_not_absent" },
+    ],
+  };
+}
+
+function buildSourceHealthCompatibility(sources) {
+  const records = sources.map((record) => ({
+    sourceId: record.sourceId,
+    academicRefreshV1: compatibilityResult([]),
+    morningBriefSourceHealthAdapterV1: diagnosticsCompatibility(record),
+    morningBriefReasoningProjectionV1: rds3Compatibility(record),
+  }));
+  return {
+    version: ACADEMIC_REFRESH_SOURCE_HEALTH_COMPATIBILITY_VERSION,
+    producerVersion: SOURCE_HEALTH_VERSION,
+    olderConsumerDomainsWidened: false,
+    sources: records,
+  };
+}
+
+function diagnosticsCompatibility(record) {
+  const reasons = [];
+  if (record.status === "refresh_unavailable" && !record.refreshAttempted) {
+    reasons.push("refresh_unavailable_not_attempted");
+  }
+  return compatibilityResult(reasons);
+}
+
+function rds3Compatibility(record) {
+  const reasons = [];
+  if (diagnosticsCompatibility(record).state === "incompatible") {
+    reasons.push("upstream_diagnostics_incompatible");
+  }
+  if (!RDS3_STATUS_DOMAINS[record.sourceId].has(record.status)) {
+    reasons.push("source_status_not_admitted");
+  }
+  if (record.limitations.some((code) => !RDS3_LIMITATION_DOMAINS[record.sourceId].has(code))) {
+    reasons.push("source_limitation_not_admitted");
+  }
+  return compatibilityResult(reasons);
+}
+
+function compatibilityResult(reasons) {
+  const unique = COMPATIBILITY_REASON_ORDER.filter((code) => reasons.includes(code));
+  if (unique.length > ACADEMIC_REFRESH_LIMITS.maxCompatibilityReasonsPerConsumer) {
+    fail("resource_limit_exceeded");
+  }
+  return {
+    state: unique.length === 0 ? "compatible" : "incompatible",
+    reasonCodes: unique,
+  };
 }
 
 function validateSourceHealthEnvelope(value, generatedAtUnix) {
@@ -231,12 +360,12 @@ function validateSourceRecord(value, sourceId, generatedAtUnix, enforceClosedLim
   }
   if (record.refreshSucceeded && !record.refreshAttempted) fail("unsupported_source_health_value");
   if (record.status === "refresh_failed" && (!record.refreshAttempted || record.refreshSucceeded)) {
-    fail("unsupported_source_health_value");
+    fail(record.refreshSucceeded ? "unsupported_source_health_value" : "source_health_consumer_incompatible");
   }
   if (record.status === "refresh_unavailable" && record.refreshSucceeded) fail("unsupported_source_health_value");
   if (["not_connected", "uninitialized"].includes(record.status)
     && (record.refreshAttempted || record.refreshSucceeded)) {
-    fail("unsupported_source_health_value");
+    fail("source_health_consumer_incompatible");
   }
   if (!["refresh_failed", "refresh_unavailable"].includes(record.status)
     && record.refreshAttempted && !record.refreshSucceeded) {
@@ -271,7 +400,9 @@ function validateSourceRecord(value, sourceId, generatedAtUnix, enforceClosedLim
   if (sourceId !== "manual") {
     const expectedCoverage = COVERAGE_CLAIMS[sourceId];
     if (!(record.coverageClaim === null || record.coverageClaim === expectedCoverage)) {
-      fail("unsupported_source_health_value");
+      fail(isSafeScope(record.coverageClaim)
+        ? "source_health_consumer_incompatible"
+        : "unsupported_source_health_value");
     }
   } else if (!(record.coverageClaim === null || isSafeScope(record.coverageClaim))) {
     fail("unsupported_source_health_value");
@@ -287,7 +418,7 @@ function validateSourceRecord(value, sourceId, generatedAtUnix, enforceClosedLim
       fail("unsupported_source_health_value");
     }
     if (enforceClosedLimitations && !LIMITATION_DOMAINS[sourceId].has(code)) {
-      fail("unsupported_source_health_value");
+      fail("source_health_consumer_incompatible");
     }
     seen.add(code);
   }
@@ -326,7 +457,7 @@ function candidateContent(candidateById, id) {
 }
 
 function publicSourceRecord(record) {
-  return Object.freeze({
+  return {
     sourceId: record.sourceId,
     status: record.status,
     refreshAttempted: record.refreshAttempted,
@@ -336,8 +467,8 @@ function publicSourceRecord(record) {
     freshnessState: record.freshnessState,
     coverageClaim: record.coverageClaim,
     absenceClaimAllowed: record.absenceClaimAllowed,
-    limitations: Object.freeze([...record.limitations]),
-  });
+    limitations: [...record.limitations],
+  };
 }
 
 function buildCoverage(sources) {
@@ -345,16 +476,21 @@ function buildCoverage(sources) {
     && record.coverageClaim !== null
     && record.limitations.length === 0);
   const represented = sources.some((record) => !["not_connected", "uninitialized"].includes(record.status));
-  return Object.freeze({
+  return {
+    dimension: "admitted_read_health_view",
     state: complete ? "complete" : represented ? "partial" : "insufficient",
-    sourceOrder: SOURCE_ORDER,
-    freshVerifiedSources: Object.freeze(sources
+    semanticAcademicCoverage: "not_proven",
+    gmailSemanticCoverage: "not_proven",
+    gmailForwardingTeamsCoverage: "not_proven",
+    globalAbsenceClaimAllowed: false,
+    sourceOrder: [...SOURCE_ORDER],
+    freshVerifiedSources: sources
       .filter((record) => record.status === "fresh_verified")
-      .map((record) => record.sourceId)),
-    limitedSources: Object.freeze(sources
+      .map((record) => record.sourceId),
+    limitedSources: sources
       .filter((record) => record.status !== "fresh_verified" || record.limitations.length > 0)
-      .map((record) => record.sourceId)),
-  });
+      .map((record) => record.sourceId),
+  };
 }
 
 function buildWarnings(sources) {
@@ -364,10 +500,10 @@ function buildWarnings(sources) {
     const codes = [...source.limitations];
     if (sourceId === "gmail") codes.push("gmail_semantic_content_not_authorized");
     codes.sort(compareText);
-    for (const code of codes) warnings.push(Object.freeze({ sourceId, code }));
+    for (const code of codes) warnings.push({ sourceId, code });
   }
   if (warnings.length > ACADEMIC_REFRESH_LIMITS.maxWarnings) fail("resource_limit_exceeded");
-  return Object.freeze(warnings);
+  return warnings;
 }
 
 function sameSourceRecord(left, right) {
@@ -422,6 +558,29 @@ function assertOutputBounds(root) {
       }
       stack.push({ value: value[key], depth: depth + 1 });
     }
+  }
+
+  const compatibility = root.sourceHealthCompatibility;
+  if (compatibility) {
+    if (!Array.isArray(compatibility.sources) || compatibility.sources.length !== ACADEMIC_REFRESH_LIMITS.maxSources) {
+      fail("resource_limit_exceeded");
+    }
+    for (const record of compatibility.sources) {
+      for (const key of [
+        "academicRefreshV1",
+        "morningBriefSourceHealthAdapterV1",
+        "morningBriefReasoningProjectionV1",
+      ]) {
+        if (!Array.isArray(record[key]?.reasonCodes)
+          || record[key].reasonCodes.length > ACADEMIC_REFRESH_LIMITS.maxCompatibilityReasonsPerConsumer) {
+          fail("resource_limit_exceeded");
+        }
+      }
+    }
+  }
+  if (!Array.isArray(root.safetyContext?.omittedEvidence)
+    || root.safetyContext.omittedEvidence.length !== ACADEMIC_REFRESH_LIMITS.maxOmittedEvidenceFamilies) {
+    fail("resource_limit_exceeded");
   }
 }
 
