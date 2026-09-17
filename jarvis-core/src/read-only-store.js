@@ -1,6 +1,9 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createBoundedMorningReadSession, BoundedReadSessionError } from "./academic/morning-shadow-materialization-read-session.js";
+
+export { BoundedReadSessionError };
 
 const EXPECTED_SCHEMA_VERSION = 3;
 
@@ -46,6 +49,15 @@ export function openReadOnlyStore(dbPath) {
       try { db.exec("COMMIT"); } finally { db.close(); }
     },
     integrityCheck: () => db.prepare("PRAGMA integrity_check").get().integrity_check,
+    createBoundedMorningReadSession({ plan, limits } = {}) {
+      if (closed) {
+        throw new BoundedReadSessionError("Read-only store is closed", "bounded_read_failed", {
+          stage: "preflight",
+          resource: "read",
+        });
+      }
+      return createBoundedMorningReadSession(db, plan, limits);
+    },
     getProjectionScope: ({ sourceType, sourceAccount, scope }) => {
       const row = db.prepare(`
         SELECT status, last_complete_run_id, updated_at
