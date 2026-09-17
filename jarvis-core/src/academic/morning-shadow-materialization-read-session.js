@@ -68,6 +68,26 @@ function preflightCurrentEntityScopes(db, scopes, limits) {
       WHERE source_type = ? AND source_account = ? AND scope = ?
     `).get(scopePlan.sourceType, scopePlan.sourceAccount, scopePlan.scope);
 
+    let scopeMaxRows = 0;
+    for (const typePlan of scopePlan.entityTypes.values()) {
+      scopeMaxRows += typePlan.maxRows;
+      if (!Number.isSafeInteger(scopeMaxRows)) {
+        throw bounded("Current-entity scope row ceiling is not safely representable", "bounded_read_scope_contract_violation", details(scopePlan, {
+          stage: "preflight",
+          resource: "row_count",
+        }));
+      }
+    }
+    const scopeRowCount = Number(aggregate.row_count);
+    if (!Number.isSafeInteger(scopeRowCount) || scopeRowCount > scopeMaxRows) {
+      throw bounded("Current-entity scope exceeds bounded Morning row ceiling", "bounded_read_row_limit_exceeded", details(scopePlan, {
+        stage: "preflight",
+        resource: "row_count",
+        limit: scopeMaxRows,
+        observedLowerBound: scopeMaxRows + 1,
+      }));
+    }
+
     const scalarMaxima = [
       aggregate.max_entity_type_bytes,
       aggregate.max_entity_key_bytes,
@@ -102,13 +122,21 @@ function preflightCurrentEntityScopes(db, scopes, limits) {
       }));
     }
 
+    const plannedEntityTypeCount = scopePlan.entityTypes.size;
     const groups = db.prepare(`
       SELECT entity_type, COUNT(*) AS row_count
       FROM current_entity
       WHERE source_type = ? AND source_account = ? AND scope = ?
       GROUP BY entity_type
       ORDER BY entity_type
-    `).all(scopePlan.sourceType, scopePlan.sourceAccount, scopePlan.scope);
+      LIMIT ?
+    `).all(scopePlan.sourceType, scopePlan.sourceAccount, scopePlan.scope, plannedEntityTypeCount + 1);
+    if (groups.length > plannedEntityTypeCount) {
+      throw bounded("Current-entity scope contains more type groups than the bounded plan", "bounded_read_scope_contract_violation", details(scopePlan, {
+        stage: "preflight",
+        resource: "scope_types",
+      }));
+    }
 
     let accountedRows = 0;
     for (const group of groups) {
