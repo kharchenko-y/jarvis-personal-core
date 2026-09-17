@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createBoundedMorningReadSession } from "../src/academic/morning-shadow-materialization-read-session.js";
 import { BoundedReadSessionError, openReadOnlyStore } from "../src/read-only-store.js";
 
 const LIMITS = Object.freeze({
@@ -52,6 +53,72 @@ test("N+1 row preflight fails the whole scope and never returns an admitted pref
   });
 });
 
+test("scope-wide aggregate ceiling rejects many unexpected types before GROUP BY allocation", () => {
+  withDb((dbPath) => {
+    seedScope(dbPath, {
+      rows: Array.from({ length: 64 }, (_, index) => ({
+        entityType: `unexpected_type_${index}`,
+        entityKey: `unexpected-${index}`,
+        payloadJson: "{}",
+      })),
+    });
+    withTracedDb(dbPath, ({ db, preparedSql }) => {
+      const error = capture(() => createBoundedMorningReadSession(db, plan(1), LIMITS));
+      assert.ok(error instanceof BoundedReadSessionError);
+      assert.equal(error.code, "bounded_read_row_limit_exceeded");
+      assert.equal(error.details.limit, 1);
+      assert.equal(error.details.observedLowerBound, 2);
+      assert.equal(preparedSql.some((sql) => sql.includes("GROUP BY entity_type")), false);
+    });
+  });
+});
+
+test("type-group sentinel bounds unexpected type allocation when scope row count is otherwise legal", () => {
+  withDb((dbPath) => {
+    seedScope(dbPath, {
+      rows: Array.from({ length: 32 }, (_, index) => ({
+        entityType: `unexpected_type_${index}`,
+        entityKey: `unexpected-${index}`,
+        payloadJson: "{}",
+      })),
+    });
+    withTracedDb(dbPath, ({ db, preparedSql, groupAllArgs }) => {
+      const error = capture(() => createBoundedMorningReadSession(db, plan(64), LIMITS));
+      assert.ok(error instanceof BoundedReadSessionError);
+      assert.equal(error.code, "bounded_read_scope_contract_violation");
+      assert.equal(error.details.resource, "scope_types");
+      const groupSql = preparedSql.find((sql) => sql.includes("GROUP BY entity_type"));
+      assert.match(groupSql, /LIMIT \?/);
+      assert.equal(groupAllArgs.length, 1);
+      assert.equal(groupAllArgs[0].at(-1), 2);
+    });
+  });
+});
+
+test("scope-wide row ceiling legal boundary preserves every planned type", () => {
+  withDb((dbPath) => {
+    seedScope(dbPath, { rows: [
+      { entityType: "academic_course", entityKey: "course", payloadJson: "{}" },
+      { entityType: "academic_assignment", entityKey: "assignment", payloadJson: "{}" },
+    ] });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const base = identity();
+      const boundedPlan = {
+        currentEntities: [
+          { ...base, entityType: "academic_course", maxRows: 1 },
+          { ...base, entityType: "academic_assignment", maxRows: 1 },
+        ],
+        projections: [base], checkpoints: [base], latestRuns: [base],
+      };
+      const session = store.createBoundedMorningReadSession({ plan: boundedPlan, limits: LIMITS });
+      assert.equal(session.getCurrentEntities(identity({ entityType: "academic_course" })).length, 1);
+      assert.equal(session.getCurrentEntities(identity({ entityType: "academic_assignment" })).length, 1);
+      assert.equal(session.getCurrentEntities(identity()).length, 2);
+    } finally { store.close(); }
+  });
+});
+
 test("oversized payload is rejected during preflight before JSON parse", () => {
   withDb((dbPath) => {
     seedScope(dbPath, { rows: [{ entityKey: "one", payloadJson: JSON.stringify({ secret: "x".repeat(80) }) }] });
@@ -92,6 +159,31 @@ function withDb(run) {
   const dbPath = path.join(dir, "world-state.sqlite");
   try { createSchema(dbPath); run(dbPath); }
   finally { rmSync(dir, { recursive: true, force: true }); }
+}
+function withTracedDb(dbPath, run) {
+  const db = new DatabaseSync(dbPath);
+  const preparedSql = [];
+  const groupAllArgs = [];
+  try {
+    db.exec("PRAGMA query_only = ON; BEGIN");
+    const tracedDb = {
+      prepare(sql) {
+        preparedSql.push(sql);
+        const statement = db.prepare(sql);
+        if (!sql.includes("GROUP BY entity_type")) return statement;
+        return {
+          all(...args) {
+            groupAllArgs.push(args);
+            return statement.all(...args);
+          },
+        };
+      },
+    };
+    run({ db: tracedDb, preparedSql, groupAllArgs });
+  } finally {
+    try { db.exec("ROLLBACK"); } catch {}
+    db.close();
+  }
 }
 function createSchema(dbPath) {
   const db = new DatabaseSync(dbPath);
@@ -135,7 +227,7 @@ function seedScope(dbPath, { rows }) {
     const insert = db.prepare(`INSERT INTO current_entity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const [index, row] of rows.entries()) {
       insert.run(
-        "vu_moodle", "test-account", "active_courses", "academic_course", row.entityKey,
+        "vu_moodle", "test-account", "active_courses", row.entityType ?? "academic_course", row.entityKey,
         `hash-${index}`, row.payloadJson, "{}", "2026-09-09T00:00:00.000Z", "2026-09-09T00:00:00.000Z",
         index + 1, "run-1", "verified",
       );
