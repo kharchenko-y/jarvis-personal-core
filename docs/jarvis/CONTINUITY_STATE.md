@@ -2,18 +2,33 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-06
+updated_at: 2026-09-17
 phase: Phase 3 academic shadow / maximum-context expansion
-status: rds2_morning_brief_context_assembly_integrated_waiting_for_rds3
+status: rds3_bounded_morning_materialization_and_reasoning_projection_integrated
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
   exact_head_policy: live_sync_before_substantial_work
-  latest_integrated_runtime_process_baseline: 7ecb1037b51fe2cf3f6948c625cf1f264336c78f
+  latest_integrated_runtime_process_baseline: 8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9
   note: docs-only merges may advance main; do not recursively churn continuity to pin their SHA.
 
 verification:
+  rds3_pr67:
+    integration_head: 97d5b2b321320e26998ad40b933bf4e441b7b20b
+    merge_commit: 8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9
+    post_merge_run: 35223779212
+    post_merge_run_number: 558
+    post_merge_ubuntu: pass
+    post_merge_windows: pass
+    node: 22.16.0
+    packages:
+      package_a_issue_58: complete
+      package_b_issue_64: complete
+      package_c_issue_59: complete
+    watchtower_blockers:
+      issue_68: complete
+      issue_69: complete
   rds2_morning_brief_context_assembly_pr42:
     integration_head: 823f0524f488e0280b1789793ddb97835e926b23
     pre_merge_run: 34038352514
@@ -97,6 +112,45 @@ integrated_packages:
     scheduling: false
     conflict_resolution: false
     trust_freshness_coverage_absence_authority_invention: false
+  rds3_bounded_morning_materialization:
+    pr: 67
+    package: A
+    issue: 58
+    status: integrated
+    bounded: true
+    deterministic: true
+    offline: true
+    read_only: true
+    output: morning-shadow-read-model-v5
+    whole_operation_overflow: fail_closed_no_usable_snapshot
+    watchtower_issue_68: complete
+  morning_brief_reasoning_projection_v1:
+    pr: 67
+    package: B
+    issue: 64
+    status: integrated
+    bounded: true
+    deterministic: true
+    context_pack_payload_authority_only: true
+    absence_proven_available: false
+    llm_calls: false
+    action_authority: false
+  rds3_conformance:
+    pr: 67
+    package: C
+    issue: 59
+    status: integrated
+    watchtower_real_a_to_b_seam_issue_69: complete
+  rds3_authority_expansion:
+    provider_calls: false
+    provider_refresh: false
+    oauth_expansion: false
+    world_state_write_authority: false
+    external_writes: false
+    llm_execution: false
+    live_prompt_authority: false
+    conflict_resolution: false
+    trust_freshness_coverage_absence_authority_invention: false
 
 production_world_state:
   canonical_database: smoke-fallback.sqlite
@@ -105,6 +159,7 @@ production_world_state:
   integrity: ok
   active_locks: 0
   rds2_mutated_world_state: false
+  rds3_mutated_world_state: false
 
 moodle:
   connector: audited_VU_Moodle_read_only
@@ -176,27 +231,21 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: rds2_complete_waiting_for_rds3_integration_decision
+    state: rds3_complete_next_academic_refresh_orchestration_coverage_v1
     final_merge_order_authority: true
-  feature-lab-1:
-    rds3_prep_branch: research/morning-brief-reasoning-contract-v1
-    exact_owned_files:
-      - docs/jarvis/research/MORNING_BRIEF_REASONING_CONTRACT_V1.md
-      - jarvis-core/test/fixtures/morning-brief-reasoning-contract-v1.js
-    status: rds3_preparation_only
-    dependency_of_rds2: false
-  dev-lab-2:
-    role: reliability_lab
-    rds3_prep_branch: reliability/epistemic-conformance-harness-v1
-    exact_owned_files:
-      - jarvis-core/test/support/epistemic-conformance-harness.js
-      - jarvis-core/test/epistemic-conformance-harness.test.js
-    status: rds3_preparation_only
-    dependency_of_rds2: false
-    pr_43: ratified_draft_review_only_refresh_required
-  persistent_next_cycle_dispatch:
-    github_issue: 44
-    scope: RDS_3_preparation_only
+  rds3:
+    integration_pr: 67
+    state: complete
+    package_a_issue_58: complete
+    package_b_issue_64: complete
+    package_c_issue_59: complete
+    watchtower_issue_68: complete
+    watchtower_issue_69: complete
+  academic_refresh_orchestration_coverage_v1:
+    state: next_product_facing_work
+    implementation_issue: 73
+    source_availability_rnd_issue: 65
+    provider_oauth_write_expansion_authorized: false
   research_security_docs:
     role: coordination_adversarial_review_continuity_collision_detection
     main_merge_authority: false
@@ -213,21 +262,21 @@ verification_policy:
   - ContextPack selection does not create truth authority.
   - Source Health Diagnostics explanation does not create source authority.
   - Assembly composition does not adjudicate truth.
+  - RDS3 reasoning projection does not create truth/action/LLM authority.
 
 pending_independent_work:
-  - RDS_3_substantive_integration_decision
-  - non_blocking_RDS3_preparation_issue_44
-  - PR_43_refresh_and_review_only_reverification
+  - Academic_Refresh_Orchestration_Coverage_v1_issue_73
+  - source_availability_RnD_issue_65_as_basis
   - manual_commitment_local_apply
   - Teams_M365_coverage_expansion
   - branch_protection_issue_23_negative_test_evidence
   - future_bounded_semantic_email_live_gate_not_yet_authorized
 
 next_sequence:
-  - complete_post_RDS2_docs_only_reconciliation
-  - preserve_RDS2_runtime_baseline_7ecb1037
-  - allow_non_blocking_RDS3_research_without_runtime_adoption
-  - wait_for_RDS_3_before_next_substantive_integration
+  - use_main_8fbe0c67_as_canonical_RDS3_baseline
+  - implement_Academic_Refresh_Orchestration_Coverage_v1_under_separate_dispatch
+  - preserve_issue_65_source_availability_semantics
+  - do_not_expand_provider_OAuth_World_State_write_or_LLM_authority_without_explicit_gate
 
 critical_invariant: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
 ```
