@@ -1,28 +1,34 @@
 # Jarvis — Phase 3 Status
 
-Updated: **2026-09-06**
+Updated: **2026-09-17**
 
-Status: **Maximum-Context academic shadow architecture remains active. Calendar production read/correlation and Gmail production health-only consumption remain established. ContextPack v1, Source Health Diagnostics v1 and Morning Brief Context Assembly v1 are integrated. RDS #2 is complete; the next substantive integration decision belongs to RDS #3.**
+Status: **Maximum-Context academic shadow architecture remains active. Calendar production read/correlation and Gmail production health-only consumption remain established. ContextPack v1, Source Health Diagnostics v1, Morning Brief Context Assembly v1, bounded Morning materialization and Morning Brief Reasoning Projection v1 are integrated. RDS #3 is complete. The next product-facing work is Academic Refresh Orchestration / Coverage v1, grounded in Issue #65 source-availability R&D.**
 
 ## Current substantive baseline
 
-Always live-sync exact `main` before substantial work. The latest integrated runtime/process baseline before this docs-only reconciliation is:
+Always live-sync exact `main` before substantial work. The current canonical runtime/process baseline is:
 
-`7ecb1037b51fe2cf3f6948c625cf1f264336c78f`
+`8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`
 
 Key completed integrations:
 
 - PR #37 — ContextPack v1, standalone deterministic resource-bounded context selection;
 - PR #38 — CI economy, removing duplicate automatic branch/PR runs while preserving PR, `main` post-merge and manual verification;
 - PR #35 — Source Health Diagnostics v1, standalone deterministic interpretation over supplied source metadata;
-- PR #42 — Morning Brief Context Assembly v1, deterministic bounded offline read-only composition over already-materialized Morning Shadow/read-model state.
+- PR #42 — Morning Brief Context Assembly v1, deterministic bounded offline read-only composition over already-materialized Morning Shadow/read-model state;
+- PR #67 — RDS #3 bounded Morning materialization + Morning Brief Reasoning Projection v1, including Package A/B/C and Watchtower blocker corrections #68/#69.
 
-RDS #2 verification:
+RDS #3 post-merge verification:
+
+- PR #67 merge commit: `8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`;
+- Verification Gate #558 / `35223779212`: Ubuntu SUCCESS, Windows SUCCESS on Node 22.16.0.
+
+RDS #2 verification remains historical proof:
 
 - PR #42 pre-merge Gate #541 / `34038352514`: Ubuntu SUCCESS, Windows SUCCESS;
 - PR #42 post-merge Gate #542 / `34038479358`: Ubuntu SUCCESS, Windows SUCCESS.
 
-Docs-only reconciliation commits may advance `main`; do not recursively churn docs merely to pin their SHA. The substantive baseline remains the last runtime/process integration, not a later documentation-only merge.
+Docs-only reconciliation commits may advance `main`; do not recursively churn docs merely to pin their SHA. The substantive baseline remains the latest runtime/process integration.
 
 ## ContextPack v1
 
@@ -52,11 +58,11 @@ The supplied axes remain independent:
 
 A failed refresh supplies no new successful evidence but does not force stale freshness or failed health, erase earlier success, or prove nothing changed. The package grants no health/freshness/coverage/trust/absence authority and has no provider, World State, checkpoint or external-write capability.
 
-## Morning Brief Context Assembly v1 — integrated through PR #42
+## Morning Brief Context Assembly v1 — RDS #2 complete
 
 RDS #2 introduced one bounded composition layer over already-materialized `morning-shadow-read-model-v5` state.
 
-The architecture is explicit:
+The architecture remains explicit:
 
 **ContextPack selects.**  
 **Source Health Diagnostics explains.**  
@@ -75,7 +81,32 @@ RDS #2 did **not** authorize or add:
 - source-conflict resolution;
 - invented trust, health, freshness, coverage or absence authority.
 
-The package is therefore an offline/read-only architectural bridge, not an autonomous reasoning or action layer.
+The package remains an offline/read-only architectural bridge, not an autonomous reasoning or action layer.
+
+## RDS #3 — integrated through PR #67
+
+RDS #3 completes the bounded Morning materialization → reasoning-projection path without expanding source or action authority.
+
+Completed packages:
+
+- **Package A / Issue #58** — bounded Morning materialization and whole-operation admission before usable `morning-shadow-read-model-v5` output;
+- **Package B / Issue #64** — Morning Brief Reasoning Projection v1 over one admitted Morning Shadow model, using the canonical ContextPack and Source Health paths;
+- **Package C / Issue #59** — focused RDS #3 conformance/adversarial coverage;
+- **Watchtower Issue #68** — completed preflight allocation correction bounding `current_entity` type-group materialization before large allocation;
+- **Watchtower Issue #69** — completed real Package A → Package B seam verification.
+
+The accepted integrated pipeline preserves boundedness, deterministic ordering, exact finite domains, fail-closed materialization and `absence=NOT_PROVEN` semantics in the reasoning projection. ContextPack remains the sole payload-selection/budget authority.
+
+RDS #3 did **not** authorize or add:
+
+- provider/network calls or provider refresh;
+- OAuth scope expansion;
+- World State mutation/write authority;
+- provider/external writes;
+- LLM/model execution or live prompt authority;
+- notification/scheduler behavior;
+- conflict resolution or winner selection;
+- new trust, health, freshness, coverage or absence authority.
 
 ## Repository verification / protection
 
@@ -113,22 +144,23 @@ The authority-bearing pipeline remains:
 
 PR #16, #25, #26 and #28 remain integrated. No live semantic-email materialization or real production semantic review/provenance/operator-authority event was performed by those offline security gates. Any future semantic provider operation requires a separate bounded gate.
 
-## Workstream state after RDS #2
+## Workstream state after RDS #3
 
-- `primary-development` / Main HQ — RDS #2 integration complete; next substantive integration decision is RDS #3;
-- `feature-lab-1` — non-blocking RDS #3 preparation on `research/morning-brief-reasoning-contract-v1`, exact ownership recorded in persistent issue #44;
-- `dev-lab-2` / Reliability Lab — non-blocking RDS #3 preparation on `reliability/epistemic-conformance-harness-v1`; PR #43 is ratified only as draft/review-only and must refresh/reverify before renewed acceptance;
-- `research` / `security-review` / `docs-watchtower` — coordination/adversarial/continuity role remains non-merge authority.
-
-The RDS #3 preparation tracks were not dependencies of completed RDS #2 and are not automatically eligible for `main` integration.
+- `primary-development` / Main HQ — RDS #3 integration complete; final architecture, integration and merge-order authority remains with HQ;
+- Package A/B/C and Watchtower blockers #68/#69 are completed and no longer pending prep/integration work;
+- next product-facing package: **Academic Refresh Orchestration / Coverage v1** (Issue #73);
+- source-availability R&D basis: **Issue #65**, including explicit distinction between connector installed/authenticated/exposed/current-conversation-allowed/action-allowed/provider-success states and the invariant that one source failure must not erase other successful source evidence;
+- `research` / `security-review` / `docs-watchtower` retain coordination/adversarial/continuity roles without independent merge authority.
 
 `CHAT = disposable workspace`; `GITHUB = persistent project memory`.
 
-## Next architecture decision
+## Next architecture work
 
-**RDS #2 is complete. No further substantive integration is authorized by this reconciliation; the next such decision belongs to RDS #3.**
+**RDS #3 is complete. The next product-facing work is Academic Refresh Orchestration / Coverage v1.**
 
-Research/spec/fixtures/test-only preparation may proceed inside its bounded ownership, but runtime adoption, provider expansion, LLM integration, semantic-email live materialization, manual writes, Teams expansion or other architectural changes require an explicit RDS #3 Main-HQ decision and protected integration path.
+That package must compose existing admitted read-only academic source state while preserving independent per-source outcomes and canonical source-health semantics. Issue #65 is the source-availability R&D basis; Issue #73 is the implementation dispatch.
+
+No provider/OAuth/World-State-write/semantic-Gmail/LLM/scheduler/notification/external-write expansion is implied by this transition. Any such expansion requires a separate explicit Main-HQ gate.
 
 ## Non-negotiable invariants
 
@@ -144,5 +176,6 @@ Research/spec/fixtures/test-only preparation may proceed inside its bounded owne
 - ContextPack selection != truth authority
 - diagnostics explanation != source authority
 - assembly composition != truth adjudication
+- reasoning projection != truth/action/LLM authority
 
 **Read broadly, correlate deeply, write narrowly, never hide uncertainty.**
