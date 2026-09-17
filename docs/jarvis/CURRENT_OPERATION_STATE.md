@@ -1,14 +1,14 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-09-06**
+Updated: **2026-09-17**
 
 This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work; do not recursively edit continuity merely to pin a docs-only merge SHA.
 
 ## Integrated runtime / process baseline
 
-The latest substantive integration baseline before this docs-only reconciliation is:
+The current canonical substantive integration baseline is:
 
-`7ecb1037b51fe2cf3f6948c625cf1f264336c78f`
+`8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`
 
 It contains:
 
@@ -16,9 +16,15 @@ It contains:
 - **CI economy** integrated through PR #38, removing duplicate automatic branch+PR verification while preserving PR verification, `main` post-merge verification and manual dispatch;
 - **Source Health Diagnostics v1** integrated through PR #35 as a standalone deterministic interpretation layer over already-authoritative source metadata;
 - **Morning Brief Context Assembly v1** integrated through PR #42 as a deterministic, bounded, offline, read-only composition layer over already-materialized Morning Shadow/read-model state;
+- **RDS #3 bounded Morning materialization + Morning Brief Reasoning Projection v1** integrated through PR #67, including Package A/B/C and the accepted Watchtower corrections from Issues #68 and #69;
 - active repository ruleset **`main-protection`** requiring PR integration, resolved review threads, strict Ubuntu + Windows required checks, normal `merge` method, and no configured bypass actor.
 
-RDS #2 verification evidence:
+RDS #3 verification evidence:
+
+- PR #67 merged as `8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`;
+- post-merge Verification Gate #558 / `35223779212` — Ubuntu SUCCESS, Windows SUCCESS on Node 22.16.0.
+
+RDS #2 verification evidence remains historical proof:
 
 - PR #42 pre-merge Verification Gate #541 / `34038352514` — Ubuntu SUCCESS, Windows SUCCESS;
 - PR #42 post-merge Verification Gate #542 / `34038479358` — Ubuntu SUCCESS, Windows SUCCESS.
@@ -64,7 +70,7 @@ The assembly consumes already-materialized `morning-shadow-read-model-v5` state.
 
 The assembly fails closed on incompatible versions or inconsistent materialized snapshot representations rather than choosing which upstream representation is true.
 
-RDS #2 grants **no new provider/OAuth/World-State/write/LLM authority**. In particular, the assembly does not:
+RDS #2 granted **no new provider/OAuth/World-State/write/LLM authority**. In particular, the assembly does not:
 
 - call or refresh Moodle, Gmail, Calendar or Teams;
 - broaden OAuth scopes;
@@ -74,6 +80,20 @@ RDS #2 grants **no new provider/OAuth/World-State/write/LLM authority**. In part
 - perform external writes;
 - resolve source conflicts;
 - invent trust, health, freshness, coverage or absence authority.
+
+## RDS #3 — bounded Morning materialization + reasoning projection complete
+
+RDS #3 is integrated through PR #67 on the canonical baseline `8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`.
+
+Integrated work includes:
+
+- **Package A / Issue #58** — bounded, read-only Morning materialization with whole-operation admission before usable `morning-shadow-read-model-v5` output;
+- **Package B / Issue #64** — `Morning Brief Reasoning Projection v1`, built only from one admitted trusted Morning Shadow model through the canonical ContextPack and Source Health paths;
+- **Package C / Issue #59** — RDS #3 conformance and adversarial test coverage;
+- **Issue #68** — Watchtower blocker closed by bounding current-entity type-group preflight allocation before unbounded materialization;
+- **Issue #69** — Watchtower blocker closed by adding the real Package A → Package B seam witnesses.
+
+RDS #3 preserves the existing authority boundaries. It did **not** add provider/network calls, broaden OAuth, authorize World State writes, add provider/external writes, authorize LLM/model execution, create live prompt authority, or elevate trust/coverage/absence/conflict authority. The reasoning projection is a bounded deterministic projection, not an autonomous truth or action engine.
 
 ## Production source state
 
@@ -122,22 +142,21 @@ Issue #23 remains open because its acceptance criteria also request practical ne
 
 GitHub is persistent project memory; chats are disposable workspaces.
 
-- `primary-development` / Main HQ — RDS #2 integration complete; final architecture, integration and merge-order authority remains with HQ;
-- `feature-lab-1` — RDS #3 preparation only on `research/morning-brief-reasoning-contract-v1` under the persistent coordination map in issue #44;
-- `dev-lab-2` / Reliability Lab — RDS #3 preparation only on `reliability/epistemic-conformance-harness-v1`; PR #43 is draft/review-only and requires refresh onto the RDS #2 baseline before renewed review;
-- `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection.
+- `primary-development` / Main HQ — RDS #3 integration complete; final architecture, integration and merge-order authority remains with HQ;
+- RDS #3 Package A/B/C and Watchtower corrections #68/#69 are completed and no longer preparatory workstreams;
+- `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection remain non-merge authority.
 
-The RDS #3 preparatory tracks are not dependencies of completed RDS #2 and are not implicitly merge-authorized.
+## Next substantive work
 
-## Next substantive decision
+**RDS #3 is COMPLETE. The next product-facing work is Academic Refresh Orchestration / Coverage v1.**
 
-**RDS #2 is COMPLETE. The next substantive integration decision belongs to RDS #3.**
+The source-availability R&D basis is Issue #65, which distinguishes connector installation/authentication/exposure/current-conversation permission/action permission/provider success and requires one-source failure not to erase successful evidence from other sources. The current implementation dispatch is Issue #73.
 
-No research/preparatory package becomes runtime architecture merely by existing. Any adoption of the reasoning contract, epistemic conformance harness, provider-backed semantics, manual writes, Teams expansion or another runtime surface requires a fresh RDS #3 Main-HQ decision and the protected integration path.
+This next package must preserve current read-only and epistemic boundaries. Any provider/OAuth expansion, World State write authority, semantic Gmail authority, LLM execution, scheduler/notification behavior or external-write capability requires a separate explicit authorization path.
 
 ## Authority state
 
-Repository development through isolated branches and protected verified merges is authorized. Repeat provider reads merely to refresh evidence, broader OAuth scopes, provider writes, World State mutation, LLM/live-prompt authority, arbitrary remote shell authority and global absence claims are not implicitly authorized by RDS #2.
+Repository development through isolated branches and protected verified merges is authorized. Repeat provider reads merely to refresh evidence, broader OAuth scopes, provider writes, World State mutation, LLM/live-prompt authority, arbitrary remote shell authority and global absence claims are not implicitly authorized by RDS #3.
 
 ## Critical invariants
 
