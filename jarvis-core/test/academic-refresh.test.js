@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ACADEMIC_REFRESH_SOURCE_HEALTH_COMPATIBILITY_VERSION,
   ACADEMIC_REFRESH_VERSION,
   buildAcademicRefreshV1,
 } from "../src/academic/academic-refresh.js";
@@ -211,19 +212,41 @@ function source(output, sourceId) {
   return output.sources.find((item) => item.sourceId === sourceId);
 }
 
-test("returns deterministic complete academic-refresh-v1 envelope from three fresh sources", () => {
+function compatibility(output, sourceId) {
+  return output.sourceHealthCompatibility.sources.find((item) => item.sourceId === sourceId);
+}
+
+test("returns deterministic read-current envelope with qualified admitted-view coverage", () => {
   const model = makeReadModel();
   const first = refresh(model);
   const second = refresh(model);
 
   assert.equal(first.version, ACADEMIC_REFRESH_VERSION);
   assert.equal(first.outcome, "success");
+  assert.equal(first.generatedAtUnix, GENERATED_AT);
+  assert.deepEqual(first.readSemantics, {
+    mode: "read_current_admitted_state",
+    providerAcquisitionPerformed: false,
+    checkpointComparisonPerformed: false,
+    temporalDeltaComputed: false,
+    noChangesClaimAllowed: false,
+    generatedAtUnixMeaning: "evaluation_materialization_time",
+    sourceLastVerifiedAtUnixMeaning: "provider_verification_time_when_available",
+  });
+  assert.equal(first.coverage.dimension, "admitted_read_health_view");
   assert.equal(first.coverage.state, "complete");
+  assert.equal(first.coverage.semanticAcademicCoverage, "not_proven");
+  assert.equal(first.coverage.gmailSemanticCoverage, "not_proven");
+  assert.equal(first.coverage.gmailForwardingTeamsCoverage, "not_proven");
+  assert.equal(first.coverage.globalAbsenceClaimAllowed, false);
   assert.deepEqual(first.coverage.sourceOrder, ["moodle", "calendar", "gmail"]);
   assert.deepEqual(first.sources.map((item) => item.sourceId), ["moodle", "calendar", "gmail"]);
+  assert.equal(Object.hasOwn(first, "delta"), false);
+  assert.equal(first.currentAdmittedState.gmail.mode, "health_only");
+  assert.deepEqual(first.currentAdmittedState.gmail.semanticItems, []);
+  assert.equal(first.sourceHealthCompatibility.version, ACADEMIC_REFRESH_SOURCE_HEALTH_COMPATIBILITY_VERSION);
+  assert.equal(first.sourceHealthCompatibility.olderConsumerDomainsWidened, false);
   assert.deepEqual(first, second);
-  assert.equal(first.delta.gmail.mode, "health_only");
-  assert.deepEqual(first.delta.gmail.semanticItems, []);
 });
 
 test("Moodle remains available when Calendar and Gmail refresh are unavailable before provider invocation", () => {
@@ -240,10 +263,92 @@ test("Moodle remains available when Calendar and Gmail refresh are unavailable b
   assert.equal(output.coverage.state, "partial");
   assert.equal(source(output, "calendar").status, "refresh_unavailable");
   assert.equal(source(output, "calendar").refreshAttempted, false);
+  assert.equal(source(output, "calendar").lastVerifiedAtUnix, 19_900);
   assert.equal(source(output, "gmail").status, "refresh_unavailable");
   assert.equal(source(output, "gmail").refreshAttempted, false);
-  assert.equal(output.delta.moodle.nextActions.available, true);
-  assert.match(JSON.stringify(output.delta.moodle.nextActions), /Assignment A/);
+  assert.equal(output.currentAdmittedState.moodle.nextActions.available, true);
+  assert.match(JSON.stringify(output.currentAdmittedState.moodle.nextActions), /Assignment A/);
+
+  for (const sourceId of ["calendar", "gmail"]) {
+    const result = compatibility(output, sourceId);
+    assert.deepEqual(result.academicRefreshV1, { state: "compatible", reasonCodes: [] });
+    assert.deepEqual(result.morningBriefSourceHealthAdapterV1, {
+      state: "incompatible",
+      reasonCodes: ["refresh_unavailable_not_attempted"],
+    });
+    assert.deepEqual(result.morningBriefReasoningProjectionV1, {
+      state: "incompatible",
+      reasonCodes: [
+        "upstream_diagnostics_incompatible",
+        "source_status_not_admitted",
+        "source_limitation_not_admitted",
+      ],
+    });
+  }
+});
+
+test("attempted refresh_unavailable is diagnostics-compatible but remains outside RDS3 source domains", () => {
+  const model = makeReadModel({
+    sourceOverrides: {
+      calendar: {
+        status: "refresh_unavailable",
+        refreshAttempted: true,
+        refreshSucceeded: false,
+      },
+    },
+  });
+  model.morning.sourceHealth = structuredClone(model.sourceHealth.sources);
+  const output = refresh(model);
+  const result = compatibility(output, "calendar");
+
+  assert.equal(output.outcome, "success");
+  assert.equal(source(output, "calendar").refreshAttempted, true);
+  assert.deepEqual(result.morningBriefSourceHealthAdapterV1, { state: "compatible", reasonCodes: [] });
+  assert.deepEqual(result.morningBriefReasoningProjectionV1, {
+    state: "incompatible",
+    reasonCodes: ["source_status_not_admitted", "source_limitation_not_admitted"],
+  });
+});
+
+test("RDS3 limitation-domain mismatch stays visible without widening RDS3", () => {
+  const model = makeReadModel({
+    sourceOverrides: {
+      gmail: {
+        status: "incomplete",
+        freshnessState: "incomplete",
+        limitations: ["gmail_scope_incomplete"],
+      },
+    },
+  });
+  model.morning.sourceHealth = structuredClone(model.sourceHealth.sources);
+  const output = refresh(model);
+  const result = compatibility(output, "gmail");
+
+  assert.equal(output.outcome, "success");
+  assert.deepEqual(result.morningBriefSourceHealthAdapterV1, { state: "compatible", reasonCodes: [] });
+  assert.deepEqual(result.morningBriefReasoningProjectionV1, {
+    state: "incompatible",
+    reasonCodes: ["source_limitation_not_admitted"],
+  });
+});
+
+test("producer-valid but unsupported Academic Refresh tuple fails as consumer incompatibility", () => {
+  const model = makeReadModel({
+    sourceOverrides: {
+      calendar: {
+        status: "refresh_failed",
+        refreshAttempted: false,
+        refreshSucceeded: false,
+      },
+    },
+  });
+  model.morning.sourceHealth = structuredClone(model.sourceHealth.sources);
+
+  assert.deepEqual(refresh(model), {
+    version: ACADEMIC_REFRESH_VERSION,
+    outcome: "failed",
+    failure: { code: "source_health_consumer_incompatible" },
+  });
 });
 
 test("retained stale source is never promoted to fresh", () => {
@@ -276,10 +381,10 @@ test("unknown freshness remains incomplete rather than becoming empty", () => {
   assert.equal(output.outcome, "success");
   assert.equal(source(output, "calendar").status, "incomplete");
   assert.equal(source(output, "calendar").freshnessState, "unknown");
-  assert.equal(output.delta.calendar.schedule.available, true);
+  assert.equal(output.currentAdmittedState.calendar.schedule.available, true);
 });
 
-test("one refresh failure does not contaminate other source status or delta", () => {
+test("one refresh failure does not contaminate other source status or admitted material", () => {
   const model = makeReadModel({
     sourceOverrides: {
       gmail: { status: "refresh_failed", refreshAttempted: true, refreshSucceeded: false },
@@ -291,11 +396,11 @@ test("one refresh failure does not contaminate other source status or delta", ()
   assert.equal(output.outcome, "success");
   assert.equal(source(output, "gmail").status, "refresh_failed");
   assert.equal(source(output, "moodle").status, "fresh_verified");
-  assert.match(JSON.stringify(output.delta.moodle.urgentItems), /Urgent Assignment/);
-  assert.equal(output.delta.calendar.schedule.available, true);
+  assert.match(JSON.stringify(output.currentAdmittedState.moodle.urgentItems), /Urgent Assignment/);
+  assert.equal(output.currentAdmittedState.calendar.schedule.available, true);
 });
 
-test("Gmail remains health-only and cannot emit semantic mail facts", () => {
+test("Gmail remains health-only and cannot emit semantic mail facts or semantic completeness", () => {
   const model = makeReadModel();
   model.gmail.subject = "SECRET SUBJECT";
   model.gmail.body = "SECRET BODY";
@@ -304,12 +409,48 @@ test("Gmail remains health-only and cannot emit semantic mail facts", () => {
   const output = refresh(model);
   const serialized = JSON.stringify(output);
   assert.equal(output.outcome, "success");
-  assert.equal(output.delta.gmail.semanticContentAvailable, false);
-  assert.equal(output.delta.gmail.semanticRecognitionAuthorized, false);
-  assert.deepEqual(output.delta.gmail.semanticItems, []);
+  assert.equal(output.currentAdmittedState.gmail.semanticContentAvailable, false);
+  assert.equal(output.currentAdmittedState.gmail.semanticRecognitionAuthorized, false);
+  assert.deepEqual(output.currentAdmittedState.gmail.semanticItems, []);
+  assert.equal(output.coverage.gmailSemanticCoverage, "not_proven");
+  assert.equal(output.coverage.gmailForwardingTeamsCoverage, "not_proven");
+  assert.equal(output.coverage.globalAbsenceClaimAllowed, false);
   assert.equal(serialized.includes("SECRET SUBJECT"), false);
   assert.equal(serialized.includes("SECRET BODY"), false);
   assert.equal(serialized.includes("secret@example.test"), false);
+});
+
+test("scoped-read safety context marks omitted families not included rather than absent", () => {
+  const omittedSentinel = "OMITTED-LIMITATION-SENTINEL";
+  const model = makeReadModel({
+    morningOverrides: {
+      limitations: [{
+        source: "calendar",
+        code: "calendar_role_unclassified",
+        message: omittedSentinel,
+      }],
+    },
+  });
+  const output = refresh(model);
+  const serialized = JSON.stringify(output);
+
+  assert.equal(output.outcome, "success");
+  assert.deepEqual(output.safetyContext, {
+    viewClass: "scoped_read_current_admitted_state",
+    rds3ReasoningProjectionEquivalent: false,
+    selectedCandidateEnvelope: "content_only",
+    contextPackSelectionPerformed: false,
+    contextPackAuthorityWidened: false,
+    contextPackWithheldPayloadReintroduced: false,
+    omittedEvidence: [
+      { family: "morning.conflicts", state: "not_included_not_absent" },
+      { family: "morning.limitations", state: "not_included_not_absent" },
+      { family: "morning.cross_source_academic", state: "not_included_not_absent" },
+      { family: "morning.manual_commitments", state: "not_included_not_absent" },
+    ],
+  });
+  assert.deepEqual(Object.keys(output.currentAdmittedState), ["moodle", "calendar", "gmail"]);
+  assert.equal(serialized.includes(omittedSentinel), false);
 });
 
 test("warnings are source-major and code-sorted with fixed Gmail semantic warning", () => {
@@ -347,7 +488,7 @@ test("unknown source identity and arbitrary limitation codes fail closed", () =>
   const arbitraryReason = makeReadModel();
   arbitraryReason.sourceHealth.sources.calendar.limitations = ["calendar_exam_moved_tomorrow"];
   arbitraryReason.morning.sourceHealth = structuredClone(arbitraryReason.sourceHealth.sources);
-  assert.equal(refresh(arbitraryReason).failure.code, "unsupported_source_health_value");
+  assert.equal(refresh(arbitraryReason).failure.code, "source_health_consumer_incompatible");
 });
 
 test("snapshot source-health mirror contradiction fails closed", () => {
@@ -373,7 +514,7 @@ test("candidate adapter item overflow maps to bounded resource failure", () => {
   assert.equal(Object.hasOwn(output.failure, "message"), false);
 });
 
-test("all uninitialized/not-connected sources are insufficient without an empty claim", () => {
+test("all uninitialized/not-connected sources are insufficient without an empty or no-changes claim", () => {
   const model = makeReadModel({
     sourceOverrides: {
       moodle: {
@@ -398,12 +539,15 @@ test("all uninitialized/not-connected sources are insufficient without an empty 
   });
   model.morning.sourceHealth = structuredClone(model.sourceHealth.sources);
   const output = refresh(model);
+  const serialized = JSON.stringify(output);
 
   assert.equal(output.outcome, "success");
   assert.equal(output.coverage.state, "insufficient");
+  assert.equal(output.coverage.semanticAcademicCoverage, "not_proven");
+  assert.equal(output.readSemantics.noChangesClaimAllowed, false);
   assert.equal(output.sources.some((item) => item.status === "fresh_verified"), false);
-  assert.equal(JSON.stringify(output).includes("no_changes"), false);
-  assert.equal(JSON.stringify(output).includes('"empty"'), false);
+  assert.equal(serialized.includes("no_changes"), false);
+  assert.equal(serialized.includes('"empty"'), false);
 });
 
 test("semantic Gmail authority expansion fails the core snapshot admission", () => {
