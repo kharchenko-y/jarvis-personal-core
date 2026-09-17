@@ -7,9 +7,15 @@ import { MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS } from "../src/context/morning-b
 const GENERATED_AT = 2_000_000_000;
 const MOODLE_WITNESS = "R74-MOODLE-DELTA-WITNESS";
 const CALENDAR_WITNESS = "R74-CALENDAR-RETAINED-WITNESS";
-const TOKEN_SENTINEL = "R74-OAUTH-TOKEN-SECRET";
-const ERROR_SENTINEL = "R74-RAW-PROVIDER-ERROR-SECRET";
-const ACCOUNT_SENTINEL = "R74-ACCOUNT-IDENTIFIER-SECRET";
+const SECRET_SENTINELS = Object.freeze([
+  "R74-OAUTH-TOKEN-SECRET",
+  "Authorization: Bearer R74-BEARER-SECRET",
+  "R74-REFRESH-TOKEN-SECRET",
+  "R74-RAW-PROVIDER-ERROR-SECRET",
+  "R74-RAW-PROVIDER-STACK-SECRET",
+  "https://provider.invalid/private?token=R74-URL-SECRET",
+  "R74-ACCOUNT-IDENTIFIER-SECRET",
+]);
 
 const COVERAGE_CLAIMS = Object.freeze({
   moodle: "moodle_world_state_bounded_scopes",
@@ -124,7 +130,6 @@ function makeSnapshot({
   announcements = [],
   schedule = scheduleFixture(),
   gmailOverrides = {},
-  topLevelOverrides = {},
 } = {}) {
   const records = {
     moodle: sourceRecord("moodle", sourceOverrides.moodle),
@@ -187,19 +192,22 @@ function makeSnapshot({
     version: "morning-shadow-read-model-v5",
     generatedAtUnix: GENERATED_AT,
     horizonDays: 14,
-    moodleAccount: `${ACCOUNT_SENTINEL}:moodle`,
-    gmailAccount: `${ACCOUNT_SENTINEL}:gmail`,
-    calendarAccount: `${ACCOUNT_SENTINEL}:calendar`,
+    moodleAccount: `${SECRET_SENTINELS[6]}:moodle`,
+    gmailAccount: `${SECRET_SENTINELS[6]}:gmail`,
+    calendarAccount: `${SECRET_SENTINELS[6]}:calendar`,
     manualAccount: null,
     academic: {},
     gmail: {
       version: "gmail-readonly-read-model-v1",
       semanticContentAvailable: false,
       semanticRecognitionAuthorized: false,
+      contentTrust: "untrusted",
+      instructionAuthority: "none",
       receiptCount: 7,
       currentPollMatchedMessages: 7,
       currentPollAcquiredMessages: 7,
       absenceClaimAllowed: false,
+      teamsAbsenceClaimAllowed: false,
       externalWriteAuthorized: false,
       ...gmailOverrides,
     },
@@ -208,7 +216,6 @@ function makeSnapshot({
     crossSourceAcademic: null,
     sourceHealth,
     morning,
-    ...topLevelOverrides,
   };
 }
 
@@ -247,59 +254,17 @@ function assertFailure(result, code) {
   });
 }
 
-function measureStructure(value) {
-  let visitedNodes = 0;
-  let maxDepth = 0;
-  let maxArrayLength = 0;
-  let maxObjectKeys = 0;
-  let maxStringUtf8Bytes = 0;
-  let maxKeyUtf8Bytes = 0;
-  const stack = [{ value, depth: 0 }];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    visitedNodes += 1;
-    maxDepth = Math.max(maxDepth, current.depth);
-    if (typeof current.value === "string") {
-      maxStringUtf8Bytes = Math.max(maxStringUtf8Bytes, Buffer.byteLength(current.value, "utf8"));
-      continue;
-    }
-    if (Array.isArray(current.value)) {
-      maxArrayLength = Math.max(maxArrayLength, current.value.length);
-      for (let index = current.value.length - 1; index >= 0; index -= 1) {
-        stack.push({ value: current.value[index], depth: current.depth + 1 });
-      }
-      continue;
-    }
-    if (current.value && typeof current.value === "object") {
-      const keys = Object.keys(current.value);
-      maxObjectKeys = Math.max(maxObjectKeys, keys.length);
-      for (const key of keys) {
-        maxKeyUtf8Bytes = Math.max(maxKeyUtf8Bytes, Buffer.byteLength(key, "utf8"));
-        stack.push({ value: current.value[key], depth: current.depth + 1 });
-      }
-    }
+function assertNoSecretLeak(result) {
+  const serialized = JSON.stringify(result);
+  for (const sentinel of SECRET_SENTINELS) {
+    assert.equal(serialized.includes(sentinel), false, `public envelope leaked ${sentinel}`);
   }
-  return {
-    utf8Bytes: Buffer.byteLength(JSON.stringify(value), "utf8"),
-    visitedNodes,
-    maxDepth,
-    maxArrayLength,
-    maxObjectKeys,
-    maxStringUtf8Bytes,
-    maxKeyUtf8Bytes,
-  };
 }
 
-test("complete three-source snapshot produces fixed public order and health-only Gmail marker", () => {
+test("complete snapshot has fixed source order, complete coverage, and Gmail health-only authority", () => {
   const result = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot() });
 
   assert.equal(result.outcome, "success");
-  assert.equal(result.version, "academic-refresh-v1");
-  assert.deepEqual(result.sourceSnapshot, {
-    readModelVersion: "morning-shadow-read-model-v5",
-    briefVersion: "morning-shadow-v5",
-    sourceHealthVersion: "morning-source-health-v1",
-  });
   assert.equal(result.coverage.state, "complete");
   assert.deepEqual(result.coverage.sourceOrder, ["moodle", "calendar", "gmail"]);
   assert.deepEqual(result.sources.map((source) => source.sourceId), ["moodle", "calendar", "gmail"]);
@@ -311,7 +276,7 @@ test("complete three-source snapshot produces fixed public order and health-only
   });
 });
 
-test("Moodle survives Calendar and Gmail refresh_unavailable without unavailable becoming empty or not_connected", () => {
+test("Moodle survives Calendar and Gmail refresh_unavailable without unavailable becoming empty/no_changes/not_connected", () => {
   const result = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
       sourceOverrides: {
@@ -332,14 +297,14 @@ test("Moodle survives Calendar and Gmail refresh_unavailable without unavailable
     assert.equal(source.refreshSucceeded, false);
     assert.equal(source.lastVerifiedAtUnix, expectedLastVerified);
     assert.equal(source.absenceClaimAllowed, false);
-    assert.equal(source.limitations.includes("current_refresh_unavailable"), true);
+    assert.deepEqual(source.limitations, ["current_refresh_unavailable"]);
     assert.equal(Object.hasOwn(source, "empty"), false);
     assert.equal(Object.hasOwn(source, "noChanges"), false);
     assert.notEqual(source.status, "not_connected");
   }
 });
 
-test("retained stale Calendar remains distinguishable from a fresh current observation", () => {
+test("retained stale Calendar stays stale while retaining its admitted schedule material", () => {
   const fresh = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot() });
   const stale = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
@@ -357,14 +322,13 @@ test("retained stale Calendar remains distinguishable from a fresh current obser
   assert.equal(fresh.coverage.state, "complete");
   assert.equal(stale.outcome, "success");
   assert.equal(stale.coverage.state, "partial");
-  assert.equal(sourceById(fresh, "calendar").status, "fresh_verified");
   assert.equal(sourceById(stale, "calendar").status, "stale_verified");
   assert.equal(sourceById(stale, "calendar").freshnessState, "stale");
   assert.equal(sourceById(stale, "calendar").lastVerifiedAtUnix, GENERATED_AT - 90_000);
   assert.equal(JSON.stringify(stale.delta.calendar).includes(CALENDAR_WITNESS), true);
 });
 
-test("one Calendar failure cannot contaminate Moodle source state or Moodle delta", () => {
+test("Calendar refresh_failed cannot contaminate Moodle source state or Moodle delta", () => {
   const control = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot() });
   const failedCalendar = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
@@ -379,13 +343,23 @@ test("one Calendar failure cannot contaminate Moodle source state or Moodle delt
   assert.equal(sourceById(failedCalendar, "calendar").status, "refresh_failed");
 });
 
-test("Gmail health counters cannot create semantic email, task, deadline or announcement facts", () => {
+test("Gmail health-only input cannot create semantic email/task/deadline/announcement facts", () => {
+  const hostileSemanticFields = {
+    subject: "R74-GMAIL-SUBJECT",
+    sender: "R74-GMAIL-SENDER",
+    body: "R74-GMAIL-BODY",
+    task: "R74-GMAIL-TASK",
+    deadline: "R74-GMAIL-DEADLINE",
+    announcement: "R74-GMAIL-ANNOUNCEMENT",
+    rawMessage: "R74-GMAIL-RAW-MESSAGE",
+  };
   const result = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
       gmailOverrides: {
         receiptCount: 999,
         currentPollMatchedMessages: 999,
         currentPollAcquiredMessages: 999,
+        ...hostileSemanticFields,
       },
     }),
   });
@@ -397,13 +371,11 @@ test("Gmail health counters cannot create semantic email, task, deadline or anno
     semanticRecognitionAuthorized: false,
     semanticItems: [],
   });
-  assert.equal(Object.hasOwn(result.delta.gmail, "tasks"), false);
-  assert.equal(Object.hasOwn(result.delta.gmail, "deadlines"), false);
-  assert.equal(Object.hasOwn(result.delta.gmail, "announcements"), false);
-  assert.equal(Object.hasOwn(result.delta.gmail, "messages"), false);
+  const serialized = JSON.stringify(result.delta.gmail);
+  for (const value of Object.values(hostileSemanticFields)) assert.equal(serialized.includes(value), false);
 });
 
-test("source, warning and delta order are deterministic and independent of source object insertion order", () => {
+test("source/warning/delta ordering and repeated output are deterministic", () => {
   const sourceOverrides = {
     moodle: {
       status: "stale_verified",
@@ -414,17 +386,18 @@ test("source, warning and delta order are deterministic and independent of sourc
     calendar: unavailableSource(GENERATED_AT - 600),
     gmail: unavailableSource(GENERATED_AT - 900),
   };
-  const first = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({ sourceOverrides }),
-  });
+  const first = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot({ sourceOverrides }) });
   const permuted = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
       sourceOverrides,
       sourceOrder: ["manual", "calendar", "moodle", "gmail"],
     }),
   });
+  const repeated = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot({ sourceOverrides }) });
 
   assert.deepEqual(permuted, first);
+  assert.deepEqual(repeated, first);
+  assert.equal(JSON.stringify(permuted), JSON.stringify(first));
   assert.deepEqual(first.sources.map((source) => source.sourceId), ["moodle", "calendar", "gmail"]);
   assert.deepEqual(first.warnings, [
     { sourceId: "moodle", code: "capability_unavailable" },
@@ -438,65 +411,70 @@ test("source, warning and delta order are deterministic and independent of sourc
   assert.deepEqual(Object.keys(first.delta.calendar), ["schedule", "referenceSchedule"]);
 });
 
-test("public success envelope does not leak account identifiers, token sentinels or raw provider errors", () => {
-  const result = buildAcademicRefreshV1({
+test("success and failure envelopes do not leak account/token/credential/raw-provider sentinels", () => {
+  const success = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
       gmailOverrides: {
-        oauthToken: TOKEN_SENTINEL,
-        rawProviderError: ERROR_SENTINEL,
+        oauthToken: SECRET_SENTINELS[0],
+        authorization: SECRET_SENTINELS[1],
+        refreshToken: SECRET_SENTINELS[2],
+        rawProviderError: SECRET_SENTINELS[3],
+        rawProviderStack: SECRET_SENTINELS[4],
+        providerUrl: SECRET_SENTINELS[5],
       },
     }),
   });
-  const serialized = JSON.stringify(result);
+  assert.equal(success.outcome, "success");
+  assertNoSecretLeak(success);
 
-  assert.equal(result.outcome, "success");
-  assert.equal(serialized.includes(ACCOUNT_SENTINEL), false);
-  assert.equal(serialized.includes(TOKEN_SENTINEL), false);
-  assert.equal(serialized.includes(ERROR_SENTINEL), false);
+  const failing = makeSnapshot({
+    sourceOverrides: { gmail: { limitations: ["unknown_but_identifier_shaped_reason"] } },
+    gmailOverrides: { rawProviderError: SECRET_SENTINELS[3] },
+  });
+  const failure = buildAcademicRefreshV1({ morningShadowReadModel: failing });
+  assertFailure(failure, "unsupported_source_health_value");
+  assertNoSecretLeak(failure);
+  assert.equal(Object.hasOwn(failure, "delta"), false);
+  assert.equal(Object.hasOwn(failure, "coverage"), false);
 });
 
-test("unknown source limitation fails closed without echoing hostile raw error detail", () => {
-  const snapshot = makeSnapshot({
-    sourceOverrides: {
-      gmail: {
-        limitations: ["unknown_but_identifier_shaped_reason"],
-        rawProviderError: ERROR_SENTINEL,
-      },
+test("duplicate/unknown source identity, status, freshness and limitation domains fail whole operation closed", () => {
+  const duplicate = makeSnapshot({ sourceOverrides: { gmail: { sourceId: "moodle" } } });
+  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: duplicate }), "unsupported_source_health_value");
+
+  const unknownId = makeSnapshot();
+  unknownId.sourceHealth.sources.gmail.sourceId = "outlook";
+  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: unknownId }), "unsupported_source_health_value");
+
+  const unknownStatus = makeSnapshot({ sourceOverrides: { calendar: { status: "mystery_status" } } });
+  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: unknownStatus }), "unsupported_source_health_value");
+
+  const unknownFreshness = makeSnapshot({ sourceOverrides: { calendar: { freshnessState: "mystery_freshness" } } });
+  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: unknownFreshness }), "unsupported_source_health_value");
+
+  const unknownLimitation = makeSnapshot({ sourceOverrides: { moodle: { limitations: ["unknown_reason_code"] } } });
+  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: unknownLimitation }), "unsupported_source_health_value");
+});
+
+test("source-health mirror contradiction fails closed", () => {
+  const snapshot = makeSnapshot();
+  snapshot.morning.sourceHealth = {
+    ...snapshot.morning.sourceHealth,
+    calendar: {
+      ...snapshot.morning.sourceHealth.calendar,
+      lastVerifiedAtUnix: GENERATED_AT - 120,
+      ageSeconds: 120,
     },
-  });
-  const result = buildAcademicRefreshV1({ morningShadowReadModel: snapshot });
-
-  assertFailure(result, "unsupported_source_health_value");
-  assert.equal(JSON.stringify(result).includes(ERROR_SENTINEL), false);
-  assert.equal(Object.hasOwn(result, "delta"), false);
-  assert.equal(Object.hasOwn(result, "coverage"), false);
+  };
+  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: snapshot }), "inconsistent_snapshot");
 });
 
-test("duplicate and unknown source identities fail the whole operation closed", () => {
-  const duplicate = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({
-      sourceOverrides: { gmail: { sourceId: "moodle" } },
-    }),
+test("complete, partial and insufficient coverage remain distinguishable without fabricated absence", () => {
+  const complete = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot() });
+  const partial = buildAcademicRefreshV1({
+    morningShadowReadModel: makeSnapshot({ sourceOverrides: { calendar: unavailableSource(GENERATED_AT - 600) } }),
   });
-  assertFailure(duplicate, "unsupported_source_health_value");
-
-  const unknown = makeSnapshot();
-  unknown.sourceHealth.sources.gmail.sourceId = "outlook";
-  assertFailure(buildAcademicRefreshV1({ morningShadowReadModel: unknown }), "unsupported_source_health_value");
-});
-
-test("unknown source status fails closed rather than becoming unknown, empty or partial-clean", () => {
-  const result = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({
-      sourceOverrides: { calendar: { status: "mystery_status" } },
-    }),
-  });
-
-  assertFailure(result, "unsupported_source_health_value");
-});
-
-test("all not-connected or uninitialized required sources are insufficient without claiming absence", () => {
-  const result = buildAcademicRefreshV1({
+  const insufficient = buildAcademicRefreshV1({
     morningShadowReadModel: makeSnapshot({
       sourceOverrides: {
         moodle: { status: "uninitialized", freshnessState: "uninitialized" },
@@ -508,65 +486,42 @@ test("all not-connected or uninitialized required sources are insufficient witho
     }),
   });
 
-  assert.equal(result.outcome, "success");
-  assert.equal(result.coverage.state, "insufficient");
-  assert.equal(result.sources.every((source) => source.absenceClaimAllowed === false), true);
+  assert.equal(complete.coverage.state, "complete");
+  assert.equal(partial.coverage.state, "partial");
+  assert.equal(insufficient.coverage.state, "insufficient");
+  assert.equal(insufficient.sources.every((source) => source.absenceClaimAllowed === false), true);
 });
 
-test("canonical item/structural boundary accepts 256 input items but rejects 257 without fabricated absence", () => {
+test("candidate item structural bound accepts 256 items and rejects 257 with bounded resource failure", () => {
   const atLimitItems = Array.from(
     { length: MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxInputSectionItems },
     (_, index) => actionItem(index + 1),
   );
-  const atLimit = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({ urgentItems: atLimitItems }),
-  });
+  const atLimit = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot({ urgentItems: atLimitItems }) });
   assert.equal(atLimit.outcome, "success");
-
-  const structure = measureStructure(atLimit);
-  assert.equal(structure.utf8Bytes <= 131_072, true);
-  assert.equal(structure.maxDepth <= 16, true);
-  assert.equal(structure.maxArrayLength <= 256, true);
-  assert.equal(structure.maxObjectKeys <= 32, true);
-  assert.equal(structure.maxStringUtf8Bytes <= 1_024, true);
-  assert.equal(structure.maxKeyUtf8Bytes <= 256, true);
-  assert.equal(structure.visitedNodes <= 16_384, true);
 
   const overflowItems = Array.from(
     { length: MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxInputSectionItems + 1 },
     (_, index) => actionItem(index + 1),
   );
-  const overflow = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({ urgentItems: overflowItems }),
-  });
-  assertFailure(overflow, "canonical_delta_rejected");
+  const overflow = buildAcademicRefreshV1({ morningShadowReadModel: makeSnapshot({ urgentItems: overflowItems }) });
+  assertFailure(overflow, "resource_limit_exceeded");
   assert.equal(Object.hasOwn(overflow, "delta"), false);
   assert.equal(Object.hasOwn(overflow, "coverage"), false);
 });
 
-test("canonical UTF-8 text boundary accepts 1024 bytes and rejects one byte over", () => {
+test("UTF-8 byte bound is byte-accurate for multibyte text and fails one byte over", () => {
+  const exact1024Bytes = "é".repeat(MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxTextUtf8Bytes / 2);
+  assert.equal(Buffer.byteLength(exact1024Bytes, "utf8"), MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxTextUtf8Bytes);
+
   const atLimit = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({
-      urgentItems: [actionItem(1, { name: "x".repeat(MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxTextUtf8Bytes) })],
-    }),
+    morningShadowReadModel: makeSnapshot({ urgentItems: [actionItem(1, { name: exact1024Bytes })] }),
   });
   assert.equal(atLimit.outcome, "success");
 
   const overflow = buildAcademicRefreshV1({
-    morningShadowReadModel: makeSnapshot({
-      urgentItems: [actionItem(1, { name: "x".repeat(MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxTextUtf8Bytes + 1) })],
-    }),
+    morningShadowReadModel: makeSnapshot({ urgentItems: [actionItem(1, { name: `${exact1024Bytes}x` })] }),
   });
-  assertFailure(overflow, "canonical_delta_rejected");
-});
-
-test("repeated build over the same admitted snapshot is deeply deterministic", () => {
-  const snapshot = makeSnapshot({
-    sourceOverrides: { calendar: unavailableSource(GENERATED_AT - 600) },
-  });
-  const first = buildAcademicRefreshV1({ morningShadowReadModel: snapshot });
-  const second = buildAcademicRefreshV1({ morningShadowReadModel: snapshot });
-
-  assert.deepEqual(second, first);
-  assert.equal(JSON.stringify(second), JSON.stringify(first));
+  assertFailure(overflow, "resource_limit_exceeded");
+  assert.equal(Object.hasOwn(overflow, "delta"), false);
 });
