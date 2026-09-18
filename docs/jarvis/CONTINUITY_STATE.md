@@ -2,18 +2,42 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-17
+updated_at: 2026-09-18
 phase: Phase 3 academic shadow / maximum-context expansion
-status: rds3_bounded_morning_materialization_and_reasoning_projection_integrated
+status: academic_refresh_mcp_integrated_local_windows_autostart_verified
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
   exact_head_policy: live_sync_before_substantial_work
-  latest_integrated_runtime_process_baseline: 8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9
+  latest_integrated_runtime_process_baseline: 5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6
   note: docs-only merges may advance main; do not recursively churn continuity to pin their SHA.
 
 verification:
+  academic_refresh_mcp_pr85:
+    integration_head: 530d1e80984a7fc840a801500006eeb9fc3fa313
+    merge_commit: 5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6
+    post_merge_run: 35379568045
+    post_merge_run_number: 634
+    post_merge_ubuntu_22_16: pass
+    post_merge_windows_22_16: pass
+    post_merge_ubuntu_22_23_2: pass
+    post_merge_windows_22_23_2: pass
+    production_node_engine: ">=22.23.2 <23"
+    local_windows_2026_09_18:
+      node: 22.23.2
+      npm: 10.9.8
+      full_verify_moodle: 88_pass
+      full_verify_core: 1000_pass
+      failures: 0
+      world_state_replay_matched: true
+      mcp_healthz: pass
+      mcp_initialize: pass
+      mcp_tools_list: pass
+      mcp_tool_call: pass
+      world_state_hash_unchanged: true
+      autostart_task: running
+      proof: docs/jarvis/proofs/ACADEMIC_REFRESH_MCP_LOCAL_AUTOSTART_PROOF_2026-09-18.md
   rds3_pr67:
     integration_head: 97d5b2b321320e26998ad40b933bf4e441b7b20b
     merge_commit: 8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9
@@ -62,6 +86,24 @@ main_protection:
   issue_23: open_pending_practical_negative_test_evidence
 
 integrated_packages:
+  academic_refresh_mcp_v1:
+    pr: 85
+    merge_commit: 5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6
+    status: integrated_and_locally_deployed
+    node_production_baseline: 22.23.2
+    provider_access: false
+    provider_refresh: false
+    world_state_mutation: false
+    external_writes: false
+    llm_calls: false
+    gmail_semantic_content: false
+    local_endpoint: 127.0.0.1:8765
+    windows_autostart_task: Jarvis Academic Refresh MCP
+    local_source_health_2026_09_18:
+      moodle: stale_verified_expired
+      calendar: stale_verified_expired
+      gmail: stale_verified_expired
+      coverage: partial
   context_pack_v1:
     pr: 37
     merge_commit: 67945a426612830f260f730d9c6ad0e323ce1b28
@@ -160,6 +202,8 @@ production_world_state:
   active_locks: 0
   rds2_mutated_world_state: false
   rds3_mutated_world_state: false
+  academic_refresh_mcp_mutated_world_state: false
+  local_windows_verifier_2026_09_18: verified
 
 moodle:
   connector: audited_VU_Moodle_read_only
@@ -231,7 +275,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: rds3_complete_next_academic_refresh_orchestration_coverage_v1
+    state: academic_refresh_mcp_complete_local_autostart_verified_next_freshness_orchestration
     final_merge_order_authority: true
   rds3:
     integration_pr: 67
@@ -242,7 +286,7 @@ workstreams:
     watchtower_issue_68: complete
     watchtower_issue_69: complete
   academic_refresh_orchestration_coverage_v1:
-    state: next_product_facing_work
+    state: mcp_read_side_complete_freshness_provider_acquisition_boundary_next
     implementation_issue: 73
     source_availability_rnd_issue: 65
     provider_oauth_write_expansion_authorized: false
@@ -273,10 +317,11 @@ pending_independent_work:
   - future_bounded_semantic_email_live_gate_not_yet_authorized
 
 next_sequence:
-  - use_main_8fbe0c67_as_canonical_RDS3_baseline
-  - implement_Academic_Refresh_Orchestration_Coverage_v1_under_separate_dispatch
+  - use_main_5b85acf_as_canonical_Academic_Refresh_MCP_baseline
+  - preserve_local_read_side_autostart_without_provider_credentials
+  - design_and_authorize_bounded_freshness_provider_acquisition_separately
   - preserve_issue_65_source_availability_semantics
-  - do_not_expand_provider_OAuth_World_State_write_or_LLM_authority_without_explicit_gate
+  - do_not_expand_provider_OAuth_World_State_write_semantic_Gmail_or_LLM_authority_without_explicit_gate
 
 critical_invariant: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
 ```
