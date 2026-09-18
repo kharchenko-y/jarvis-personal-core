@@ -164,7 +164,7 @@ test("[G9] exact admitted materialized object reaches Academic Refresh and runti
 });
 
 test("[G1,G2,G3,G4,G5,G7,G13,G17] unavailable state survives MCP wire without compatibility or authority widening", () => {
-  const config = runtimeConfig();
+  const config = runtimeConfig({ calendarMode: "bound", calendarAccount: CALENDAR });
   const model = bindingModel(config);
   const core = academicSuccessFixture({
     calendar: {
