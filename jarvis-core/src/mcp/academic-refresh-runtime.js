@@ -10,6 +10,18 @@ import {
   buildRuntimeBoundary,
 } from "./academic-refresh-contract.js";
 
+const MOODLE_IDENTITY_SCOPES = Object.freeze({
+  courses: "active_courses",
+  assignments: "active_assignments",
+  submissions: "assignment_submission_states",
+  quizzes: "active_quizzes",
+  capabilities: "source_capabilities",
+  activityCompletion: "activity_completion_states",
+  announcements: "recent_announcements",
+  courseUpdates: "recent_course_updates",
+  grades: "active_grade_items",
+});
+
 export class AcademicRefreshMcpBindingError extends Error {
   constructor(code, representations) {
     super(code);
@@ -116,8 +128,14 @@ export function validateConfiguredBindings(model, config) {
     || !plain(model.academic.identities) || !plain(model.academic.projections)) {
     binding("source_binding_mismatch", representations);
   }
-  for (const identity of Object.values(model.academic.identities)) {
-    if (!identityMatches(identity, "vu_moodle", config.moodleAccount, null)) {
+  const identityKeys = Object.keys(model.academic.identities);
+  const expectedIdentityKeys = Object.keys(MOODLE_IDENTITY_SCOPES);
+  if (identityKeys.length !== expectedIdentityKeys.length
+    || expectedIdentityKeys.some((key) => !Object.hasOwn(model.academic.identities, key))) {
+    binding("source_binding_mismatch", representations);
+  }
+  for (const [key, scope] of Object.entries(MOODLE_IDENTITY_SCOPES)) {
+    if (!identityMatches(model.academic.identities[key], "vu_moodle", config.moodleAccount, scope)) {
       binding("source_binding_mismatch", representations);
     }
   }
