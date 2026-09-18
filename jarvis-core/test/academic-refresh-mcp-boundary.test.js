@@ -95,3 +95,16 @@ test("production listener is loopback-only and no forwarded header becomes autho
   assert.equal(server.includes("x-forwarded-for"), false);
   assert.equal(server.includes("forwarded"), false);
 });
+
+
+test("Node parser boundary exposes all headers to userland and freezes <=15s production timeouts", async () => {
+  const server = await readFile(path.join(SRC, "academic-refresh-server.js"), "utf8");
+  const contract = await readFile(path.join(SRC, "academic-refresh-contract.js"), "utf8");
+  assert.equal(server.includes("server.maxHeadersCount = 0"), true);
+  assert.equal(server.includes("headersTimeout: headersTimeoutMs"), true);
+  assert.equal(server.includes("requestTimeout: requestTimeoutMs"), true);
+  assert.equal(server.includes("connectionsCheckingInterval: connectionsCheckingIntervalMs"), true);
+  assert.equal(contract.includes("parserHeadersTimeoutMs: 15_000"), true);
+  assert.equal(contract.includes("parserRequestTimeoutMs: 15_000"), true);
+  assert.equal(contract.includes("parserConnectionsCheckingIntervalMs: 1_000"), true);
+});
