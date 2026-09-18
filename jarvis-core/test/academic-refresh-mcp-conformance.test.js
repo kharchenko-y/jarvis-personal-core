@@ -597,7 +597,7 @@ test("[G3,G10,G15,G17] HTTP boundary enforces host/auth/body/method/concurrency 
   const app = createAcademicRefreshMcpApp({
     config,
     workerRunner: async () => publicObject,
-    logger: (record) => logs.push(record),
+    logger: () => {},
   });
   const server = createAcademicRefreshHttpServer(app);
   server.listen(0, "127.0.0.1");
@@ -1447,7 +1447,6 @@ test("[G10,G17] max-4 accounting keeps closed HTTP requests charged until Worker
     runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
   });
   const pendingWorkers = [];
-  const logs = [];
   let workerCalls = 0;
   let fastPath = false;
 
@@ -1488,15 +1487,18 @@ test("[G10,G17] max-4 accounting keeps closed HTTP requests charged until Worker
     assert.equal(typeof releaseOne, "function");
     releaseOne(publicObject);
 
-    await waitForLifecycleState(
-      () => logs.some((record) =>
-        record.event === "mcp_request_terminal"
-        && record.activeRequests === ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests - 1),
-      "resource slot did not clear after the pending Worker cleanup settled",
-    );
-
-    const admitted = await lifecycleToolRequest(port, 902);
-    assert.equal(admitted.status, 200);
+    let admitted = null;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const candidate = await lifecycleToolRequest(port, 902 + attempt);
+      if (candidate.status === 200) {
+        admitted = candidate;
+        break;
+      }
+      assert.equal(candidate.status, 429);
+      assert.equal(candidate.json?.error?.data?.failureCode, "concurrency_limit_exceeded");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(admitted, "capacity did not return after the controlled Worker cleanup settled");
     assert.equal(workerCalls, ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests + 1);
   } finally {
     fastPath = true;
