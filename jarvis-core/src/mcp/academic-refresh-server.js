@@ -248,6 +248,8 @@ export function createAcademicRefreshHttpServer(app, {
   // Node 22.16 may truncate req.rawHeaders at maxHeadersCount. Keep parser byte-bounded,
   // expose the complete header set to userland, and enforce the exact <=64 count there.
   server.maxHeadersCount = 0;
+  server.on("checkContinue", (_req, res) => rejectExpectation(res));
+  server.on("checkExpectation", (_req, res) => rejectExpectation(res));
   server.on("clientError", (error, socket) => {
     if (!socket.writable) return;
     if (error?.code === "ERR_HTTP_REQUEST_TIMEOUT") {
@@ -496,7 +498,12 @@ export function installBoundedJsonRpcResponseBuffer(res, {
   const originalWrite = res.write.bind(res);
   const originalEnd = res.end.bind(res);
   const originalWriteHead = res.writeHead.bind(res);
+  const originalWriteHeader = typeof res.writeHeader === "function" ? res.writeHeader.bind(res) : null;
   const originalFlushHeaders = typeof res.flushHeaders === "function" ? res.flushHeaders.bind(res) : null;
+  const originalWriteContinue = typeof res.writeContinue === "function" ? res.writeContinue.bind(res) : null;
+  const originalWriteProcessing = typeof res.writeProcessing === "function" ? res.writeProcessing.bind(res) : null;
+  const originalWriteEarlyHints = typeof res.writeEarlyHints === "function" ? res.writeEarlyHints.bind(res) : null;
+  const originalDestroy = typeof res.destroy === "function" ? res.destroy.bind(res) : null;
   const originalSetHeader = res.setHeader.bind(res);
   const originalRemoveHeader = res.removeHeader.bind(res);
   const originalGetHeader = res.getHeader.bind(res);
@@ -527,7 +534,12 @@ export function installBoundedJsonRpcResponseBuffer(res, {
     res.write = originalWrite;
     res.end = originalEnd;
     res.writeHead = originalWriteHead;
+    if (originalWriteHeader) res.writeHeader = originalWriteHeader;
     if (originalFlushHeaders) res.flushHeaders = originalFlushHeaders;
+    if (originalWriteContinue) res.writeContinue = originalWriteContinue;
+    if (originalWriteProcessing) res.writeProcessing = originalWriteProcessing;
+    if (originalWriteEarlyHints) res.writeEarlyHints = originalWriteEarlyHints;
+    if (originalDestroy) res.destroy = originalDestroy;
   }
 
   function clearHeaders() {
@@ -536,8 +548,17 @@ export function installBoundedJsonRpcResponseBuffer(res, {
     }
   }
 
+  function deliberatelyClose() {
+    terminal = true;
+    chunks.length = 0;
+    restore();
+    if (originalDestroy) {
+      try { originalDestroy(); } catch { /* socket is already terminal */ }
+    }
+  }
+
   function replaceWithFailure(status, rpcCode, message, failureCode) {
-    if (terminal || res.destroyed) return;
+    if (terminal || res.destroyed || res.socket?.destroyed) return false;
     terminal = true;
     restore();
     clearHeaders();
@@ -549,12 +570,21 @@ export function installBoundedJsonRpcResponseBuffer(res, {
       id: null,
     });
     originalSetHeader("content-length", String(Buffer.byteLength(body, "utf8")));
-    originalEnd(body);
-    if (typeof endCallback === "function") queueMicrotask(endCallback);
+    try {
+      originalEnd(body);
+      if (typeof endCallback === "function") queueMicrotask(endCallback);
+      return true;
+    } catch {
+      deliberatelyClose();
+      return false;
+    }
   }
 
   function commitAccepted() {
-    if (terminal || res.destroyed) return;
+    if (terminal || res.destroyed || res.socket?.destroyed) {
+      deliberatelyClose();
+      return;
+    }
     if (nowMs() >= deadlineAtMs) {
       replaceWithFailure(504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
       return;
@@ -571,12 +601,9 @@ export function installBoundedJsonRpcResponseBuffer(res, {
       originalEnd();
       if (typeof endCallback === "function") queueMicrotask(endCallback);
     } catch {
-      if (!res.headersSent && !res.destroyed) {
-        terminal = false;
-        replaceWithFailure(500, -32603, "Internal transport error", "internal_transport_error");
-      } else if (!res.destroyed) {
-        res.destroy();
-      }
+      // A genuine socket failure after acceptance cannot be rewritten as JSON.
+      // Close deliberately without propagating framework/error text.
+      deliberatelyClose();
     }
   }
 
@@ -587,7 +614,7 @@ export function installBoundedJsonRpcResponseBuffer(res, {
     commitScheduler(commitAccepted);
   }
 
-  res.writeHead = function stagedWriteHead(statusCode, statusMessage, headers) {
+  function stagedWriteHead(statusCode, statusMessage, headers) {
     if (terminal) return res;
     if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) {
       throw new RangeError("invalid status code");
@@ -601,9 +628,27 @@ export function installBoundedJsonRpcResponseBuffer(res, {
     }
     applyStagedHeaders(responseHeaders);
     return res;
-  };
+  }
+
+  res.writeHead = stagedWriteHead;
+  res.writeHeader = stagedWriteHead;
 
   res.flushHeaders = function stagedFlushHeaders() {
+    return undefined;
+  };
+
+  res.writeContinue = function stagedWriteContinue(callback) {
+    if (typeof callback === "function") queueMicrotask(callback);
+    return undefined;
+  };
+
+  res.writeProcessing = function stagedWriteProcessing(callback) {
+    if (typeof callback === "function") queueMicrotask(callback);
+    return undefined;
+  };
+
+  res.writeEarlyHints = function stagedWriteEarlyHints(_hints, callback) {
+    if (typeof callback === "function") queueMicrotask(callback);
     return undefined;
   };
 
@@ -626,6 +671,27 @@ export function installBoundedJsonRpcResponseBuffer(res, {
     }
     append(chunk, encoding);
     scheduleCommit(callback);
+    return res;
+  };
+
+  res.destroy = function stagedDestroy(error) {
+    if (terminal) {
+      if (originalDestroy) originalDestroy();
+      return res;
+    }
+    chunks.length = 0;
+    overflow = false;
+    if (res.socket?.destroyed || res.destroyed) {
+      deliberatelyClose();
+      return res;
+    }
+    if (error !== undefined && error !== null) {
+      if (!replaceWithFailure(500, -32603, "Internal transport error", "internal_transport_error")) {
+        deliberatelyClose();
+      }
+      return res;
+    }
+    deliberatelyClose();
     return res;
   };
 
@@ -663,6 +729,14 @@ export function installBoundedJsonRpcResponseBuffer(res, {
       replaceWithFailure(504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
     },
   };
+}
+
+function rejectExpectation(res) {
+  if (res.writableEnded || res.destroyed) return;
+  res.statusCode = 417;
+  res.setHeader("connection", "close");
+  res.setHeader("content-length", "0");
+  res.end();
 }
 
 function assertParserTimeout(name, value, maxValue) {
