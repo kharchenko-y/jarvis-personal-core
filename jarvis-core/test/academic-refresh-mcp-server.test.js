@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import {
   createAcademicRefreshMcpApp,
   executeAcademicRefreshTool,
@@ -106,9 +107,9 @@ test("host and bearer rejection happen before tool/Worker execution", async () =
   });
   const server = await listen(app);
   try {
-    const wrongHost = await fetch(server.url + "/mcp", {
-      method: "POST",
-      headers: { Host: "evil.test", "content-type": "application/json", authorization: "Bearer " + cfg.mcpKey },
+    const wrongHost = await rawRequest(server.server.address().port, {
+      host: "evil.test",
+      authorization: "Bearer " + cfg.mcpKey,
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     assert.equal(wrongHost.status, 403);
@@ -164,6 +165,30 @@ test("adapter failure object never carries raw exception/provider text", async (
     assert.equal(serialized.includes(sentinel), false);
   }
 });
+
+function rawRequest(port, { host, authorization, body }) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({
+      hostname: "127.0.0.1",
+      port,
+      path: "/mcp",
+      method: "POST",
+      headers: {
+        Host: host,
+        "content-type": "application/json",
+        authorization,
+        "content-length": Buffer.byteLength(body, "utf8"),
+      },
+    }, (response) => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { text += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, body: text }));
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
 
 async function listen(app) {
   const server = await new Promise((resolve, reject) => {
