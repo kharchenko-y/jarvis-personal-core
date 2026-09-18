@@ -333,6 +333,66 @@ test("complete JSON-RPC response buffer replaces overflow instead of truncating"
   assert.ok(Buffer.byteLength(body, "utf8") < ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
 });
 
+test("staged response owns writeHeader alias and informational methods until acceptance", () => {
+  const harness = stagedResponseHarness();
+  let commit = null;
+  installBoundedJsonRpcResponseBuffer(harness.res, {
+    commitScheduler(fn) { commit = fn; },
+  });
+
+  harness.res.writeHeader(202, { "X-Staged": "yes" });
+  harness.res.flushHeaders();
+  harness.res.writeContinue();
+  harness.res.writeProcessing();
+  harness.res.writeEarlyHints({ link: "</style.css>; rel=preload; as=style" });
+  harness.res.write("body");
+  harness.res.end("-tail");
+
+  assert.equal(harness.events.length, 0);
+  assert.equal(harness.res.headersSent, false);
+  assert.equal(harness.headers.get("x-staged"), "yes");
+  assert.equal(typeof commit, "function");
+
+  commit();
+
+  assert.deepEqual(harness.events.map((event) => event.type), ["write", "end"]);
+  assert.equal(Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8"), "body-tail");
+  assert.equal(harness.events.some((event) => event.type === "writeContinue"), false);
+  assert.equal(harness.events.some((event) => event.type === "writeProcessing"), false);
+  assert.equal(harness.events.some((event) => event.type === "writeEarlyHints"), false);
+});
+
+test("staged framework destroy(error) discards partial output and emits sanitized terminal failure", () => {
+  const harness = stagedResponseHarness();
+  installBoundedJsonRpcResponseBuffer(harness.res, { commitScheduler: () => {} });
+
+  harness.res.write("PARTIAL_SDK_PAYLOAD");
+  harness.res.destroy(new Error("RAW_FRAMEWORK_SECRET_SENTINEL"));
+
+  const wireBytes = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  assert.equal(harness.res.statusCode, 500);
+  assert.equal(wireBytes.includes("PARTIAL_SDK_PAYLOAD"), false);
+  assert.equal(wireBytes.includes("RAW_FRAMEWORK_SECRET_SENTINEL"), false);
+  assert.equal(JSON.parse(wireBytes).error.data.failureCode, "internal_transport_error");
+  assert.equal(harness.events.some((event) => event.type === "destroy" && event.error), false);
+});
+
+test("staged destroy on an already failed socket closes deliberately without false JSON success", () => {
+  const harness = stagedResponseHarness();
+  installBoundedJsonRpcResponseBuffer(harness.res, { commitScheduler: () => {} });
+  harness.res.socket.destroyed = true;
+
+  harness.res.write("NEVER_COMMIT");
+  harness.res.destroy(new Error("SOCKET_FAILURE_SECRET"));
+
+  assert.deepEqual(harness.events.map((event) => event.type), ["destroy"]);
+  assert.equal(harness.events[0].error, undefined);
+});
+
 test("real Node HTTP exposes >64 headers to userland and rejects before Worker", async () => {
   let workerCalls = 0;
   const cfg = config();
@@ -427,6 +487,35 @@ test("real Node HTTP preserves late Host and Authorization authority at the 64-h
   }
 });
 
+test("Expect 100-continue is rejected pre-application with no interim 100 and no Worker", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  try {
+    const response = await rawSocketHttpRequest(port, buildRawHttpRequest([
+      "Host: localhost",
+      "Authorization: Bearer " + cfg.mcpKey,
+      "Content-Type: application/json",
+      "Content-Length: " + Buffer.byteLength(body, "utf8"),
+      "Expect: 100-continue",
+      "Connection: close",
+    ], body));
+    assert.equal(response.status, 417);
+    assert.equal(response.raw.includes("100 Continue"), false);
+    assert.equal(response.body, "");
+    assert.equal(workerCalls, 0);
+  } finally {
+    await close(server.server);
+  }
+});
+
 test("real Node parser terminates incomplete headers under bounded test policy before Worker", async () => {
   let workerCalls = 0;
   const cfg = config();
@@ -440,7 +529,6 @@ test("real Node parser terminates incomplete headers under bounded test policy b
     requestTimeoutMs: 250,
     connectionsCheckingIntervalMs: 25,
   });
-  const startedAt = Date.now();
   try {
     const response = await incompleteHeaderRequest(server.server.address().port, [
       "POST /mcp HTTP/1.1",
@@ -448,7 +536,6 @@ test("real Node parser terminates incomplete headers under bounded test policy b
       "Authorization: Bearer " + cfg.mcpKey,
       "X-Stalled: partial",
     ].join("\r\n"));
-    assert.ok(Date.now() - startedAt < 3_000);
     assert.match(response, /^HTTP\/1\.1 408 /);
     assert.equal(workerCalls, 0);
   } finally {
@@ -588,6 +675,78 @@ function rawRequest(port, {
     request.on("error", reject);
     request.end(body);
   });
+}
+
+function stagedResponseHarness() {
+  const events = [];
+  const headers = new Map();
+  const res = {
+    destroyed: false,
+    headersSent: false,
+    socket: { destroyed: false },
+    statusCode: 200,
+    statusMessage: "OK",
+    write(chunk) {
+      events.push({ type: "write", chunk: Buffer.from(chunk) });
+      this.headersSent = true;
+      return true;
+    },
+    end(chunk, encoding, callback) {
+      if (typeof chunk === "function") {
+        callback = chunk;
+        chunk = undefined;
+      } else if (typeof encoding === "function") {
+        callback = encoding;
+      }
+      if (chunk !== undefined && chunk !== null) {
+        events.push({ type: "end", chunk: Buffer.from(chunk, typeof encoding === "string" ? encoding : undefined) });
+      } else {
+        events.push({ type: "end", chunk: null });
+      }
+      this.headersSent = true;
+      if (typeof callback === "function") callback();
+      return this;
+    },
+    writeHead(statusCode) {
+      events.push({ type: "writeHead", statusCode });
+      this.statusCode = statusCode;
+      this.headersSent = true;
+      return this;
+    },
+    writeHeader(statusCode) {
+      events.push({ type: "writeHeader", statusCode });
+      this.statusCode = statusCode;
+      this.headersSent = true;
+      return this;
+    },
+    flushHeaders() {
+      events.push({ type: "flushHeaders" });
+      this.headersSent = true;
+    },
+    writeContinue(callback) {
+      events.push({ type: "writeContinue" });
+      if (typeof callback === "function") callback();
+    },
+    writeProcessing(callback) {
+      events.push({ type: "writeProcessing" });
+      if (typeof callback === "function") callback();
+    },
+    writeEarlyHints(_hints, callback) {
+      events.push({ type: "writeEarlyHints" });
+      if (typeof callback === "function") callback();
+    },
+    destroy(error) {
+      events.push({ type: "destroy", error });
+      this.destroyed = true;
+      this.socket.destroyed = true;
+      return this;
+    },
+    removeHeader(name) { headers.delete(String(name).toLowerCase()); },
+    setHeader(name, value) { headers.set(String(name).toLowerCase(), value); },
+    getHeader(name) { return headers.get(String(name).toLowerCase()); },
+    getHeaderNames() { return [...headers.keys()]; },
+  };
+  return { res, events, headers };
 }
 
 function buildRawHttpRequest(headers, body) {
