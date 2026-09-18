@@ -978,7 +978,8 @@ function configEnv(overrides = {}) {
   };
 }
 
-// Canonical Moodle fixture lineage: upstream ACADEMIC_FRESHNESS_POLICY plus local-read-model grades scope.\nfunction bindingModel(config, overrides = {}) {
+// Canonical Moodle fixture lineage: upstream ACADEMIC_FRESHNESS_POLICY plus local-read-model grades scope.
+function bindingModel(config, overrides = {}) {
   const moodleAccount = overrides.moodleAccount ?? config.moodleAccount;
   const status = overrides.moodleProjectionStatus ?? "verified";
   const academicIdentities = Object.fromEntries([
