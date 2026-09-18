@@ -1311,6 +1311,196 @@ test("[G10,G15,G17] real MCP SDK/Hono post-staging deadline discards staged body
   }
 });
 
+test("[G10,G15,G17] post-commit pre-finish absolute deadline forcibly terminates the physical response", () => {
+  const serverSource = readFileSync(path.join(MCP_ROOT, "academic-refresh-server.js"), "utf8");
+  assert.match(
+    serverSource,
+    /state\.responseBuffer\.failDeadline\(\)/,
+    "absolute request timer must delegate to the staged response deadline boundary",
+  );
+
+  const harness = independentStagedResponseHarness();
+  let queuedCommit = null;
+  const responseBuffer = installBoundedJsonRpcResponseBuffer(harness.res, {
+    deadlineAtMs: 15_000,
+    nowMs: () => 1_000,
+    commitScheduler(fn) { queuedCommit = fn; },
+  });
+
+  harness.res.write("R82_ACCEPTED_PHYSICAL_SUCCESS");
+  harness.res.end("-TAIL");
+  assert.equal(typeof queuedCommit, "function");
+  assert.equal(harness.events.length, 0);
+
+  queuedCommit();
+
+  const physicallyCommitted = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  assert.equal(physicallyCommitted, "R82_ACCEPTED_PHYSICAL_SUCCESS-TAIL");
+  assert.equal(harness.res.headersSent, true);
+  assert.equal(harness.res.writableFinished, false, "physical commit must still be unfinished at deadline");
+  assert.equal(harness.res.destroyed, false);
+  assert.equal(harness.res.socket.destroyed, false);
+
+  responseBuffer.failDeadline();
+
+  const finalWire = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  const destroyEvents = harness.events.filter((event) => event.type === "destroy");
+  assert.equal(finalWire, physicallyCommitted, "deadline after physical commit must not rewrite JSON");
+  assert.equal(finalWire.includes("request_deadline_exceeded"), false);
+  assert.equal(destroyEvents.length, 1);
+  assert.equal(destroyEvents[0].error, undefined);
+  assert.equal(harness.res.destroyed, true);
+  assert.equal(harness.res.socket.destroyed, true);
+});
+
+test("[G9,G10,G12] real Worker and real SQLite complete the bounded chain and release the reader", async () => {
+  const fixture = createIndependentLifecycleDbFixture();
+  const config = runtimeConfig({ dbPath: fixture.dbPath });
+  try {
+    const result = await runRequestWorker({
+      config: workerRuntimeConfig(config),
+      nowUnix: fixture.nowUnix,
+      deadlineAtMs: Date.now() + 10_000,
+      signal: new AbortController().signal,
+      nowMs: () => Date.now(),
+    });
+
+    assert.equal(result.kind, "academic_refresh");
+    assert.equal(result.academicRefresh.version, "academic-refresh-v1");
+    assert.equal(result.academicRefresh.readSemantics.mode, "read_current_admitted_state");
+    assert.equal(result.academicRefresh.readSemantics.providerAcquisitionPerformed, false);
+    assert.equal(
+      result.runtimeBoundary.sourceBindings.find((entry) => entry.sourceId === "moodle").representation,
+      "represented",
+    );
+    assertIndependentExclusiveDatabaseAvailable(fixture.dbPath);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("[G10,G15,G17] in-flight real Worker termination keeps deadline authoritative until cleanup and releases SQLite", async () => {
+  const fixture = createIndependentLifecycleDbFixture();
+  const config = runtimeConfig({ dbPath: fixture.dbPath });
+  const stateBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2);
+  const lifecycleState = new Int32Array(stateBuffer);
+  const controller = new AbortController();
+
+  try {
+    const pending = runRequestWorker({
+      config: workerRuntimeConfig(config),
+      nowUnix: fixture.nowUnix,
+      deadlineAtMs: Date.now() + 10_000,
+      signal: controller.signal,
+      nowMs: () => Date.now(),
+      testLifecycleControl: {
+        stateBuffer,
+        blockAfterStoreOpen: true,
+      },
+    });
+
+    await waitForLifecycleState(
+      () => Atomics.load(lifecycleState, 0) === 1,
+      "real Worker did not expose the post-open SQLite checkpoint",
+    );
+    assertIndependentExclusiveDatabaseBusy(fixture.dbPath);
+
+    controller.abort();
+
+    let terminalError = null;
+    try {
+      await pending;
+      assert.fail("terminated Worker must not resolve with a late success");
+    } catch (error) {
+      terminalError = error;
+    }
+
+    assert.equal(terminalError?.code, "request_deadline_exceeded");
+    assert.equal(
+      Atomics.load(lifecycleState, 1),
+      0,
+      "Worker must be terminated rather than naturally released past the test checkpoint",
+    );
+    assertIndependentExclusiveDatabaseAvailable(fixture.dbPath);
+    await Promise.resolve();
+    assertIndependentExclusiveDatabaseAvailable(fixture.dbPath);
+  } finally {
+    Atomics.store(lifecycleState, 1, 1);
+    Atomics.notify(lifecycleState, 1);
+    fixture.cleanup();
+  }
+});
+
+test("[G10,G17] max-4 accounting keeps closed HTTP requests charged until Worker cleanup releases capacity", async (t) => {
+  const config = serverConfig();
+  const publicObject = buildAcademicWireObject({
+    academicRefresh: academicSuccessFixture(),
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+  });
+  const pendingWorkers = [];
+  const logs = [];
+  let workerCalls = 0;
+  let fastPath = false;
+
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => {
+      workerCalls += 1;
+      if (fastPath) return publicObject;
+      return new Promise((resolve) => pendingWorkers.push(resolve));
+    },
+    logger: (record) => logs.push(record),
+  });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+
+  const clients = Array.from({ length: ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests }, (_, index) =>
+    startLifecycleAbortableRequest(port, index + 1));
+
+  try {
+    await waitForLifecycleState(
+      () => workerCalls === ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests,
+      "four Worker-backed requests were not admitted",
+    );
+
+    for (const client of clients) client.abort();
+    await Promise.allSettled(clients.map((client) => client.promise));
+
+    const blocked = await lifecycleToolRequest(port, 901);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.json?.error?.data?.failureCode, "concurrency_limit_exceeded");
+    assert.equal(workerCalls, ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests);
+
+    fastPath = true;
+    const releaseOne = pendingWorkers.shift();
+    assert.equal(typeof releaseOne, "function");
+    releaseOne(publicObject);
+
+    await waitForLifecycleState(
+      () => logs.some((record) =>
+        record.event === "mcp_request_terminal"
+        && record.activeRequests === ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests - 1),
+      "resource slot did not clear after the pending Worker cleanup settled",
+    );
+
+    const admitted = await lifecycleToolRequest(port, 902);
+    assert.equal(admitted.status, 200);
+    assert.equal(workerCalls, ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests + 1);
+  } finally {
+    fastPath = true;
+    for (const resolve of pendingWorkers.splice(0)) resolve(publicObject);
+    for (const client of clients) client.abort();
+    await Promise.allSettled(clients.map((client) => client.promise));
+  }
+});
+
 test("[G10] Worker lifetime rejects already-expired work without opening a fallback path", async () => {
   await assert.rejects(
     runRequestWorker({
@@ -1829,6 +2019,7 @@ function independentStagedResponseHarness() {
   const res = {
     destroyed: false,
     headersSent: false,
+    writableFinished: false,
     socket: { destroyed: false },
     statusCode: 200,
     statusMessage: "OK",
@@ -1896,6 +2087,125 @@ function independentStagedResponseHarness() {
     getHeaderNames() { return [...headers.keys()]; },
   };
   return { res, events, headers };
+}
+
+function createIndependentLifecycleDbFixture() {
+  const directory = mkdtempSync(path.join(tmpdir(), "jarvis-r82-lifecycle-"));
+  const dbPath = path.join(directory, "world-state.sqlite");
+  const nowUnix = Math.floor(Date.now() / 1000);
+
+  const store = openStore(dbPath);
+  store.close();
+  seedProjection(dbPath, {
+    sourceType: "vu_moodle",
+    sourceAccount: MOODLE,
+    scope: "active_courses",
+    status: "verified",
+    updatedAt: new Date((nowUnix - 60) * 1000).toISOString(),
+  });
+
+  const journal = new DatabaseSync(dbPath, { timeout: 1_000 });
+  try {
+    journal.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    journal.exec("PRAGMA journal_mode=DELETE");
+  } finally {
+    journal.close();
+  }
+
+  return {
+    dbPath,
+    nowUnix,
+    cleanup() {
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+function assertIndependentExclusiveDatabaseBusy(dbPath) {
+  const db = new DatabaseSync(dbPath, { timeout: 50 });
+  let busy = false;
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("ROLLBACK");
+  } catch (error) {
+    busy = /busy|locked/i.test(String(error?.message || error));
+    try { db.exec("ROLLBACK"); } catch {}
+  } finally {
+    db.close();
+  }
+  assert.equal(busy, true, "real Worker must hold an observable SQLite reader before termination");
+}
+
+function assertIndependentExclusiveDatabaseAvailable(dbPath) {
+  const db = new DatabaseSync(dbPath, { timeout: 1_000 });
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("ROLLBACK");
+  } finally {
+    db.close();
+  }
+}
+
+async function waitForLifecycleState(predicate, message, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(message);
+}
+
+function startLifecycleAbortableRequest(port, id) {
+  let req = null;
+  const body = mcpCallBody(id);
+  const promise = new Promise((resolve, reject) => {
+    req = http.request({
+      hostname: "127.0.0.1",
+      port,
+      path: "/mcp",
+      method: "POST",
+      headers: {
+        Host: "127.0.0.1",
+        Authorization: \`Bearer \${KEY}\`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-06-18",
+        "Content-Length": Buffer.byteLength(body, "utf8"),
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({
+        status: res.statusCode,
+        text: Buffer.concat(chunks).toString("utf8"),
+      }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  promise.catch(() => {});
+  return {
+    promise,
+    abort() {
+      req?.destroy();
+    },
+  };
+}
+
+function lifecycleToolRequest(port, id) {
+  const body = mcpCallBody(id);
+  return request({
+    port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: {
+      Authorization: \`Bearer \${KEY}\`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    body,
+  });
 }
 
 function rawIncompleteHeaderRequest(port, partialHeaders, timeoutMs = 3_000) {
