@@ -26,7 +26,7 @@ import {
 
 const TOOL_DESCRIPTION = "Read the current admitted Jarvis academic state from local read-only World State. This tool does not contact Moodle, Gmail, Calendar, or any provider; does not perform a live refresh; does not compute temporal new/no-changes; Gmail is health-only; omitted safety families are not evidence of absence.";
 const SENSITIVE_HEADERS = new Set(["host", "authorization", "origin", "content-type", "content-encoding"]);
-const HOST_VALUE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$/;
+const HOST_VALUE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?$/;
 const JSON_MEDIA_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 
 export function createAcademicRefreshMcpApp({
@@ -432,7 +432,7 @@ function strictRequestHostname(raw) {
     hostname = raw.slice(0, colon);
   }
   if (!hostname || hostname.includes("..") || hostname.startsWith(".") || hostname.endsWith(".")) return null;
-  return hostname.toLowerCase();
+  return hostname;
 }
 
 function rawHeaderValue(req, name) {
