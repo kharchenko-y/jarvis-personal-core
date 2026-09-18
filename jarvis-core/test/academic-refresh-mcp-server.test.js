@@ -141,6 +141,40 @@ test("host and bearer rejection happen before tool/Worker execution", async () =
   }
 });
 
+test("incoming Host authority is lowercase-exact with optional numeric port", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  try {
+    for (const host of ["LOCALHOST", "LocalHost:" + port]) {
+      const response = await rawRequest(port, {
+        host,
+        authorization: "Bearer " + cfg.mcpKey,
+        body,
+      });
+      assert.equal(response.status, 403);
+      assert.equal(JSON.parse(response.body).error.data.failureCode, "host_not_allowed");
+    }
+
+    const lowercaseWithPort = await rawRequest(port, {
+      host: "localhost:" + port,
+      authorization: "Bearer " + cfg.mcpKey,
+      body,
+    });
+    assert.notEqual(lowercaseWithPort.status, 403);
+    assert.equal(workerCalls, 0);
+  } finally {
+    await close(server.server);
+  }
+});
+
 test("Origin, compressed body and non-JSON media have distinct finite failures", async () => {
   const cfg = config();
   const app = createAcademicRefreshMcpApp({ config: cfg, logger: () => {} });
