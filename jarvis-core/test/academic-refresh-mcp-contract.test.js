@@ -12,6 +12,7 @@ import {
 import {
   AcademicRefreshMcpConfigurationError,
   loadAcademicRefreshMcpConfig,
+  parseAllowedHosts,
 } from "../src/mcp/academic-refresh-config.js";
 
 function config(overrides = {}) {
@@ -257,4 +258,28 @@ test("provider credential key is rejected even when defined empty", () => {
   env.GMAIL_OAUTH_CLIENT_SECRET = "";
   assert.throws(() => loadAcademicRefreshMcpConfig(env), (error) =>
     error instanceof AcademicRefreshMcpConfigurationError && error.code === "provider_credentials_present");
+});
+
+
+test("allowed-host authority accepts exact lowercase hostnames only", () => {
+  assert.deepEqual(parseAllowedHosts("localhost,example.test"), ["localhost", "example.test"]);
+  for (const value of ["LOCALHOST", "LocalHost", "EXAMPLE.test", " localhost", "localhost "]) {
+    assert.throws(
+      () => parseAllowedHosts(value),
+      (error) => error instanceof AcademicRefreshMcpConfigurationError
+        && error.code === "mcp_configuration_invalid",
+    );
+  }
+});
+
+test("startup rejects uppercase or mixed-case allowed-host configuration", () => {
+  for (const value of ["LOCALHOST", "LocalHost", "localhost,Example.test"]) {
+    const env = baseEnv();
+    env.ACADEMIC_REFRESH_ALLOWED_HOSTS = value;
+    assert.throws(
+      () => loadAcademicRefreshMcpConfig(env),
+      (error) => error instanceof AcademicRefreshMcpConfigurationError
+        && error.code === "mcp_configuration_invalid",
+    );
+  }
 });
