@@ -135,17 +135,21 @@ function baseEnv() {
 }
 
 test("wire success preserves read-current and public G12 nonproof boundary", () => {
-  const runtimeBoundary = buildRuntimeBoundary(config());
+  const runtimeBoundary = buildRuntimeBoundary(config(), {
+    representations: { moodle: "represented", calendar: "disabled", gmail: "disabled" },
+  });
   const wire = buildAcademicWireObject({ academicRefresh: coreSuccess(), runtimeBoundary });
   assert.equal(wire.kind, "academic_refresh");
   assert.deepEqual(wire.contentBoundary, ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY);
   assert.equal(wire.runtimeBoundary.readMode, "read_current_admitted_state");
   assert.equal(wire.runtimeBoundary.storeRoleAttestation, "not_proven");
   assert.equal(wire.runtimeBoundary.databaseOriginAttestation, "not_proven");
-  assert.deepEqual(wire.runtimeBoundary.sourceBindings.map((item) => [item.sourceId, item.mode, item.representation]), [
-    ["moodle", "bound", "represented"],
-    ["calendar", "disabled", "disabled"],
-    ["gmail", "disabled", "disabled"],
+  assert.deepEqual(wire.runtimeBoundary.sourceBindings.map((item) => [
+    item.sourceId, item.mode, item.representation, item.identityAttestation,
+  ]), [
+    ["moodle", "bound", "represented", "configured_not_proven"],
+    ["calendar", "disabled", "disabled", "not_applicable"],
+    ["gmail", "disabled", "disabled", "not_applicable"],
   ]);
   assert.equal(wire.academicRefresh.coverage.semanticAcademicCoverage, "not_proven");
   assert.deepEqual(validatePublicWireObject(wire), wire);
@@ -154,7 +158,9 @@ test("wire success preserves read-current and public G12 nonproof boundary", () 
 test("structured and text tool forms derive from one validated public object", () => {
   const wire = buildAcademicWireObject({
     academicRefresh: coreSuccess(),
-    runtimeBoundary: buildRuntimeBoundary(config()),
+    runtimeBoundary: buildRuntimeBoundary(config(), {
+    representations: { moodle: "represented", calendar: "disabled", gmail: "disabled" },
+  }),
   });
   const result = toolResultFromPublicObject(wire);
   assert.equal(result.isError, false);
@@ -176,6 +182,9 @@ test("adapter failure is finite stage/code/domainCode and carries runtimeBoundar
     domainCode: "morning_scope_row_limit_exceeded",
   });
   assert.equal(wire.runtimeBoundary.databaseOriginAttestation, "not_proven");
+  assert.deepEqual(wire.runtimeBoundary.sourceBindings.map((item) => item.representation), [
+    "not_evaluated", "not_evaluated", "not_evaluated",
+  ]);
   assert.equal(toolResultFromPublicObject(wire).isError, true);
 });
 
@@ -227,4 +236,25 @@ test("startup rejects provider credentials, network mode and write authority", (
   const writes = baseEnv();
   writes.JARVIS_ALLOW_WRITES = "true";
   assert.throws(() => loadAcademicRefreshMcpConfig(writes), (error) => error.code === "write_authority_invalid");
+});
+
+
+test("runtimeBoundary admits unrepresented binding state without inventing identity proof", () => {
+  const boundary = buildRuntimeBoundary(config({ calendarMode: "bound", gmailMode: "bound" }), {
+    representations: { moodle: "represented", calendar: "unrepresented", gmail: "not_evaluated" },
+  });
+  assert.deepEqual(boundary.sourceBindings.map((item) => [item.sourceId, item.representation]), [
+    ["moodle", "represented"],
+    ["calendar", "unrepresented"],
+    ["gmail", "not_evaluated"],
+  ]);
+  assert.equal(boundary.sourceBindings[2].currentCredentialCorrespondence, "not_proven");
+  assert.equal(boundary.sourceBindings[2].providerMailboxIdentity, "not_proven");
+});
+
+test("provider credential key is rejected even when defined empty", () => {
+  const env = baseEnv();
+  env.GMAIL_OAUTH_CLIENT_SECRET = "";
+  assert.throws(() => loadAcademicRefreshMcpConfig(env), (error) =>
+    error instanceof AcademicRefreshMcpConfigurationError && error.code === "provider_credentials_present");
 });
