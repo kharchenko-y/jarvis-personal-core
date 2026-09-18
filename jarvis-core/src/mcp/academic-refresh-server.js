@@ -1,4 +1,5 @@
 import express from "express";
+import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -24,6 +25,9 @@ import {
 } from "./academic-refresh-config.js";
 
 const TOOL_DESCRIPTION = "Read the current admitted Jarvis academic state from local read-only World State. This tool does not contact Moodle, Gmail, Calendar, or any provider; does not perform a live refresh; does not compute temporal new/no-changes; Gmail is health-only; omitted safety families are not evidence of absence.";
+const SENSITIVE_HEADERS = new Set(["host", "authorization", "origin", "content-type", "content-encoding"]);
+const HOST_VALUE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$/;
+const JSON_MEDIA_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 
 export function createAcademicRefreshMcpApp({
   config,
@@ -32,28 +36,30 @@ export function createAcademicRefreshMcpApp({
   logger = defaultLogger,
 } = {}) {
   const app = express();
+  app.set("trust proxy", false);
   let activeRequests = 0;
 
-  app.get("/healthz", (req, res) => {
-    if (!hostAllowed(req, config.allowedHosts)) return sendHttpFailure(res, 403, -32002, "Host not allowed", "host_not_allowed");
-    return res.status(200).json({
-      ok: true,
-      service: "jarvis-academic-refresh",
-      version: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
-    });
-  });
-
+  // The single absolute /mcp deadline begins before admission/body parsing.
   app.use("/mcp", (req, res, next) => {
     const startedAtMs = nowMs();
-    req.academicRefreshRequest = {
+    const state = {
       startedAtMs,
       deadlineAtMs: startedAtMs + ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs,
-      released: false,
+      deadlineExpired: false,
+      abortController: null,
+      responseBuffer: null,
     };
+    req.academicRefreshRequest = state;
     const timer = setTimeout(() => {
-      req.academicRefreshRequest.deadlineExpired = true;
-      if (!res.headersSent) {
+      state.deadlineExpired = true;
+      state.abortController?.abort();
+      if (res.writableFinished || res.destroyed) return;
+      if (state.responseBuffer) {
+        state.responseBuffer.failDeadline();
+      } else if (!res.headersSent) {
         sendHttpFailure(res, 504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
+      } else {
+        res.destroy();
       }
     }, ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs);
     timer.unref?.();
@@ -63,24 +69,54 @@ export function createAcademicRefreshMcpApp({
     next();
   });
 
+  // Header/Host/Origin admission is shared by the only two routes.
+  app.use((req, res, next) => {
+    const failure = admitHeaders(req, config.allowedHosts);
+    if (failure) {
+      sendHttpFailure(res, failure.status, failure.rpcCode, failure.message, failure.code);
+      return;
+    }
+    next();
+  });
+
+  app.get("/healthz", (_req, res) => res.status(200).json({
+    ok: true,
+    service: "jarvis-academic-refresh",
+    version: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+  }));
+
   app.use("/mcp", (req, res, next) => {
-    if (!hostAllowed(req, config.allowedHosts)) return sendHttpFailure(res, 403, -32002, "Host not allowed", "host_not_allowed");
-    if (req.method !== "POST") return sendHttpFailure(res, 405, -32000, "Method not allowed", "method_not_allowed");
+    if (req.method !== "POST") {
+      sendHttpFailure(res, 405, -32000, "Method not allowed", "method_not_allowed");
+      return;
+    }
     if (!authorized(req.headers.authorization, config.mcpKey)) {
       res.setHeader("WWW-Authenticate", 'Bearer realm="jarvis-academic-refresh"');
-      return sendHttpFailure(res, 401, -32001, "Authentication required", "authentication_required");
+      sendHttpFailure(res, 401, -32001, "Authentication required", "authentication_required");
+      return;
     }
-    const encoding = req.headers["content-encoding"];
-    if (encoding !== undefined && String(encoding).toLowerCase() !== "identity") {
-      return sendHttpFailure(res, 400, -32600, "Invalid request body", "invalid_request_body");
+
+    const encoding = rawHeaderValue(req, "content-encoding");
+    if (encoding !== null && encoding.trim().toLowerCase() !== "identity") {
+      sendHttpFailure(res, 415, -32008, "Content encoding not allowed", "content_encoding_not_allowed");
+      return;
     }
-    const contentType = String(req.headers["content-type"] || "").toLowerCase();
-    if (!contentType.startsWith("application/json")) {
-      return sendHttpFailure(res, 400, -32600, "Invalid request body", "invalid_request_body");
+    const contentType = rawHeaderValue(req, "content-type");
+    if (contentType === null || !JSON_MEDIA_TYPE.test(contentType.trim())) {
+      sendHttpFailure(res, 415, -32009, "Unsupported media type", "unsupported_media_type");
+      return;
+    }
+    const contentLength = rawHeaderValue(req, "content-length");
+    if (contentLength !== null && /^\d+$/.test(contentLength)
+      && Number(contentLength) > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestBodyUtf8Bytes) {
+      sendHttpFailure(res, 413, -32003, "Request body too large", "request_body_too_large");
+      return;
     }
     if (activeRequests >= ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests) {
-      return sendHttpFailure(res, 429, -32004, "Concurrency limit exceeded", "concurrency_limit_exceeded");
+      sendHttpFailure(res, 429, -32004, "Concurrency limit exceeded", "concurrency_limit_exceeded");
+      return;
     }
+
     activeRequests += 1;
     let released = false;
     const release = () => {
@@ -99,20 +135,47 @@ export function createAcademicRefreshMcpApp({
     type: "application/json",
   }));
 
+  app.use("/mcp", (error, _req, res, next) => {
+    if (!error) return next();
+    if (res.headersSent) return;
+    const tooLarge = error?.type === "entity.too.large" || error?.status === 413;
+    sendHttpFailure(
+      res,
+      tooLarge ? 413 : 400,
+      tooLarge ? -32003 : -32600,
+      tooLarge ? "Request body too large" : "Invalid request body",
+      tooLarge ? "request_body_too_large" : "invalid_request_body",
+    );
+  });
+
+  app.use("/mcp", (req, res, next) => {
+    if (!validateRequestStructure(req.body)) {
+      sendHttpFailure(res, 400, -32011, "Request structure invalid", "request_structure_invalid");
+      return;
+    }
+    if (!validJsonRpcEnvelope(req.body)) {
+      sendHttpFailure(res, 400, -32600, "Invalid request body", "invalid_request_body");
+      return;
+    }
+    if (req.body.method === "tools/call" && !validToolCall(req.body.params)) {
+      sendHttpFailure(res, 400, -32011, "Request structure invalid", "request_structure_invalid");
+      return;
+    }
+    next();
+  });
+
   app.post("/mcp", async (req, res) => {
     const requestState = req.academicRefreshRequest;
     if (!requestState || requestState.deadlineExpired || nowMs() >= requestState.deadlineAtMs) {
       if (!res.headersSent) sendHttpFailure(res, 504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
+      else res.destroy();
       return;
     }
-    if (!validJsonRpcEnvelope(req.body)) {
-      return sendHttpFailure(res, 400, -32600, "Invalid request body", "invalid_request_body");
-    }
-    if (req.body.method === "tools/call" && !validToolCall(req.body.params)) {
-      return sendHttpFailure(res, 400, -32600, "Invalid request body", "invalid_request_body");
-    }
 
+    const responseBuffer = installBoundedJsonRpcResponseBuffer(res);
+    requestState.responseBuffer = responseBuffer;
     const abortController = new AbortController();
+    requestState.abortController = abortController;
     const onAbort = () => abortController.abort();
     req.once("aborted", onAbort);
     res.once("close", () => { if (!res.writableFinished) onAbort(); });
@@ -130,8 +193,8 @@ export function createAcademicRefreshMcpApp({
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch {
-      if (!res.headersSent) {
-        sendHttpFailure(res, 500, -32603, "Internal transport error", "internal_transport_error");
+      if (!res.writableEnded && !res.destroyed) {
+        responseBuffer.replaceWithFailure(500, -32603, "Internal transport error", "internal_transport_error");
       }
     } finally {
       try { await transport.close(); } catch { /* sanitized terminal cleanup */ }
@@ -152,23 +215,37 @@ export function createAcademicRefreshMcpApp({
     }
   });
 
-  app.use("/mcp", (error, _req, res, _next) => {
-    if (res.headersSent) return;
-    const tooLarge = error?.type === "entity.too.large" || error?.status === 413;
-    sendHttpFailure(
-      res,
-      tooLarge ? 413 : 400,
-      tooLarge ? -32003 : -32600,
-      tooLarge ? "Request body too large" : "Invalid request body",
-      tooLarge ? "request_body_too_large" : "invalid_request_body",
+  app.use((_req, res) => res.status(404).json({ error: { code: "not_found" } }));
+  return app;
+}
+
+export function createAcademicRefreshHttpServer(app) {
+  const server = http.createServer({
+    maxHeaderSize: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderUtf8Bytes,
+  }, app);
+  server.maxHeadersCount = ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderCount;
+  server.on("clientError", (error, socket) => {
+    if (!socket.writable) return;
+    const overflow = error?.code === "HPE_HEADER_OVERFLOW";
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      error: {
+        code: overflow ? -32010 : -32011,
+        message: overflow ? "Request headers too large" : "Request structure invalid",
+        data: { failureCode: overflow ? "request_headers_too_large" : "request_structure_invalid" },
+      },
+      id: null,
+    });
+    const status = overflow ? "431 Request Header Fields Too Large" : "400 Bad Request";
+    socket.end(
+      "HTTP/1.1 " + status + "\r\n"
+      + "Content-Type: application/json\r\n"
+      + "Connection: close\r\n"
+      + "Content-Length: " + Buffer.byteLength(body, "utf8") + "\r\n\r\n"
+      + body,
     );
   });
-
-  app.use((_req, res) => res.status(404).json({
-    error: { code: "not_found" },
-  }));
-
-  return app;
+  return server;
 }
 
 export function createMcpServer({
@@ -210,7 +287,7 @@ export async function executeAcademicRefreshTool({
   nowMs = () => Date.now(),
 } = {}) {
   if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 0) {
-    return boundedFailureResult(config, "transport", "invalid_request_body", null);
+    return boundedFailureResult(config, "transport", "request_structure_invalid", null);
   }
   const remainingMs = deadlineAtMs - nowMs();
   if (remainingMs <= 0 || signal?.aborted) {
@@ -277,6 +354,168 @@ export function runRequestWorker({ config, nowUnix, deadlineAtMs, signal, nowMs 
   });
 }
 
+export function validateRequestStructure(root) {
+  if (root === null || typeof root !== "object" || Array.isArray(root)) return false;
+  const stack = [{ value: root, depth: 0 }];
+  let visitedNodes = 0;
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop();
+    visitedNodes += 1;
+    if (visitedNodes > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestJsonNodes
+      || depth > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestJsonDepth) return false;
+    if (typeof value === "string") {
+      if (Buffer.byteLength(value, "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestStringUtf8Bytes) return false;
+      continue;
+    }
+    if (value === null || typeof value !== "object") continue;
+    if (Array.isArray(value)) {
+      if (value.length > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestArrayLength) return false;
+      for (let index = value.length - 1; index >= 0; index -= 1) {
+        stack.push({ value: value[index], depth: depth + 1 });
+      }
+      continue;
+    }
+    const keys = Object.keys(value);
+    if (keys.length > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestObjectKeys) return false;
+    for (const key of keys) {
+      if (Buffer.byteLength(key, "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestKeyUtf8Bytes) return false;
+      stack.push({ value: value[key], depth: depth + 1 });
+    }
+  }
+  return true;
+}
+
+export function admitHeaders(req, allowedHosts) {
+  const rawHeaders = Array.isArray(req.rawHeaders) ? req.rawHeaders : [];
+  if (rawHeaders.length % 2 !== 0 || rawHeaders.length / 2 > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderCount) {
+    return failure(431, -32010, "Request headers too large", "request_headers_too_large");
+  }
+  let bytes = 2;
+  const sensitiveCounts = new Map();
+  for (let index = 0; index < rawHeaders.length; index += 2) {
+    const name = String(rawHeaders[index]);
+    const value = String(rawHeaders[index + 1]);
+    bytes += Buffer.byteLength(name, "utf8") + 2 + Buffer.byteLength(value, "utf8") + 2;
+    if (bytes > ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderUtf8Bytes) {
+      return failure(431, -32010, "Request headers too large", "request_headers_too_large");
+    }
+    const normalized = name.toLowerCase();
+    if (SENSITIVE_HEADERS.has(normalized)) {
+      sensitiveCounts.set(normalized, (sensitiveCounts.get(normalized) || 0) + 1);
+    }
+  }
+  if ([...sensitiveCounts.values()].some((count) => count > 1)) {
+    return failure(400, -32011, "Request structure invalid", "request_structure_invalid");
+  }
+
+  const host = strictRequestHostname(rawHeaderValue(req, "host"));
+  if (host === null || !allowedHosts.includes(host)) {
+    return failure(403, -32002, "Host not allowed", "host_not_allowed");
+  }
+  const origin = rawHeaderValue(req, "origin");
+  if (origin !== null && origin.trim() !== "") {
+    return failure(403, -32007, "Origin not allowed", "origin_not_allowed");
+  }
+  return null;
+}
+
+function strictRequestHostname(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 300
+    || /[\\/@?#\s]/.test(raw) || !HOST_VALUE.test(raw)) return null;
+  const colon = raw.lastIndexOf(":");
+  let hostname = raw;
+  if (colon !== -1) {
+    const portText = raw.slice(colon + 1);
+    if (!/^\d{1,5}$/.test(portText)) return null;
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
+    hostname = raw.slice(0, colon);
+  }
+  if (!hostname || hostname.includes("..") || hostname.startsWith(".") || hostname.endsWith(".")) return null;
+  return hostname.toLowerCase();
+}
+
+function rawHeaderValue(req, name) {
+  const target = name.toLowerCase();
+  const rawHeaders = Array.isArray(req.rawHeaders) ? req.rawHeaders : [];
+  for (let index = 0; index < rawHeaders.length; index += 2) {
+    if (String(rawHeaders[index]).toLowerCase() === target) return String(rawHeaders[index + 1]);
+  }
+  return null;
+}
+
+function installBoundedJsonRpcResponseBuffer(res) {
+  const originalWrite = res.write.bind(res);
+  const originalEnd = res.end.bind(res);
+  const chunks = [];
+  let totalBytes = 0;
+  let overflow = false;
+  let terminal = false;
+
+  function append(chunk, encoding) {
+    if (chunk === undefined || chunk === null) return;
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === "string" ? encoding : undefined);
+    totalBytes += buffer.length;
+    if (totalBytes > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes) {
+      overflow = true;
+      chunks.length = 0;
+      return;
+    }
+    if (!overflow) chunks.push(buffer);
+  }
+
+  function restore() {
+    res.write = originalWrite;
+    res.end = originalEnd;
+  }
+
+  function replaceWithFailure(status, rpcCode, message, failureCode) {
+    if (terminal || res.destroyed) return;
+    terminal = true;
+    restore();
+    res.statusCode = status;
+    res.removeHeader("content-length");
+    res.removeHeader("content-encoding");
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      error: { code: rpcCode, message, data: { failureCode } },
+      id: null,
+    });
+    originalEnd(body);
+  }
+
+  res.write = function boundedWrite(chunk, encoding, callback) {
+    if (terminal) return false;
+    append(chunk, encoding);
+    if (typeof callback === "function") queueMicrotask(callback);
+    return !overflow;
+  };
+
+  res.end = function boundedEnd(chunk, encoding, callback) {
+    if (terminal) return res;
+    append(chunk, encoding);
+    if (overflow) {
+      replaceWithFailure(500, -32006, "Response limit exceeded", "response_limit_exceeded");
+      if (typeof callback === "function") queueMicrotask(callback);
+      return res;
+    }
+    terminal = true;
+    restore();
+    const body = Buffer.concat(chunks);
+    if (body.length > 0) originalWrite(body);
+    originalEnd(typeof callback === "function" ? callback : undefined);
+    return res;
+  };
+
+  return {
+    replaceWithFailure,
+    failDeadline() {
+      replaceWithFailure(504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
+    },
+  };
+}
+
 function boundedFailureResult(config, stage, code, domainCode) {
   const publicObject = buildAdapterFailureWireObject({
     runtimeBoundary: buildRuntimeBoundary(config),
@@ -290,6 +529,8 @@ function boundedFailureResult(config, stage, code, domainCode) {
 function validJsonRpcEnvelope(body) {
   if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0"
     || typeof body.method !== "string") return false;
+  const keys = Object.keys(body);
+  if (keys.some((key) => !["jsonrpc", "id", "method", "params"].includes(key))) return false;
   if (body.method.startsWith("notifications/")) return true;
   return Object.hasOwn(body, "id");
 }
@@ -297,20 +538,10 @@ function validJsonRpcEnvelope(body) {
 function validToolCall(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)
     || params.name !== ACADEMIC_REFRESH_MCP_TOOL_NAME) return false;
+  const keys = Object.keys(params);
+  if (keys.some((key) => !["name", "arguments", "_meta"].includes(key))) return false;
   const args = params.arguments;
   return args === undefined || (args && typeof args === "object" && !Array.isArray(args) && Object.keys(args).length === 0);
-}
-
-function hostAllowed(req, allowedHosts) {
-  const raw = req.headers.host;
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > 300) return false;
-  try {
-    const parsed = new URL("http://" + raw);
-    const hostname = parsed.hostname.toLowerCase();
-    return allowedHosts.includes(hostname);
-  } catch {
-    return false;
-  }
 }
 
 function authorized(header, key) {
@@ -321,11 +552,16 @@ function authorized(header, key) {
 }
 
 function sendHttpFailure(res, status, rpcCode, message, failureCode) {
-  return res.status(status).json({
+  if (res.writableEnded || res.destroyed) return;
+  res.status(status).json({
     jsonrpc: "2.0",
     error: { code: rpcCode, message, data: { failureCode } },
     id: null,
   });
+}
+
+function failure(status, rpcCode, message, code) {
+  return { status, rpcCode, message, code };
 }
 
 function workerFailure(code) {
@@ -357,7 +593,8 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   try {
     const config = loadAcademicRefreshMcpConfig(process.env);
     const app = createAcademicRefreshMcpApp({ config });
-    app.listen(config.port, "127.0.0.1", () => {
+    const server = createAcademicRefreshHttpServer(app);
+    server.listen(config.port, "127.0.0.1", () => {
       defaultLogger({
         event: "mcp_server_started",
         adapterVersion: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
