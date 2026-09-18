@@ -39,6 +39,7 @@ import {
 import {
   createAcademicRefreshHttpServer,
   createAcademicRefreshMcpApp,
+  installBoundedJsonRpcResponseBuffer,
   runRequestWorker,
 } from "../src/mcp/academic-refresh-server.js";
 
@@ -1003,6 +1004,177 @@ test("[G3,G10,G15,G17] real Node parser bounds incomplete headers with productio
   }
 });
 
+test("[G10,G15] production parser cadence is exactly 14_000 / 14_000 / 1_000 without wall-clock overclaim", () => {
+  const config = serverConfig();
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => assert.fail("worker unreachable"),
+    logger: () => {},
+  });
+  const server = createAcademicRefreshHttpServer(app);
+
+  assert.deepEqual({
+    headers: ACADEMIC_REFRESH_MCP_LIMITS.parserHeadersTimeoutMs,
+    request: ACADEMIC_REFRESH_MCP_LIMITS.parserRequestTimeoutMs,
+    checking: ACADEMIC_REFRESH_MCP_LIMITS.parserConnectionsCheckingIntervalMs,
+  }, {
+    headers: 14_000,
+    request: 14_000,
+    checking: 1_000,
+  });
+  assert.deepEqual({
+    headers: server.headersTimeout,
+    request: server.requestTimeout,
+    checking: server.connectionsCheckingInterval,
+  }, {
+    headers: 14_000,
+    request: 14_000,
+    checking: 1_000,
+  });
+});
+
+test("[G3,G10,G15,G17] real Expect 100-continue terminates before application admission without interim 100", async (t) => {
+  const config = serverConfig();
+  let workerCalls = 0;
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => {
+      workerCalls += 1;
+      return buildAcademicWireObject({
+        academicRefresh: academicSuccessFixture(),
+        runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+      });
+    },
+    logger: () => {},
+  });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+
+  const body = mcpCallBody(704);
+  const response = await rawHttpRequest(server.address().port, [
+    "POST /mcp HTTP/1.1",
+    "Host: 127.0.0.1",
+    `Authorization: Bearer ${KEY}`,
+    "Content-Type: application/json",
+    `Content-Length: ${Buffer.byteLength(body, "utf8")}`,
+    "Expect: 100-continue",
+    "Connection: close",
+    "",
+    body,
+  ]);
+
+  assert.equal(response.status, 417);
+  assert.equal(response.text.includes("HTTP/1.1 100"), false);
+  assert.equal(response.text.includes("100 Continue"), false);
+  assert.equal(workerCalls, 0, "Expect handling must terminate before the Worker/database boundary");
+  for (const sentinel of [KEY, config.dbPath, MOODLE]) {
+    assert.equal(response.text.includes(sentinel), false);
+  }
+});
+
+test("[G10,G15,G17] staged writeHeader and informational methods cannot bypass bounded commitment", () => {
+  const harness = independentStagedResponseHarness();
+  let queuedCommit = null;
+  installBoundedJsonRpcResponseBuffer(harness.res, {
+    commitScheduler(fn) { queuedCommit = fn; },
+  });
+
+  harness.res.writeHead(201, { "X-R82-Head": "staged" });
+  harness.res.writeHeader(202, { "X-R82-Alias": "staged" });
+  harness.res.flushHeaders();
+  harness.res.writeContinue();
+  harness.res.writeProcessing();
+  harness.res.writeEarlyHints({ link: "</r82.css>; rel=preload; as=style" });
+  harness.res.write("accepted");
+  harness.res.end("-body");
+
+  assert.equal(harness.events.length, 0, "no underlying response method may commit while staged");
+  assert.equal(harness.res.headersSent, false);
+  assert.equal(harness.headers.get("x-r82-head"), "staged");
+  assert.equal(harness.headers.get("x-r82-alias"), "staged");
+  assert.equal(typeof queuedCommit, "function");
+
+  queuedCommit();
+
+  assert.equal(harness.res.statusCode, 202);
+  assert.deepEqual(harness.events.map((event) => event.type), ["write", "end"]);
+  assert.equal(Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8"), "accepted-body");
+  for (const bypass of [
+    "writeHead", "writeHeader", "flushHeaders", "writeContinue", "writeProcessing", "writeEarlyHints",
+  ]) {
+    assert.equal(harness.events.some((event) => event.type === bypass), false, `${bypass} bypassed staging`);
+  }
+});
+
+test("[G10,G15,G17] staged destroy(error) emits sanitized fallback without partial output or false success", () => {
+  const harness = independentStagedResponseHarness();
+  installBoundedJsonRpcResponseBuffer(harness.res, { commitScheduler: () => {} });
+
+  harness.res.write("R82_PARTIAL_MCP_OUTPUT");
+  harness.res.destroy(new Error("R82_RAW_ERROR_SECRET"));
+
+  const wire = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  assert.equal(harness.res.statusCode, 500);
+  assert.equal(JSON.parse(wire).error.data.failureCode, "internal_transport_error");
+  assert.equal(wire.includes("R82_PARTIAL_MCP_OUTPUT"), false);
+  assert.equal(wire.includes("R82_RAW_ERROR_SECRET"), false);
+  assert.equal(harness.events.some((event) => event.type === "destroy"), false);
+  assert.equal(harness.res.destroyed, false, "healthy response must not be converted into a socket destroy");
+  assert.equal(harness.res.socket.destroyed, false, "healthy socket must remain intact after sanitized fallback");
+});
+
+test("[G10,G15,G17] stale queued commit preserves sanitized fallback selected by staged destroy(error)", () => {
+  const harness = independentStagedResponseHarness();
+  let queuedCommit = null;
+  installBoundedJsonRpcResponseBuffer(harness.res, {
+    commitScheduler(fn) { queuedCommit = fn; },
+  });
+
+  harness.res.write("R82_PARTIAL_STAGED_PAYLOAD");
+  harness.res.end("-TAIL");
+  assert.equal(typeof queuedCommit, "function");
+  assert.equal(harness.events.length, 0, "staged end must only schedule commitment");
+
+  harness.res.destroy(new Error("R82_RAW_ERROR_SECRET"));
+
+  const fallbackBeforeCommit = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  assert.equal(harness.res.statusCode, 500);
+  assert.equal(JSON.parse(fallbackBeforeCommit).error.data.failureCode, "internal_transport_error");
+  assert.equal(fallbackBeforeCommit.includes("R82_PARTIAL_STAGED_PAYLOAD"), false);
+  assert.equal(fallbackBeforeCommit.includes("R82_RAW_ERROR_SECRET"), false);
+  assert.equal(harness.res.destroyed, false);
+  assert.equal(harness.res.socket.destroyed, false);
+  assert.equal(harness.events.some((event) => event.type === "destroy"), false);
+
+  const before = harness.events.map((event) => ({
+    type: event.type,
+    chunk: event.chunk ? event.chunk.toString("utf8") : null,
+  }));
+  queuedCommit();
+  const after = harness.events.map((event) => ({
+    type: event.type,
+    chunk: event.chunk ? event.chunk.toString("utf8") : null,
+  }));
+
+  assert.deepEqual(after, before, "stale queued commit must not override the selected fallback");
+  const finalWire = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  assert.equal(finalWire, fallbackBeforeCommit);
+  assert.equal(finalWire.includes("R82_PARTIAL_STAGED_PAYLOAD"), false);
+  assert.equal(finalWire.includes("R82_RAW_ERROR_SECRET"), false);
+  assert.equal(harness.res.destroyed, false, "queued commit must not destroy a healthy response");
+  assert.equal(harness.res.socket.destroyed, false, "queued commit must not destroy a healthy socket");
+});
+
 test("[G10,G12,G15,G16,G17] real MCP SDK/Hono path preserves normal output and replaces complete-response overflow", async (t) => {
   const config = serverConfig();
   const normalPublicObject = buildAcademicWireObject({
@@ -1649,6 +1821,81 @@ function largeAction(index, textLength) {
     sourceQueue: text,
     sourceConflictPresent: false,
   };
+}
+
+function independentStagedResponseHarness() {
+  const events = [];
+  const headers = new Map();
+  const res = {
+    destroyed: false,
+    headersSent: false,
+    socket: { destroyed: false },
+    statusCode: 200,
+    statusMessage: "OK",
+    write(chunk) {
+      events.push({ type: "write", chunk: Buffer.from(chunk) });
+      this.headersSent = true;
+      return true;
+    },
+    end(chunk, encoding, callback) {
+      if (typeof chunk === "function") {
+        callback = chunk;
+        chunk = undefined;
+        encoding = undefined;
+      } else if (typeof encoding === "function") {
+        callback = encoding;
+        encoding = undefined;
+      }
+      events.push({
+        type: "end",
+        chunk: chunk === undefined || chunk === null
+          ? null
+          : Buffer.from(chunk, typeof encoding === "string" ? encoding : undefined),
+      });
+      this.headersSent = true;
+      if (typeof callback === "function") callback();
+      return this;
+    },
+    writeHead(statusCode) {
+      events.push({ type: "writeHead", statusCode });
+      this.statusCode = statusCode;
+      this.headersSent = true;
+      return this;
+    },
+    writeHeader(statusCode) {
+      events.push({ type: "writeHeader", statusCode });
+      this.statusCode = statusCode;
+      this.headersSent = true;
+      return this;
+    },
+    flushHeaders() {
+      events.push({ type: "flushHeaders" });
+      this.headersSent = true;
+    },
+    writeContinue(callback) {
+      events.push({ type: "writeContinue" });
+      if (typeof callback === "function") callback();
+    },
+    writeProcessing(callback) {
+      events.push({ type: "writeProcessing" });
+      if (typeof callback === "function") callback();
+    },
+    writeEarlyHints(_hints, callback) {
+      events.push({ type: "writeEarlyHints" });
+      if (typeof callback === "function") callback();
+    },
+    destroy(error) {
+      events.push({ type: "destroy", error });
+      this.destroyed = true;
+      this.socket.destroyed = true;
+      return this;
+    },
+    removeHeader(name) { headers.delete(String(name).toLowerCase()); },
+    setHeader(name, value) { headers.set(String(name).toLowerCase(), value); },
+    getHeader(name) { return headers.get(String(name).toLowerCase()); },
+    getHeaderNames() { return [...headers.keys()]; },
+  };
+  return { res, events, headers };
 }
 
 function rawIncompleteHeaderRequest(port, partialHeaders, timeoutMs = 3_000) {
