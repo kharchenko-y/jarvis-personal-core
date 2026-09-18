@@ -31,6 +31,7 @@ const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const JSON_MEDIA_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 const FAILURE_CODE_SET = new Set(ACADEMIC_REFRESH_MCP_FAILURE_CODES);
 const SDK_JSON_RPC_ERROR_MAP = new Map([
+  [-32000, Object.freeze({ message: "Request structure invalid", failureCode: "request_structure_invalid" })],
   [-32700, Object.freeze({ message: "Invalid request body", failureCode: "invalid_request_body" })],
   [-32600, Object.freeze({ message: "Invalid request body", failureCode: "invalid_request_body" })],
   [-32601, Object.freeze({ message: "Method not allowed", failureCode: "method_not_allowed" })],
@@ -982,7 +983,7 @@ function createRecoveryDiagnostics() {
     recordResponseCompletion({ responseCompletion, evaluation, atMs }) {
       if (!["completed", "connection_closed_before_completion"].includes(responseCompletion)) return;
       state.latestResponseCompletion = responseCompletion;
-      if (responseCompletion === "completed" && evaluation?.evaluationClass === "success") {
+      if (responseCompletion === "completed") {
         state.lastSuccessfulResponseCompletion = atMs;
       }
     },
