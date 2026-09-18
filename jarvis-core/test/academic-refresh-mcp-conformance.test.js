@@ -682,6 +682,177 @@ test("[G3,G10,G15,G17] HTTP boundary enforces host/auth/body/method/concurrency 
   assert.equal(logsEncoded.includes(MOODLE), false);
 });
 
+
+test("[G12] pre-evidence, uninitialized and successful runtimeBoundary representations are truthful", () => {
+  const config = runtimeConfig();
+  assert.equal(
+    buildRuntimeBoundary(config).sourceBindings.find((source) => source.sourceId === "moodle").representation,
+    "not_evaluated",
+  );
+
+  const uninitializedModel = bindingModel(config, { moodleProjectionStatus: "uninitialized" });
+  const bindingFailure = executeAcademicRefreshRuntime({
+    config,
+    nowUnix: NOW,
+    dependencies: {
+      openReadOnlyStore: () => ({ close() {} }),
+      buildBoundedLocalMorningShadowReadModel: () => uninitializedModel,
+      buildAcademicRefreshV1: () => assert.fail("core must not run after binding failure"),
+    },
+  });
+  assert.equal(bindingFailure.kind, "adapter_failure");
+  assert.equal(bindingFailure.failure.code, "source_binding_uninitialized");
+  assert.equal(
+    bindingFailure.runtimeBoundary.sourceBindings.find((source) => source.sourceId === "moodle").representation,
+    "unrepresented",
+  );
+
+  const admittedModel = bindingModel(config);
+  const success = executeAcademicRefreshRuntime({
+    config,
+    nowUnix: NOW,
+    dependencies: {
+      openReadOnlyStore: () => ({ close() {} }),
+      buildBoundedLocalMorningShadowReadModel: () => admittedModel,
+      buildAcademicRefreshV1: () => academicSuccessFixture(),
+    },
+  });
+  assert.equal(success.kind, "academic_refresh");
+  assert.equal(
+    success.runtimeBoundary.sourceBindings.find((source) => source.sourceId === "moodle").representation,
+    "represented",
+  );
+});
+
+test("[G11,G15,G17] read-only store close failure cannot be presented as successful current read", () => {
+  const closeSecret = "R82_CLOSE_SECRET";
+  const config = runtimeConfig();
+  const result = executeAcademicRefreshRuntime({
+    config,
+    nowUnix: NOW,
+    dependencies: {
+      openReadOnlyStore: () => ({
+        close() { throw new Error(closeSecret); },
+      }),
+      buildBoundedLocalMorningShadowReadModel: () => bindingModel(config),
+      buildAcademicRefreshV1: () => academicSuccessFixture(),
+    },
+  });
+  assert.equal(result.kind, "adapter_failure");
+  assert.ok(ACADEMIC_REFRESH_MCP_FAILURE_CODES.includes(result.failure.code));
+  assert.equal(JSON.stringify(result).includes(closeSecret), false);
+});
+
+test("[G10,G15,G17] authoritative transport gates use dedicated finite codes before tool execution", async (t) => {
+  const config = serverConfig();
+  let workerCalls = 0;
+  const publicObject = buildAcademicWireObject({
+    academicRefresh: academicSuccessFixture(),
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+  });
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => {
+      workerCalls += 1;
+      return publicObject;
+    },
+    logger: () => {},
+  });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+
+  for (const witness of [
+    {
+      name: "origin",
+      headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json", Origin: "https://evil.invalid" },
+      body: mcpListBody(),
+      code: "origin_not_allowed",
+    },
+    {
+      name: "encoding",
+      headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json", "Content-Encoding": "gzip" },
+      body: mcpListBody(),
+      code: "content_encoding_not_allowed",
+    },
+    {
+      name: "media",
+      headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "text/plain" },
+      body: mcpListBody(),
+      code: "unsupported_media_type",
+    },
+  ]) {
+    const response = await request({ port, method: "POST", pathname: "/mcp", headers: witness.headers, body: witness.body });
+    assert.ok(response.status >= 400, witness.name);
+    assert.equal(response.json?.error?.data?.failureCode, witness.code, witness.name);
+  }
+
+  const batch = await request({
+    port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json" },
+    body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }]),
+  });
+  assert.ok(batch.status >= 400);
+  assert.equal(batch.json?.error?.data?.failureCode, "request_structure_invalid");
+
+  const deep = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
+  let cursor = deep.params;
+  for (let index = 0; index < 33; index += 1) {
+    cursor.next = {};
+    cursor = cursor.next;
+  }
+  const structural = await request({
+    port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json" },
+    body: JSON.stringify(deep),
+  });
+  assert.ok(structural.status >= 400);
+  assert.equal(structural.json?.error?.data?.failureCode, "request_structure_invalid");
+  assert.equal(workerCalls, 0);
+});
+
+test("[G12,G15] raw Host grammar and header-count bounds fail closed without URL normalization", async (t) => {
+  const config = serverConfig();
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => assert.fail("worker unreachable"),
+    logger: () => {},
+  });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+
+  const malformedHost = await request({
+    port,
+    method: "GET",
+    pathname: "/healthz",
+    headers: { Host: "127.0.0.1?normalized-away=true" },
+  });
+  assert.equal(malformedHost.status, 403);
+  assert.equal(malformedHost.json?.error?.data?.failureCode, "host_not_allowed");
+
+  const headers = {
+    Authorization: \`Bearer \${KEY}\`,
+    "Content-Type": "application/json",
+  };
+  for (let index = 0; index < 65; index += 1) headers[\`X-R82-\${index}\`] = "x";
+  const tooMany = await request({
+    port,
+    method: "POST",
+    pathname: "/mcp",
+    headers,
+    body: mcpListBody(),
+  });
+  assert.ok(tooMany.status >= 400);
+  assert.equal(tooMany.json?.error?.data?.failureCode, "request_headers_too_large");
+});
+
 test("[G10] Worker lifetime rejects already-expired work without opening a fallback path", async () => {
   await assert.rejects(
     runRequestWorker({
@@ -715,6 +886,15 @@ test("[G16] frozen transport limits, annotations, versions and G1-G17 map remain
     },
     { body: 65_536, active: 4, deadline: 15_000, result: 524_288, horizon: 14 },
   );
+  for (const code of [
+    "origin_not_allowed",
+    "content_encoding_not_allowed",
+    "unsupported_media_type",
+    "request_headers_too_large",
+    "request_structure_invalid",
+  ]) {
+    assert.ok(ACADEMIC_REFRESH_MCP_FAILURE_CODES.includes(code));
+  }
   assert.deepEqual(Object.keys(GATE_DISPOSITIONS), Array.from({ length: 17 }, (_, index) => `G${index + 1}`));
 });
 
@@ -1050,6 +1230,10 @@ function onceListening(server) {
 function closeServer(server) {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve) => server.close(resolve));
+}
+
+function mcpListBody() {
+  return JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
 }
 
 function request({
