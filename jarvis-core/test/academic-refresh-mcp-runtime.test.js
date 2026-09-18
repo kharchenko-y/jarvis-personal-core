@@ -35,10 +35,24 @@ function bindingModel(overrides = {}) {
       identities: {
         courses: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "active_courses" },
         assignments: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "active_assignments" },
+        submissions: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "assignment_submission_states" },
+        quizzes: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "active_quizzes" },
+        capabilities: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "source_capabilities" },
+        activityCompletion: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "activity_completion_states" },
+        announcements: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "recent_announcements" },
+        courseUpdates: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "recent_course_updates" },
+        grades: { sourceType: "vu_moodle", sourceAccount: moodle, scope: "active_grade_items" },
       },
       projections: {
         courses: { status: "verified" },
         assignments: { status: "uninitialized" },
+        submissions: { status: "uninitialized" },
+        quizzes: { status: "uninitialized" },
+        capabilities: { status: "uninitialized" },
+        activityCompletion: { status: "uninitialized" },
+        announcements: { status: "uninitialized" },
+        courseUpdates: { status: "uninitialized" },
+        grades: { status: "uninitialized" },
       },
     },
     calendar: null,
@@ -104,14 +118,10 @@ test("binding validation occurs only after bounded materializer returns", () => 
 });
 
 test("uninitialized configured Moodle binding fails visibly before core", () => {
-  const model = bindingModel({
-    academic: {
-      identities: {
-        courses: { sourceType: "vu_moodle", sourceAccount: "emokymai.vu.lt", scope: "active_courses" },
-      },
-      projections: { courses: { status: "uninitialized" } },
-    },
-  });
+  const model = bindingModel();
+  model.academic.projections = Object.fromEntries(
+    Object.keys(model.academic.projections).map((key) => [key, { status: "uninitialized" }]),
+  );
   let coreCalls = 0;
   const output = executeAcademicRefreshRuntime({
     config: config(),
@@ -243,4 +253,17 @@ test("reader close failure overrides apparent success with finite database failu
     "represented", "disabled", "disabled",
   ]);
   assert.equal(JSON.stringify(output).includes("CLOSE_SECRET_SENTINEL"), false);
+});
+
+
+test("Moodle canonical identity scope mismatch fails closed", () => {
+  const model = bindingModel();
+  model.academic.identities.assignments = {
+    ...model.academic.identities.assignments,
+    scope: "active_courses",
+  };
+  assert.throws(
+    () => validateConfiguredBindings(model, config()),
+    (error) => error.code === "source_binding_mismatch",
+  );
 });
