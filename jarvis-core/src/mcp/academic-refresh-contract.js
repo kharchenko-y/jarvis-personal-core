@@ -48,6 +48,11 @@ export const ACADEMIC_REFRESH_MCP_FAILURE_CODES = Object.freeze([
   "invalid_request_body",
   "concurrency_limit_exceeded",
   "request_deadline_exceeded",
+  "origin_not_allowed",
+  "content_encoding_not_allowed",
+  "unsupported_media_type",
+  "request_headers_too_large",
+  "request_structure_invalid",
   "database_unavailable",
   "database_schema_invalid",
   "source_binding_uninitialized",
@@ -98,7 +103,7 @@ export class AcademicRefreshMcpContractError extends Error {
   }
 }
 
-export function buildRuntimeBoundary(config) {
+export function buildRuntimeBoundary(config, { representations = null } = {}) {
   if (!config || !["production", "staging", "development", "test"].includes(config.storeRole)) {
     throw new AcademicRefreshMcpContractError("mcp_configuration_invalid");
   }
@@ -112,12 +117,20 @@ export function buildRuntimeBoundary(config) {
     if (!["bound", "disabled"].includes(mode)) {
       throw new AcademicRefreshMcpContractError("mcp_configuration_invalid");
     }
+    const representation = mode === "disabled"
+      ? "disabled"
+      : representations?.[sourceId] || "not_evaluated";
+    if (!["represented", "unrepresented", "disabled", "not_evaluated"].includes(representation)
+      || (mode === "disabled" && representation !== "disabled")
+      || (mode === "bound" && representation === "disabled")) {
+      throw new AcademicRefreshMcpContractError("mcp_configuration_invalid");
+    }
     const gmailBound = sourceId === "gmail" && mode === "bound";
     return Object.freeze({
       sourceId,
       mode,
-      representation: mode === "bound" ? "represented" : "disabled",
-      identityAttestation: "configured_not_proven",
+      representation,
+      identityAttestation: mode === "bound" ? "configured_not_proven" : "not_applicable",
       currentCredentialCorrespondence: gmailBound ? "not_proven" : "not_applicable",
       providerMailboxIdentity: gmailBound ? "not_proven" : "not_applicable",
     });
@@ -219,9 +232,10 @@ function projectRuntimeBoundary(value) {
       "currentCredentialCorrespondence", "providerMailboxIdentity",
     ]);
     if (item.sourceId !== SOURCE_IDS[index] || !["bound", "disabled"].includes(item.mode)
-      || !["represented", "disabled"].includes(item.representation)
-      || item.representation !== (item.mode === "bound" ? "represented" : "disabled")
-      || item.identityAttestation !== "configured_not_proven") bad();
+      || !["represented", "unrepresented", "disabled", "not_evaluated"].includes(item.representation)) bad();
+    if (item.mode === "disabled") {
+      if (item.representation !== "disabled" || item.identityAttestation !== "not_applicable") bad();
+    } else if (item.representation === "disabled" || item.identityAttestation !== "configured_not_proven") bad();
     const gmailBound = item.sourceId === "gmail" && item.mode === "bound";
     if (item.currentCredentialCorrespondence !== (gmailBound ? "not_proven" : "not_applicable")
       || item.providerMailboxIdentity !== (gmailBound ? "not_proven" : "not_applicable")) bad();
