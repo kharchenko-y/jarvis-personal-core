@@ -250,6 +250,14 @@ export function createAcademicRefreshHttpServer(app, {
   server.maxHeadersCount = 0;
   server.on("clientError", (error, socket) => {
     if (!socket.writable) return;
+    if (error?.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+      socket.end(
+        "HTTP/1.1 408 Request Timeout\r\n"
+        + "Connection: close\r\n"
+        + "Content-Length: 0\r\n\r\n",
+      );
+      return;
+    }
     const overflow = error?.code === "HPE_HEADER_OVERFLOW";
     const body = JSON.stringify({
       jsonrpc: "2.0",
