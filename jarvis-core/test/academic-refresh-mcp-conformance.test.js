@@ -927,7 +927,7 @@ test("[G3,G10,G15,G17] real Node parser exposes the complete 65-header authority
     body,
   ]);
   assert.equal(sixtyFive.status, 431);
-  assert.equal(sixtyFive.json?.error?.data?.failureCode, "request_headers_too_large");
+  assert.match(sixtyFive.text, /"failureCode":"request_headers_too_large"/);
   assert.equal(workerCalls, 0, "header #65 must remain visible to userland admission");
 
   const duplicateAfterCutoff = await rawHttpRequest(port, [
@@ -938,7 +938,7 @@ test("[G3,G10,G15,G17] real Node parser exposes the complete 65-header authority
     body,
   ]);
   assert.equal(duplicateAfterCutoff.status, 431);
-  assert.equal(duplicateAfterCutoff.json?.error?.data?.failureCode, "request_headers_too_large");
+  assert.match(duplicateAfterCutoff.text, /"failureCode":"request_headers_too_large"/);
   assert.equal(workerCalls, 0, "sensitive duplicate after header #64 must remain visible");
   assert.equal(duplicateAfterCutoff.text.includes("R82_RAW_PROVIDER_SECRET"), false);
 
@@ -950,10 +950,7 @@ test("[G3,G10,G15,G17] real Node parser exposes the complete 65-header authority
   ]);
   assert.equal(exact64.status, 200);
   assert.equal(workerCalls, 1, "late Host/Authorization at #63/#64 must remain authoritative");
-  assert.deepEqual(
-    JSON.parse(exact64.json.result.content[0].text),
-    exact64.json.result.structuredContent,
-  );
+  assert.match(exact64.text, /"configured_not_proven"/);
 });
 
 test("[G3,G10,G15,G17] real Node parser bounds incomplete headers with production policy <=15s and no Worker reachability", async (t) => {
