@@ -8,6 +8,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import * as z from "zod/v4";
 import {
   admitHeaders,
   createAcademicRefreshHttpServer,
@@ -348,7 +351,8 @@ test("real locked MCP SDK protocol errors are sanitized at the final response bo
     const invalidEnvelope = JSON.parse(invalidSchema.body);
     assert.equal(invalidEnvelope.jsonrpc, "2.0");
     assert.equal(invalidEnvelope.id, "schema-id");
-    assert.equal(invalidEnvelope.error.data.failureCode, "request_structure_invalid");
+    assert.equal(invalidEnvelope.error.code, -32603);
+    assert.equal(invalidEnvelope.error.data.failureCode, "internal_transport_error");
     assert.equal(invalidSchema.body.includes(schemaSentinel), false);
     assert.equal(invalidSchema.body.includes("Zod"), false);
     assert.equal(invalidSchema.body.includes("AJV"), false);
@@ -357,19 +361,14 @@ test("real locked MCP SDK protocol errors are sanitized at the final response bo
     const unsupportedVersion = await mcpProtocolRequest(port, cfg, {
       jsonrpc: "2.0",
       id: "version-id",
-      method: "initialize",
-      params: {
-        protocolVersion: versionSentinel,
-        capabilities: {},
-        clientInfo: { name: "jarvis-test", version: "1.0.0" },
-      },
-    });
+      method: "tools/list",
+      params: {},
+    }, { protocolVersion: versionSentinel });
     const versionEnvelope = JSON.parse(unsupportedVersion.body);
     assert.equal(versionEnvelope.jsonrpc, "2.0");
-    assert.equal(versionEnvelope.id, "version-id");
-    assert.ok(["invalid_request_body", "internal_transport_error"].includes(
-      versionEnvelope.error.data.failureCode,
-    ));
+    assert.equal(versionEnvelope.id, null);
+    assert.equal(versionEnvelope.error.code, -32000);
+    assert.equal(versionEnvelope.error.data.failureCode, "request_structure_invalid");
     assert.equal(unsupportedVersion.body.includes(versionSentinel), false);
 
     const methodSentinel = "unsupported_method_secret_sentinel";
@@ -393,28 +392,24 @@ test("real locked MCP SDK protocol errors are sanitized at the final response bo
 
 test("real locked MCP SDK internal handler error is sanitized without raw exception text", async () => {
   const cfg = config();
-  let clockCalls = 0;
-  const stableNow = Date.now();
   const rawSentinel = "SDK_INTERNAL_SECRET_SENTINEL";
-  const app = createAcademicRefreshMcpApp({
-    config: cfg,
-    logger: () => {},
-    nowMs() {
-      clockCalls += 1;
-      if (clockCalls === 3) throw new Error(rawSentinel);
-      return stableNow;
-    },
-  });
-  const server = await listen(app);
+  const server = await listenThrowingSdkHandler(rawSentinel);
   try {
-    const response = await mcpToolRequest(server.server.address().port, cfg, 41);
+    const response = await mcpProtocolRequest(server.server.address().port, cfg, {
+      jsonrpc: "2.0",
+      id: 41,
+      method: "jarvis/internal-test",
+      params: {},
+    });
     const envelope = JSON.parse(response.body);
     assert.equal(envelope.jsonrpc, "2.0");
     assert.equal(envelope.id, 41);
     assert.equal(envelope.error.code, -32603);
-    assert.equal(envelope.error.data.failureCode, "internal_transport_error");
+    assert.equal(envelope.error.message, "Internal transport error");
+    assert.deepEqual(envelope.error.data, { failureCode: "internal_transport_error" });
     assert.equal(response.body.includes(rawSentinel), false);
     assert.equal(response.body.includes("stack"), false);
+    assert.equal(response.body.includes("cause"), false);
     assert.ok(Buffer.byteLength(response.body, "utf8") < ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
   } finally {
     await close(server.server);
@@ -589,6 +584,8 @@ test("process-local recovery diagnostics distinguish evaluation from response co
     assert.equal(snapshot.latestAdapterCode, "database_unavailable");
     assert.equal(snapshot.consecutiveFailures, 1);
     assert.equal(snapshot.latestFailureClass, "adapter_failure");
+    assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulResponseCompletion));
+    const adapterFailureCompletedAt = snapshot.lastSuccessfulResponseCompletion;
     const adapterLog = records.at(-1);
     assert.equal(adapterLog.evaluationClass, "adapter_failure");
     assert.equal(adapterLog.terminalCode, "database_unavailable");
@@ -605,6 +602,7 @@ test("process-local recovery diagnostics distinguish evaluation from response co
     assert.equal(snapshot.consecutiveFailures, 8);
     assert.equal(snapshot.latestFailureClass, "core_failure");
     assert.equal(snapshot.operatorDisposition, "operator_review_required");
+    assert.ok(snapshot.lastSuccessfulResponseCompletion >= adapterFailureCompletedAt);
     const coreLog = records.at(-1);
     assert.equal(coreLog.evaluationClass, "core_failure");
     assert.equal(coreLog.coreFailureCode, "invalid_input");
@@ -1502,14 +1500,16 @@ function parseRawHttpResponse(raw) {
 }
 
 
-function mcpProtocolRequest(port, cfg, bodyObject) {
+function mcpProtocolRequest(port, cfg, bodyObject, {
+  protocolVersion = "2025-06-18",
+} = {}) {
   return rawRequest(port, {
     host: "localhost:" + port,
     authorization: "Bearer " + cfg.mcpKey,
     body: JSON.stringify(bodyObject),
     extraHeaders: {
       Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": "2025-06-18",
+      "MCP-Protocol-Version": protocolVersion,
     },
   });
 }
@@ -1744,6 +1744,42 @@ function parseDiagnosticRecords(stderr) {
   return stderr.split(/\r?\n/)
     .filter((line) => line.startsWith("{"))
     .map((line) => JSON.parse(line));
+}
+
+async function listenThrowingSdkHandler(rawSentinel) {
+  const requestSchema = z.object({
+    method: z.literal("jarvis/internal-test"),
+    params: z.object({}).optional(),
+  });
+  const sdkServer = new McpServer({
+    name: "jarvis-sdk-sanitizer-test",
+    version: "1.0.0",
+  });
+  sdkServer.server.setRequestHandler(requestSchema, async () => {
+    throw new Error(rawSentinel);
+  });
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    try {
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      installBoundedJsonRpcResponseBuffer(res);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      await sdkServer.connect(transport);
+      await transport.handleRequest(req, res, parsedBody);
+    } catch {
+      if (!res.writableEnded && !res.destroyed) res.destroy();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return { server };
 }
 
 async function listen(app, serverOptions = {}) {
