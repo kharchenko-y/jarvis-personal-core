@@ -4,7 +4,7 @@ import { ACADEMIC_REFRESH_MCP_LIMITS } from "./academic-refresh-contract.js";
 
 const GENERIC_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const GMAIL_ACCOUNT = /^gmail\.[a-f0-9]{24}$/;
-const HOST = /^[A-Za-z0-9.-]+$/;
+const HOST = /^[a-z0-9.-]+$/;
 const STORE_ROLES = new Set(["production", "staging", "development", "test"]);
 const MODES = new Set(["bound", "disabled"]);
 const PROVIDER_SECRET_KEYS = Object.freeze([
@@ -105,7 +105,7 @@ export function workerRuntimeConfig(config) {
 
 export function parseAllowedHosts(value) {
   if (typeof value !== "string" || value.length === 0) fail("mcp_configuration_invalid");
-  const entries = value.split(",").map((item) => item.trim().toLowerCase());
+  const entries = value.split(",");
   if (entries.length < 1 || entries.length > ACADEMIC_REFRESH_MCP_LIMITS.maxAllowedHosts) fail("mcp_configuration_invalid");
   const seen = new Set();
   for (const host of entries) {
