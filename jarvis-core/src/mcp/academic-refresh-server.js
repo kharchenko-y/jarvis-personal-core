@@ -26,7 +26,7 @@ import {
 
 const TOOL_DESCRIPTION = "Read the current admitted Jarvis academic state from local read-only World State. This tool does not contact Moodle, Gmail, Calendar, or any provider; does not perform a live refresh; does not compute temporal new/no-changes; Gmail is health-only; omitted safety families are not evidence of absence.";
 const SENSITIVE_HEADERS = new Set(["host", "authorization", "origin", "content-type", "content-encoding"]);
-const HOST_VALUE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?$/;
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const JSON_MEDIA_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 
 export function createAcademicRefreshMcpApp({
@@ -34,6 +34,7 @@ export function createAcademicRefreshMcpApp({
   workerRunner = runRequestWorker,
   nowMs = () => Date.now(),
   logger = defaultLogger,
+  responseCommitScheduler = queueMicrotask,
 } = {}) {
   const app = express();
   app.set("trust proxy", false);
@@ -172,7 +173,11 @@ export function createAcademicRefreshMcpApp({
       return;
     }
 
-    const responseBuffer = installBoundedJsonRpcResponseBuffer(res);
+    const responseBuffer = installBoundedJsonRpcResponseBuffer(res, {
+      deadlineAtMs: requestState.deadlineAtMs,
+      nowMs,
+      commitScheduler: responseCommitScheduler,
+    });
     requestState.responseBuffer = responseBuffer;
     const abortController = new AbortController();
     requestState.abortController = abortController;
@@ -188,7 +193,10 @@ export function createAcademicRefreshMcpApp({
       workerRunner,
       nowMs,
     });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
     try {
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, req.body);
@@ -219,11 +227,27 @@ export function createAcademicRefreshMcpApp({
   return app;
 }
 
-export function createAcademicRefreshHttpServer(app) {
+export function createAcademicRefreshHttpServer(app, {
+  headersTimeoutMs = ACADEMIC_REFRESH_MCP_LIMITS.parserHeadersTimeoutMs,
+  requestTimeoutMs = ACADEMIC_REFRESH_MCP_LIMITS.parserRequestTimeoutMs,
+  connectionsCheckingIntervalMs = ACADEMIC_REFRESH_MCP_LIMITS.parserConnectionsCheckingIntervalMs,
+} = {}) {
+  assertParserTimeout("headersTimeoutMs", headersTimeoutMs, ACADEMIC_REFRESH_MCP_LIMITS.parserHeadersTimeoutMs);
+  assertParserTimeout("requestTimeoutMs", requestTimeoutMs, ACADEMIC_REFRESH_MCP_LIMITS.parserRequestTimeoutMs);
+  assertParserTimeout(
+    "connectionsCheckingIntervalMs",
+    connectionsCheckingIntervalMs,
+    ACADEMIC_REFRESH_MCP_LIMITS.parserConnectionsCheckingIntervalMs,
+  );
   const server = http.createServer({
     maxHeaderSize: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderUtf8Bytes,
+    headersTimeout: headersTimeoutMs,
+    requestTimeout: requestTimeoutMs,
+    connectionsCheckingInterval: connectionsCheckingIntervalMs,
   }, app);
-  server.maxHeadersCount = ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderCount;
+  // Node 22.16 may truncate req.rawHeaders at maxHeadersCount. Keep parser byte-bounded,
+  // expose the complete header set to userland, and enforce the exact <=64 count there.
+  server.maxHeadersCount = 0;
   server.on("clientError", (error, socket) => {
     if (!socket.writable) return;
     const overflow = error?.code === "HPE_HEADER_OVERFLOW";
@@ -421,18 +445,24 @@ export function admitHeaders(req, allowedHosts) {
 
 function strictRequestHostname(raw) {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 300
-    || /[\\/@?#\s]/.test(raw) || !HOST_VALUE.test(raw)) return null;
-  const colon = raw.lastIndexOf(":");
-  let hostname = raw;
-  if (colon !== -1) {
-    const portText = raw.slice(colon + 1);
-    if (!/^\d{1,5}$/.test(portText)) return null;
+    || /[\\/@?#\s]/.test(raw)) return null;
+  const match = /^([a-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(raw);
+  if (!match) return null;
+  const hostname = match[1];
+  const portText = match[2] || null;
+  if (!validAuthorityHostname(hostname)) return null;
+  if (portText !== null) {
     const port = Number(portText);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
-    hostname = raw.slice(0, colon);
   }
-  if (!hostname || hostname.includes("..") || hostname.startsWith(".") || hostname.endsWith(".")) return null;
   return hostname;
+}
+
+function validAuthorityHostname(hostname) {
+  if (typeof hostname !== "string" || hostname.length === 0
+    || Buffer.byteLength(hostname, "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxAllowedHostUtf8Bytes) return false;
+  const labels = hostname.split(".");
+  return labels.length > 0 && labels.every((label) => HOST_LABEL.test(label));
 }
 
 function rawHeaderValue(req, name) {
@@ -444,19 +474,40 @@ function rawHeaderValue(req, name) {
   return null;
 }
 
-export function installBoundedJsonRpcResponseBuffer(res) {
+export function installBoundedJsonRpcResponseBuffer(res, {
+  maxBytes = ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes,
+  deadlineAtMs = Number.POSITIVE_INFINITY,
+  nowMs = () => Date.now(),
+  commitScheduler = queueMicrotask,
+} = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1
+    || typeof nowMs !== "function" || typeof commitScheduler !== "function") {
+    throw new TypeError("invalid bounded response buffer options");
+  }
+
   const originalWrite = res.write.bind(res);
   const originalEnd = res.end.bind(res);
+  const originalWriteHead = res.writeHead.bind(res);
+  const originalFlushHeaders = typeof res.flushHeaders === "function" ? res.flushHeaders.bind(res) : null;
+  const originalSetHeader = res.setHeader.bind(res);
+  const originalRemoveHeader = res.removeHeader.bind(res);
+  const originalGetHeader = res.getHeader.bind(res);
+  const originalGetHeaderNames = res.getHeaderNames.bind(res);
+
   const chunks = [];
   let totalBytes = 0;
   let overflow = false;
   let terminal = false;
+  let commitScheduled = false;
+  let endCallback = null;
 
   function append(chunk, encoding) {
     if (chunk === undefined || chunk === null) return;
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === "string" ? encoding : undefined);
+    const buffer = Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(chunk, typeof encoding === "string" ? encoding : undefined);
     totalBytes += buffer.length;
-    if (totalBytes > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes) {
+    if (totalBytes > maxBytes) {
       overflow = true;
       chunks.length = 0;
       return;
@@ -467,23 +518,86 @@ export function installBoundedJsonRpcResponseBuffer(res) {
   function restore() {
     res.write = originalWrite;
     res.end = originalEnd;
+    res.writeHead = originalWriteHead;
+    if (originalFlushHeaders) res.flushHeaders = originalFlushHeaders;
+  }
+
+  function clearHeaders() {
+    for (const name of originalGetHeaderNames()) {
+      try { originalRemoveHeader(name); } catch { /* headers are still staged */ }
+    }
   }
 
   function replaceWithFailure(status, rpcCode, message, failureCode) {
     if (terminal || res.destroyed) return;
     terminal = true;
     restore();
+    clearHeaders();
     res.statusCode = status;
-    res.removeHeader("content-length");
-    res.removeHeader("content-encoding");
-    res.setHeader("content-type", "application/json; charset=utf-8");
+    originalSetHeader("content-type", "application/json; charset=utf-8");
     const body = JSON.stringify({
       jsonrpc: "2.0",
       error: { code: rpcCode, message, data: { failureCode } },
       id: null,
     });
+    originalSetHeader("content-length", String(Buffer.byteLength(body, "utf8")));
     originalEnd(body);
+    if (typeof endCallback === "function") queueMicrotask(endCallback);
   }
+
+  function commitAccepted() {
+    if (terminal || res.destroyed) return;
+    if (nowMs() >= deadlineAtMs) {
+      replaceWithFailure(504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
+      return;
+    }
+    if (overflow) {
+      replaceWithFailure(500, -32006, "Response limit exceeded", "response_limit_exceeded");
+      return;
+    }
+    terminal = true;
+    restore();
+    const body = Buffer.concat(chunks);
+    try {
+      if (body.length > 0) originalWrite(body);
+      originalEnd();
+      if (typeof endCallback === "function") queueMicrotask(endCallback);
+    } catch {
+      if (!res.headersSent && !res.destroyed) {
+        terminal = false;
+        replaceWithFailure(500, -32603, "Internal transport error", "internal_transport_error");
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    }
+  }
+
+  function scheduleCommit(callback) {
+    if (typeof callback === "function") endCallback = callback;
+    if (commitScheduled || terminal) return;
+    commitScheduled = true;
+    commitScheduler(commitAccepted);
+  }
+
+  res.writeHead = function stagedWriteHead(statusCode, statusMessage, headers) {
+    if (terminal) return res;
+    if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) {
+      throw new RangeError("invalid status code");
+    }
+    res.statusCode = statusCode;
+    let responseHeaders = headers;
+    if (typeof statusMessage === "string") {
+      res.statusMessage = statusMessage;
+    } else {
+      responseHeaders = statusMessage;
+    }
+    applyStagedHeaders(responseHeaders);
+    return res;
+  };
+
+  res.flushHeaders = function stagedFlushHeaders() {
+    return undefined;
+  };
 
   res.write = function boundedWrite(chunk, encoding, callback) {
     if (terminal) return false;
@@ -494,19 +608,46 @@ export function installBoundedJsonRpcResponseBuffer(res) {
 
   res.end = function boundedEnd(chunk, encoding, callback) {
     if (terminal) return res;
-    append(chunk, encoding);
-    if (overflow) {
-      replaceWithFailure(500, -32006, "Response limit exceeded", "response_limit_exceeded");
-      if (typeof callback === "function") queueMicrotask(callback);
-      return res;
+    if (typeof chunk === "function") {
+      callback = chunk;
+      chunk = undefined;
+      encoding = undefined;
+    } else if (typeof encoding === "function") {
+      callback = encoding;
+      encoding = undefined;
     }
-    terminal = true;
-    restore();
-    const body = Buffer.concat(chunks);
-    if (body.length > 0) originalWrite(body);
-    originalEnd(typeof callback === "function" ? callback : undefined);
+    append(chunk, encoding);
+    scheduleCommit(callback);
     return res;
   };
+
+  function applyStagedHeaders(headers) {
+    if (headers === undefined || headers === null) return;
+    if (Array.isArray(headers)) {
+      if (headers.length % 2 !== 0) throw new TypeError("invalid raw response headers");
+      for (let index = 0; index < headers.length; index += 2) {
+        appendStagedHeader(String(headers[index]), headers[index + 1]);
+      }
+      return;
+    }
+    if (typeof headers.entries === "function") {
+      for (const [name, value] of headers.entries()) appendStagedHeader(name, value);
+      return;
+    }
+    if (typeof headers !== "object") throw new TypeError("invalid response headers");
+    for (const [name, value] of Object.entries(headers)) originalSetHeader(name, value);
+  }
+
+  function appendStagedHeader(name, value) {
+    const existing = originalGetHeader(name);
+    if (existing === undefined) {
+      originalSetHeader(name, value);
+    } else if (Array.isArray(existing)) {
+      originalSetHeader(name, [...existing, value]);
+    } else {
+      originalSetHeader(name, [existing, value]);
+    }
+  }
 
   return {
     replaceWithFailure,
@@ -514,6 +655,12 @@ export function installBoundedJsonRpcResponseBuffer(res) {
       replaceWithFailure(504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
     },
   };
+}
+
+function assertParserTimeout(name, value, maxValue) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > maxValue) {
+    throw new TypeError(name + " must be a positive integer <= frozen production bound");
+  }
 }
 
 function boundedFailureResult(config, stage, code, domainCode) {
