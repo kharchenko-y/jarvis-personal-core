@@ -381,6 +381,43 @@ test("staged framework destroy(error) discards partial output and emits sanitize
   assert.equal(harness.events.some((event) => event.type === "destroy" && event.error), false);
 });
 
+test("stale queued commit cannot override sanitized staged destroy fallback", () => {
+  const harness = stagedResponseHarness();
+  let queuedCommit = null;
+  installBoundedJsonRpcResponseBuffer(harness.res, {
+    commitScheduler(fn) { queuedCommit = fn; },
+  });
+
+  harness.res.write("PARTIAL_STAGED_SDK_PAYLOAD");
+  harness.res.end("-TAIL");
+  assert.equal(typeof queuedCommit, "function");
+  assert.equal(harness.events.length, 0);
+
+  harness.res.destroy(new Error("RAW_FRAMEWORK_SECRET_SENTINEL"));
+
+  const sanitizedBeforeQueuedCommit = Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8");
+  assert.equal(harness.res.statusCode, 500);
+  assert.equal(JSON.parse(sanitizedBeforeQueuedCommit).error.data.failureCode, "internal_transport_error");
+  assert.equal(sanitizedBeforeQueuedCommit.includes("PARTIAL_STAGED_SDK_PAYLOAD"), false);
+  assert.equal(sanitizedBeforeQueuedCommit.includes("RAW_FRAMEWORK_SECRET_SENTINEL"), false);
+  assert.equal(harness.events.some((event) => event.type === "destroy"), false);
+
+  const eventsBeforeQueuedCommit = harness.events.map((event) => ({
+    type: event.type,
+    chunk: event.chunk ? event.chunk.toString("utf8") : null,
+  }));
+  queuedCommit();
+  const eventsAfterQueuedCommit = harness.events.map((event) => ({
+    type: event.type,
+    chunk: event.chunk ? event.chunk.toString("utf8") : null,
+  }));
+
+  assert.deepEqual(eventsAfterQueuedCommit, eventsBeforeQueuedCommit);
+  assert.equal(harness.events.some((event) => event.type === "destroy"), false);
+});
+
 test("staged destroy on an already failed socket closes deliberately without false JSON success", () => {
   const harness = stagedResponseHarness();
   installBoundedJsonRpcResponseBuffer(harness.res, { commitScheduler: () => {} });
