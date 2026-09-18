@@ -444,7 +444,7 @@ function rawHeaderValue(req, name) {
   return null;
 }
 
-function installBoundedJsonRpcResponseBuffer(res) {
+export function installBoundedJsonRpcResponseBuffer(res) {
   const originalWrite = res.write.bind(res);
   const originalEnd = res.end.bind(res);
   const chunks = [];
