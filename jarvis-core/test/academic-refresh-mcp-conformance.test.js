@@ -1277,13 +1277,13 @@ function rawHttpRequest(port, lines) {
     const socket = net.createConnection({ host: "127.0.0.1", port });
     const chunks = [];
     socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(lines.join("\\r\\n")));
+    socket.on("connect", () => socket.write(lines.join("\r\n")));
     socket.on("data", (chunk) => chunks.push(chunk));
     socket.on("error", reject);
     socket.on("end", () => {
       const text = chunks.join("");
-      const firstLine = text.split("\\r\\n", 1)[0] || "";
-      const match = /^HTTP\\/1\\.[01] (\\d{3})/.exec(firstLine);
+      const firstLine = text.split("\r\n", 1)[0] || "";
+      const match = /^HTTP\/1\.[01] (\d{3})/.exec(firstLine);
       resolve({ status: match ? Number(match[1]) : 0, text });
     });
   });
