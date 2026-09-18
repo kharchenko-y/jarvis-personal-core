@@ -306,7 +306,9 @@ test("complete JSON-RPC response buffer replaces overflow instead of truncating"
   const headers = new Map();
   const res = {
     destroyed: false,
+    headersSent: false,
     statusCode: 200,
+    statusMessage: "OK",
     write(chunk) { ended.push(Buffer.from(chunk)); return true; },
     end(chunk, encoding, callback) {
       if (typeof chunk === "function") callback = chunk;
@@ -314,16 +316,225 @@ test("complete JSON-RPC response buffer replaces overflow instead of truncating"
       if (typeof callback === "function") callback();
       return this;
     },
+    writeHead(statusCode) { this.statusCode = statusCode; this.headersSent = true; return this; },
+    flushHeaders() { this.headersSent = true; },
     removeHeader(name) { headers.delete(String(name).toLowerCase()); },
     setHeader(name, value) { headers.set(String(name).toLowerCase(), value); },
+    getHeader(name) { return headers.get(String(name).toLowerCase()); },
+    getHeaderNames() { return [...headers.keys()]; },
+    destroy() { this.destroyed = true; },
   };
-  installBoundedJsonRpcResponseBuffer(res);
+  installBoundedJsonRpcResponseBuffer(res, { commitScheduler: (fn) => fn() });
   res.write("x".repeat(ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes + 1));
   res.end();
   const body = Buffer.concat(ended).toString("utf8");
   assert.equal(res.statusCode, 500);
   assert.equal(JSON.parse(body).error.data.failureCode, "response_limit_exceeded");
   assert.ok(Buffer.byteLength(body, "utf8") < ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
+});
+
+test("real Node HTTP exposes >64 headers to userland and rejects before Worker", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  try {
+    const headers = [
+      "Host: localhost",
+      "Authorization: Bearer " + cfg.mcpKey,
+      "Content-Type: application/json",
+      "Content-Length: " + Buffer.byteLength(body, "utf8"),
+      "Connection: close",
+      ...Array.from({ length: 60 }, (_, index) => "X-Small-" + index + ": 1"),
+    ];
+    assert.equal(headers.length, 65);
+    const response = await rawSocketHttpRequest(port, buildRawHttpRequest(headers, body));
+    assert.equal(response.status, 431);
+    assert.equal(JSON.parse(response.body).error.data.failureCode, "request_headers_too_large");
+    assert.equal(workerCalls, 0);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real Node HTTP sees sensitive duplicate after header 64 and never reaches Worker", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  try {
+    const first64 = [
+      ...Array.from({ length: 58 }, (_, index) => "X-Prefix-" + index + ": 1"),
+      "Content-Type: application/json",
+      "Content-Length: " + Buffer.byteLength(body, "utf8"),
+      "Accept: application/json, text/event-stream",
+      "Connection: close",
+      "Host: localhost",
+      "Authorization: Bearer " + cfg.mcpKey,
+    ];
+    assert.equal(first64.length, 64);
+    const headers = [...first64, "Authorization: Bearer duplicate-after-64"];
+    const response = await rawSocketHttpRequest(port, buildRawHttpRequest(headers, body));
+    assert.equal(response.status, 431);
+    assert.equal(JSON.parse(response.body).error.data.failureCode, "request_headers_too_large");
+    assert.equal(workerCalls, 0);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real Node HTTP preserves late Host and Authorization authority at the 64-header boundary", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  try {
+    const headers = [
+      ...Array.from({ length: 58 }, (_, index) => "X-Late-" + index + ": 1"),
+      "Content-Type: application/json",
+      "Content-Length: " + Buffer.byteLength(body, "utf8"),
+      "Accept: application/json, text/event-stream",
+      "Connection: close",
+      "Host: localhost",
+      "Authorization: Bearer " + cfg.mcpKey,
+    ];
+    assert.equal(headers.length, 64);
+    const response = await rawSocketHttpRequest(port, buildRawHttpRequest(headers, body));
+    assert.notEqual(response.status, 401);
+    assert.notEqual(response.status, 403);
+    assert.notEqual(response.status, 431);
+    assert.equal(workerCalls, 0);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real Node parser terminates incomplete headers under bounded test policy before Worker", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app, {
+    headersTimeoutMs: 250,
+    requestTimeoutMs: 250,
+    connectionsCheckingIntervalMs: 25,
+  });
+  const startedAt = Date.now();
+  try {
+    const response = await incompleteHeaderRequest(server.server.address().port, [
+      "POST /mcp HTTP/1.1",
+      "Host: localhost",
+      "Authorization: Bearer " + cfg.mcpKey,
+      "X-Stalled: partial",
+    ].join("\r\n"));
+    assert.ok(Date.now() - startedAt < 3_000);
+    assert.match(response, /^HTTP\/1\.1 408 /);
+    assert.equal(workerCalls, 0);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real MCP SDK/Hono tool response preserves status, structured/text equality and G12 nonproof", async () => {
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  try {
+    const response = await mcpToolRequest(server.server.address().port, cfg, 1);
+    assert.equal(response.status, 200);
+    const envelope = JSON.parse(response.body);
+    assert.equal(envelope.jsonrpc, "2.0");
+    assert.equal(envelope.id, 1);
+    assert.equal(envelope.result.isError, true);
+    assert.deepEqual(JSON.parse(envelope.result.content[0].text), envelope.result.structuredContent);
+    assert.equal(envelope.result.content[0].text, JSON.stringify(envelope.result.structuredContent));
+    assert.equal(envelope.result.structuredContent.runtimeBoundary.storeRoleAttestation, "not_proven");
+    assert.equal(envelope.result.structuredContent.runtimeBoundary.databaseOriginAttestation, "not_proven");
+    assert.equal(workerCalls, 1);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real MCP SDK/Hono complete response overflow becomes finite failure with no partial SDK body", async () => {
+  const cfg = config();
+  const nearLimitWire = buildNearInnerLimitWire(cfg);
+  const inner = toolResultFromPublicObject(nearLimitWire);
+  const innerBytes = Buffer.byteLength(JSON.stringify(inner), "utf8");
+  assert.ok(innerBytes <= ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
+  assert.ok(innerBytes > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes - 20_000);
+
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => nearLimitWire,
+    logger: () => {},
+  });
+  const server = await listen(app);
+  try {
+    const response = await mcpToolRequest(server.server.address().port, cfg, "i".repeat(16_000));
+    assert.equal(response.status, 500);
+    const envelope = JSON.parse(response.body);
+    assert.equal(envelope.error.data.failureCode, "response_limit_exceeded");
+    assert.equal(response.body.includes("structuredContent"), false);
+    assert.equal(response.body.includes("text/event-stream"), false);
+    assert.ok(Buffer.byteLength(response.body, "utf8") < 4_096);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real MCP SDK/Hono deadline after header/body staging discards staged output", async () => {
+  let clock = 0;
+  let workerCalls = 0;
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    nowMs: () => clock,
+    responseCommitScheduler(fn) {
+      clock = ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs + 1;
+      queueMicrotask(fn);
+    },
+    workerRunner: async () => { workerCalls += 1; return coreFailureWire(cfg); },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  try {
+    const response = await mcpToolRequest(server.server.address().port, cfg, 1);
+    assert.equal(response.status, 504);
+    const envelope = JSON.parse(response.body);
+    assert.equal(envelope.error.data.failureCode, "request_deadline_exceeded");
+    assert.equal(response.body.includes("invalid_input"), false);
+    assert.equal(response.body.includes("structuredContent"), false);
+    assert.equal(workerCalls, 1);
+  } finally {
+    await close(server.server);
+  }
 });
 
 test("adapter failure object never carries raw exception/provider text", async () => {
@@ -379,8 +590,241 @@ function rawRequest(port, {
   });
 }
 
-async function listen(app) {
-  const server = createAcademicRefreshHttpServer(app);
+function buildRawHttpRequest(headers, body) {
+  return [
+    "POST /mcp HTTP/1.1",
+    ...headers,
+    "",
+    body,
+  ].join("\r\n");
+}
+
+function rawSocketHttpRequest(port, requestText, timeoutMs = 3_000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    let data = "";
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("raw HTTP response timeout"));
+    }, timeoutMs);
+    socket.setEncoding("utf8");
+    socket.on("connect", () => socket.end(requestText));
+    socket.on("data", (chunk) => { data += chunk; });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("close", () => {
+      clearTimeout(timer);
+      resolve(parseRawHttpResponse(data));
+    });
+  });
+}
+
+function incompleteHeaderRequest(port, partialHeaders, timeoutMs = 3_000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    let data = "";
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("parser timeout witness exceeded"));
+    }, timeoutMs);
+    socket.setEncoding("utf8");
+    socket.on("connect", () => socket.write(partialHeaders));
+    socket.on("data", (chunk) => { data += chunk; });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("close", () => {
+      clearTimeout(timer);
+      resolve(data);
+    });
+  });
+}
+
+function parseRawHttpResponse(raw) {
+  const boundary = raw.indexOf("\r\n\r\n");
+  const head = boundary === -1 ? raw : raw.slice(0, boundary);
+  const body = boundary === -1 ? "" : raw.slice(boundary + 4);
+  const statusLine = head.split("\r\n")[0] || "";
+  const match = /^HTTP\/1\.1 (\d{3}) /.exec(statusLine);
+  return { status: match ? Number(match[1]) : null, body, raw };
+}
+
+function mcpToolRequest(port, cfg, id) {
+  return rawRequest(port, {
+    host: "localhost:" + port,
+    authorization: "Bearer " + cfg.mcpKey,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name: "jarvis_academic_refresh", arguments: {} },
+    }),
+    extraHeaders: {
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+  });
+}
+
+function buildNearInnerLimitWire(cfg) {
+  let low = 1;
+  let high = 1_024;
+  let best = null;
+  let bestBytes = 0;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const wire = buildAcademicWireObject({
+      runtimeBoundary: representedBoundary(cfg),
+      academicRefresh: largeAcademicRefresh(mid),
+    });
+    try {
+      const result = toolResultFromPublicObject(wire);
+      const bytes = Buffer.byteLength(JSON.stringify(result), "utf8");
+      if (bytes <= ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes) {
+        best = wire;
+        bestBytes = bytes;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    } catch {
+      high = mid - 1;
+    }
+  }
+  assert.ok(best);
+  assert.ok(bestBytes > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes - 20_000);
+  return best;
+}
+
+function largeAcademicRefresh(paddingLength) {
+  const text = "p".repeat(paddingLength);
+  const compatible = { state: "compatible", reasonCodes: [] };
+  const source = (sourceId, coverageClaim) => ({
+    sourceId,
+    status: "fresh_verified",
+    refreshAttempted: false,
+    refreshSucceeded: false,
+    lastVerifiedAtUnix: 9_900,
+    ageSeconds: 100,
+    freshnessState: "fresh",
+    coverageClaim,
+    absenceClaimAllowed: false,
+    limitations: [],
+  });
+  const calendarItem = (index) => ({
+    providerKey: text,
+    calendarId: text,
+    calendarName: text,
+    eventId: text + index,
+    summary: text,
+    location: text,
+    status: text,
+    transparency: text,
+    selfResponseStatus: text,
+    calendarRole: text,
+    allDay: false,
+    pointInTime: false,
+    startsUnix: 10_000 + index,
+    endsUnix: 10_100 + index,
+    startDate: text,
+    endDateExclusive: text,
+    timing: text,
+    blocking: true,
+  });
+  const schedule = () => ({
+    available: true,
+    timed: Array.from({ length: 24 }, (_, index) => calendarItem(index)),
+    allDay: Array.from({ length: 24 }, (_, index) => ({ ...calendarItem(index), allDay: true })),
+    totalTimed: 24,
+    totalAllDay: 24,
+    totalConflicts: 0,
+    timedTruncated: false,
+    allDayTruncated: false,
+  });
+  const empty = { available: true, total: 0, retained: 0, truncated: false, items: [] };
+  return {
+    version: "academic-refresh-v1",
+    outcome: "success",
+    generatedAtUnix: 10_000,
+    readSemantics: {
+      mode: "read_current_admitted_state",
+      providerAcquisitionPerformed: false,
+      checkpointComparisonPerformed: false,
+      temporalDeltaComputed: false,
+      noChangesClaimAllowed: false,
+      generatedAtUnixMeaning: "evaluation_materialization_time",
+      sourceLastVerifiedAtUnixMeaning: "provider_verification_time_when_available",
+    },
+    sourceSnapshot: {
+      readModelVersion: "morning-shadow-read-model-v5",
+      briefVersion: "morning-shadow-v5",
+      sourceHealthVersion: "morning-source-health-v1",
+    },
+    coverage: {
+      dimension: "admitted_read_health_view",
+      state: "complete",
+      semanticAcademicCoverage: "not_proven",
+      gmailSemanticCoverage: "not_proven",
+      gmailForwardingTeamsCoverage: "not_proven",
+      globalAbsenceClaimAllowed: false,
+      sourceOrder: ["moodle", "calendar", "gmail"],
+      freshVerifiedSources: ["moodle", "calendar", "gmail"],
+      limitedSources: [],
+    },
+    sourceHealthCompatibility: {
+      version: "academic-refresh-source-health-compatibility-v1",
+      producerVersion: "morning-source-health-v1",
+      olderConsumerDomainsWidened: false,
+      sources: ["moodle", "calendar", "gmail"].map((sourceId) => ({
+        sourceId,
+        academicRefreshV1: compatible,
+        morningBriefSourceHealthAdapterV1: compatible,
+        morningBriefReasoningProjectionV1: compatible,
+      })),
+    },
+    sources: [
+      source("moodle", "moodle_world_state_bounded_scopes"),
+      source("calendar", "calendar_world_state_bounded_scopes"),
+      source("gmail", "gmail_query_scope_only"),
+    ],
+    currentAdmittedState: {
+      moodle: {
+        urgentItems: { ...empty },
+        nextActions: { ...empty },
+        announcements: { ...empty },
+        signals: { available: true, activityCompletion: null, courseUpdates: null },
+      },
+      calendar: { schedule: schedule(), referenceSchedule: schedule() },
+      gmail: {
+        mode: "health_only",
+        semanticContentAvailable: false,
+        semanticRecognitionAuthorized: false,
+        semanticItems: [],
+      },
+    },
+    safetyContext: {
+      viewClass: "scoped_read_current_admitted_state",
+      rds3ReasoningProjectionEquivalent: false,
+      selectedCandidateEnvelope: "content_only",
+      contextPackSelectionPerformed: false,
+      contextPackAuthorityWidened: false,
+      contextPackWithheldPayloadReintroduced: false,
+      omittedEvidence: [
+        { family: "morning.conflicts", state: "not_included_not_absent" },
+        { family: "morning.limitations", state: "not_included_not_absent" },
+        { family: "morning.cross_source_academic", state: "not_included_not_absent" },
+        { family: "morning.manual_commitments", state: "not_included_not_absent" },
+      ],
+    },
+    warnings: [],
+  };
+}
+
+async function listen(app, serverOptions = {}) {
+  const server = createAcademicRefreshHttpServer(app, serverOptions);
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
