@@ -27,6 +27,7 @@ jobs:
           - windows-latest
         node:
           - "22.16.0"
+          - "22.23.2"
 
     env:
       CI: "true"
@@ -44,6 +45,14 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+
+      - name: Verify production Node baseline
+        if: matrix.node == '22.23.2'
+        run: node scripts/gates/production-node.mjs
+
+      - name: Verify compatibility lane is not production-authorized
+        if: matrix.node == '22.16.0'
+        run: node scripts/gates/production-node.mjs --expect-unsupported
 
       - name: Install dependencies
         run: npm ci
