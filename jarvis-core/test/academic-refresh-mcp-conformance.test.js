@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
 import { openStore } from "../src/store.js";
 import {
   ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
@@ -980,6 +981,20 @@ function configEnv(overrides = {}) {
 function bindingModel(config, overrides = {}) {
   const moodleAccount = overrides.moodleAccount ?? config.moodleAccount;
   const status = overrides.moodleProjectionStatus ?? "verified";
+  const academicIdentities = Object.fromEntries([
+    ...Object.entries(ACADEMIC_FRESHNESS_POLICY.sources).map(([name, entry]) => [
+      name,
+      { sourceType: "vu_moodle", sourceAccount: moodleAccount, scope: entry.scope },
+    ]),
+    [
+      "grades",
+      { sourceType: "vu_moodle", sourceAccount: moodleAccount, scope: "active_grade_items" },
+    ],
+  ]);
+  const academicProjections = Object.fromEntries(
+    Object.keys(academicIdentities).map((name) => [name, { status }]),
+  );
+
   return {
     version: "morning-shadow-read-model-v5",
     moodleAccount,
@@ -987,10 +1002,8 @@ function bindingModel(config, overrides = {}) {
     gmailAccount: config.gmailMode === "bound" ? config.gmailAccount : null,
     manualAccount: null,
     academic: {
-      identities: {
-        courses: { sourceType: "vu_moodle", sourceAccount: moodleAccount, scope: "active_courses" },
-      },
-      projections: { courses: { status } },
+      identities: academicIdentities,
+      projections: academicProjections,
     },
     calendar: config.calendarMode === "bound"
       ? {
