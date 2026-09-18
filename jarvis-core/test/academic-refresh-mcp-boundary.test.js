@@ -104,7 +104,7 @@ test("Node parser boundary exposes all headers to userland and freezes <=15s pro
   assert.equal(server.includes("headersTimeout: headersTimeoutMs"), true);
   assert.equal(server.includes("requestTimeout: requestTimeoutMs"), true);
   assert.equal(server.includes("connectionsCheckingInterval: connectionsCheckingIntervalMs"), true);
-  assert.equal(contract.includes("parserHeadersTimeoutMs: 15_000"), true);
-  assert.equal(contract.includes("parserRequestTimeoutMs: 15_000"), true);
+  assert.equal(contract.includes("parserHeadersTimeoutMs: 14_000"), true);
+  assert.equal(contract.includes("parserRequestTimeoutMs: 14_000"), true);
   assert.equal(contract.includes("parserConnectionsCheckingIntervalMs: 1_000"), true);
 });
