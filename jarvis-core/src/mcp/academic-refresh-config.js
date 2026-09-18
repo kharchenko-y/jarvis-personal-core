@@ -4,7 +4,7 @@ import { ACADEMIC_REFRESH_MCP_LIMITS } from "./academic-refresh-contract.js";
 
 const GENERIC_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const GMAIL_ACCOUNT = /^gmail\.[a-f0-9]{24}$/;
-const HOST = /^[a-z0-9.-]+$/;
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STORE_ROLES = new Set(["production", "staging", "development", "test"]);
 const MODES = new Set(["bound", "disabled"]);
 const PROVIDER_SECRET_KEYS = Object.freeze([
@@ -109,13 +109,20 @@ export function parseAllowedHosts(value) {
   if (entries.length < 1 || entries.length > ACADEMIC_REFRESH_MCP_LIMITS.maxAllowedHosts) fail("mcp_configuration_invalid");
   const seen = new Set();
   for (const host of entries) {
-    if (!host || host === "*" || host.includes("/") || host.includes("@") || host.includes(":")
-      || host.includes("?") || host.includes("#") || !HOST.test(host)
+    if (!validAuthorityHostname(host)
       || Buffer.byteLength(host, "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxAllowedHostUtf8Bytes
       || seen.has(host)) fail("mcp_configuration_invalid");
     seen.add(host);
   }
   return Object.freeze([...seen]);
+}
+
+function validAuthorityHostname(host) {
+  if (typeof host !== "string" || host.length === 0 || host === "*"
+    || host.includes("/") || host.includes("@") || host.includes(":")
+    || host.includes("?") || host.includes("#")) return false;
+  const labels = host.split(".");
+  return labels.length > 0 && labels.every((label) => HOST_LABEL.test(label));
 }
 
 function mode(value) {
