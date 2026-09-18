@@ -50,6 +50,8 @@ test("absolute request deadline middleware is established before JSON body parse
   assert.ok(deadlineIndex >= 0 && parserIndex > deadlineIndex);
   assert.equal(server.includes("new Worker("), true);
   assert.equal(server.includes("worker.terminate()"), true);
+  assert.equal(server.includes("res.destroy()"), true);
+  assert.equal(server.includes("responseBuffer.failDeadline()"), true);
 });
 
 test("parent server does not import or open World State", async () => {
@@ -66,4 +68,30 @@ test("workspace declares MCP/Express/Zod directly and dedicated launch script", 
   assert.equal(pkg.dependencies.express, "^5.2.1");
   assert.equal(pkg.dependencies.zod, "^4.5.4");
   assert.equal(pkg.scripts["mcp:academic-refresh"], "node src/mcp/academic-refresh-server.js");
+});
+
+
+test("authoritative HTTP boundary freezes proxy, header, structure and response limits", async () => {
+  const server = await readFile(path.join(SRC, "academic-refresh-server.js"), "utf8");
+  const contract = await readFile(path.join(SRC, "academic-refresh-contract.js"), "utf8");
+  assert.equal(server.includes('app.set("trust proxy", false)'), true);
+  assert.equal(server.includes("createAcademicRefreshHttpServer"), true);
+  assert.equal(server.includes("maxHeaderSize: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderUtf8Bytes"), true);
+  assert.equal(server.includes("installBoundedJsonRpcResponseBuffer"), true);
+  assert.equal(server.includes("origin_not_allowed"), true);
+  assert.equal(server.includes("content_encoding_not_allowed"), true);
+  assert.equal(server.includes("unsupported_media_type"), true);
+  assert.equal(server.includes("request_structure_invalid"), true);
+  assert.equal(contract.includes("maxRequestHeaderUtf8Bytes: 16_384"), true);
+  assert.equal(contract.includes("maxRequestHeaderCount: 64"), true);
+  assert.equal(contract.includes("maxRequestJsonDepth: 32"), true);
+  assert.equal(contract.includes("maxRequestJsonNodes: 2_048"), true);
+});
+
+test("production listener is loopback-only and no forwarded header becomes authority", async () => {
+  const server = await readFile(path.join(SRC, "academic-refresh-server.js"), "utf8");
+  assert.equal(server.includes('server.listen(config.port, "127.0.0.1"'), true);
+  assert.equal(server.includes("x-forwarded-host"), false);
+  assert.equal(server.includes("x-forwarded-for"), false);
+  assert.equal(server.includes("forwarded"), false);
 });
