@@ -283,3 +283,15 @@ test("startup rejects uppercase or mixed-case allowed-host configuration", () =>
     );
   }
 });
+
+
+test("allowed-host startup grammar rejects impossible dotted authorities", () => {
+  for (const value of [".localhost", "localhost.", "foo..bar", "-foo.test", "foo-.test"]) {
+    assert.throws(
+      () => parseAllowedHosts(value),
+      (error) => error instanceof AcademicRefreshMcpConfigurationError
+        && error.code === "mcp_configuration_invalid",
+    );
+  }
+  assert.deepEqual(parseAllowedHosts("foo.bar,localhost"), ["foo.bar", "localhost"]);
+});
