@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import {
   admitHeaders,
   createAcademicRefreshHttpServer,
@@ -14,6 +15,7 @@ import {
   buildAcademicWireObject,
   buildAdapterFailureWireObject,
   buildRuntimeBoundary,
+  toolResultFromPublicObject,
 } from "../src/mcp/academic-refresh-contract.js";
 
 function config(overrides = {}) {
