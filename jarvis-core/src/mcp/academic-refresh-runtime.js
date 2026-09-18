@@ -11,10 +11,11 @@ import {
 } from "./academic-refresh-contract.js";
 
 export class AcademicRefreshMcpBindingError extends Error {
-  constructor(code) {
+  constructor(code, representations) {
     super(code);
     this.name = "AcademicRefreshMcpBindingError";
     this.code = code;
+    this.representations = Object.freeze({ ...representations });
   }
 }
 
@@ -26,15 +27,16 @@ export function executeAcademicRefreshRuntime({
   const openStore = dependencies.openReadOnlyStore || openReadOnlyStore;
   const materialize = dependencies.buildBoundedLocalMorningShadowReadModel || buildBoundedLocalMorningShadowReadModel;
   const buildCore = dependencies.buildAcademicRefreshV1 || buildAcademicRefreshV1;
-  const runtimeBoundary = buildRuntimeBoundary(config);
+  let representations = initialRepresentations(config);
   let store = null;
 
   try {
     store = openStore(config.dbPath);
   } catch (error) {
-    return adapterFailure(runtimeBoundary, mapStoreFailure(error));
+    return adapterFailure(config, representations, mapStoreFailure(error));
   }
 
+  let result;
   try {
     let model;
     try {
@@ -50,82 +52,131 @@ export function executeAcademicRefreshRuntime({
         calendarAcademicExplicitLinks: {},
       });
     } catch (error) {
-      return adapterFailure(runtimeBoundary, mapMaterializationFailure(error));
+      result = adapterFailure(config, representations, mapMaterializationFailure(error));
+      model = null;
     }
 
-    try {
-      validateConfiguredBindings(model, config);
-    } catch (error) {
-      return adapterFailure(runtimeBoundary, {
-        stage: "binding",
-        code: error instanceof AcademicRefreshMcpBindingError ? error.code : "source_binding_mismatch",
-        domainCode: null,
-      });
+    if (model !== null) {
+      try {
+        representations = validateConfiguredBindings(model, config);
+      } catch (error) {
+        if (error instanceof AcademicRefreshMcpBindingError) representations = error.representations;
+        result = adapterFailure(config, representations, {
+          stage: "binding",
+          code: error instanceof AcademicRefreshMcpBindingError ? error.code : "source_binding_mismatch",
+          domainCode: null,
+        });
+      }
     }
 
-    let academicRefresh;
-    try {
-      academicRefresh = buildCore({ morningShadowReadModel: model });
-    } catch {
-      return adapterFailure(runtimeBoundary, {
-        stage: "core",
-        code: "internal_transport_error",
-        domainCode: null,
-      });
+    if (model !== null && result === undefined) {
+      let academicRefresh;
+      try {
+        academicRefresh = buildCore({ morningShadowReadModel: model });
+      } catch {
+        result = adapterFailure(config, representations, {
+          stage: "core",
+          code: "internal_transport_error",
+          domainCode: null,
+        });
+      }
+      if (result === undefined) {
+        result = buildAcademicWireObject({
+          academicRefresh,
+          runtimeBoundary: buildRuntimeBoundary(config, { representations }),
+        });
+      }
     }
-    return buildAcademicWireObject({ academicRefresh, runtimeBoundary });
   } finally {
-    try { store.close(); } catch { /* reader is already terminal; do not leak raw close errors */ }
+    try {
+      store.close();
+    } catch {
+      result = adapterFailure(config, representations, {
+        stage: "database",
+        code: "database_unavailable",
+        domainCode: "database_read_failed",
+      });
+    }
   }
+
+  return result ?? adapterFailure(config, representations, {
+    stage: "transport",
+    code: "internal_transport_error",
+    domainCode: null,
+  });
 }
 
 export function validateConfiguredBindings(model, config) {
+  const representations = initialRepresentations(config);
   if (!plain(model) || model.version !== "morning-shadow-read-model-v5" || model.manualAccount !== null || model.manual !== null) {
-    binding("source_binding_mismatch");
+    binding("source_binding_mismatch", representations);
   }
 
   if (model.moodleAccount !== config.moodleAccount || !plain(model.academic)
-    || !plain(model.academic.identities) || !plain(model.academic.projections)) binding("source_binding_mismatch");
+    || !plain(model.academic.identities) || !plain(model.academic.projections)) {
+    binding("source_binding_mismatch", representations);
+  }
   for (const identity of Object.values(model.academic.identities)) {
-    if (!identityMatches(identity, "vu_moodle", config.moodleAccount, null)) binding("source_binding_mismatch");
+    if (!identityMatches(identity, "vu_moodle", config.moodleAccount, null)) {
+      binding("source_binding_mismatch", representations);
+    }
   }
   if (!Object.values(model.academic.projections).some((projection) => projection?.status !== "uninitialized")) {
-    binding("source_binding_uninitialized");
+    representations.moodle = "unrepresented";
+    binding("source_binding_uninitialized", representations);
   }
+  representations.moodle = "represented";
 
-  validateCalendarBinding(model, config);
-  validateGmailBinding(model, config);
-  return true;
+  validateCalendarBinding(model, config, representations);
+  validateGmailBinding(model, config, representations);
+  return Object.freeze({ ...representations });
 }
 
-function validateCalendarBinding(model, config) {
+export function initialRepresentations(config) {
+  return {
+    moodle: "not_evaluated",
+    calendar: config?.calendarMode === "disabled" ? "disabled" : "not_evaluated",
+    gmail: config?.gmailMode === "disabled" ? "disabled" : "not_evaluated",
+  };
+}
+
+function validateCalendarBinding(model, config, representations) {
   if (config.calendarMode === "disabled") {
-    if (model.calendarAccount !== null || model.calendar !== null) binding("source_binding_mismatch");
+    if (model.calendarAccount !== null || model.calendar !== null) binding("source_binding_mismatch", representations);
+    representations.calendar = "disabled";
     return;
   }
   if (model.calendarAccount !== config.calendarAccount || !plain(model.calendar)
     || model.calendar.account !== config.calendarAccount
     || !identityMatches(model.calendar.identities?.registry, "google_calendar", config.calendarAccount, "calendar_registry")
     || !identityMatches(model.calendar.identities?.occurrences, "google_calendar", config.calendarAccount, "calendar_occurrences")) {
-    binding("source_binding_mismatch");
+    binding("source_binding_mismatch", representations);
   }
   const projections = model.calendar.projections;
-  if (!plain(projections) || ![projections.registry, projections.occurrences]
-    .some((projection) => projection?.status !== "uninitialized")) binding("source_binding_uninitialized");
+  if (!plain(projections)) binding("source_binding_mismatch", representations);
+  if (![projections.registry, projections.occurrences].some((projection) => projection?.status !== "uninitialized")) {
+    representations.calendar = "unrepresented";
+    binding("source_binding_uninitialized", representations);
+  }
+  representations.calendar = "represented";
 }
 
-function validateGmailBinding(model, config) {
+function validateGmailBinding(model, config, representations) {
   if (config.gmailMode === "disabled") {
-    if (model.gmailAccount !== null || model.gmail !== null) binding("source_binding_mismatch");
+    if (model.gmailAccount !== null || model.gmail !== null) binding("source_binding_mismatch", representations);
+    representations.gmail = "disabled";
     return;
   }
   if (model.gmailAccount !== config.gmailAccount || !plain(model.gmail)
     || !identityMatches(model.gmail.identity, "gmail", config.gmailAccount, "academic_mail_receipts")) {
-    binding("source_binding_mismatch");
+    binding("source_binding_mismatch", representations);
   }
-  if (!plain(model.gmail.projection) || model.gmail.projection.status === "uninitialized") {
-    binding("source_binding_uninitialized");
+  if (!plain(model.gmail.projection)) binding("source_binding_mismatch", representations);
+  if (model.gmail.projection.status === "uninitialized") {
+    representations.gmail = "unrepresented";
+    binding("source_binding_uninitialized", representations);
   }
+  representations.gmail = "represented";
 }
 
 function identityMatches(value, sourceType, sourceAccount, scope) {
@@ -153,12 +204,15 @@ function mapMaterializationFailure(error) {
   };
 }
 
-function adapterFailure(runtimeBoundary, failure) {
-  return buildAdapterFailureWireObject({ runtimeBoundary, ...failure });
+function adapterFailure(config, representations, failure) {
+  return buildAdapterFailureWireObject({
+    runtimeBoundary: buildRuntimeBoundary(config, { representations }),
+    ...failure,
+  });
 }
 
-function binding(code) {
-  throw new AcademicRefreshMcpBindingError(code);
+function binding(code, representations) {
+  throw new AcademicRefreshMcpBindingError(code, representations);
 }
 
 function plain(value) {
