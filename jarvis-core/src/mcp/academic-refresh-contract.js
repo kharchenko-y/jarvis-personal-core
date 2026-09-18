@@ -620,6 +620,7 @@ function publicTextOrNull(value) {
 }
 
 function publicScalarId(value) {
+  if (value === null) return null;
   if (typeof value === "number" && Number.isSafeInteger(value)) return value;
   if (typeof value === "string" && Buffer.byteLength(value, "utf8") <= ACADEMIC_REFRESH_MCP_LIMITS.maxPublicStringUtf8Bytes) return value;
   bad();
