@@ -2,12 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   admitHeaders,
   createAcademicRefreshHttpServer,
   createAcademicRefreshMcpApp,
   executeAcademicRefreshTool,
   installBoundedJsonRpcResponseBuffer,
+  runRequestWorker,
   validateRequestStructure,
 } from "../src/mcp/academic-refresh-server.js";
 import {
@@ -17,6 +22,8 @@ import {
   buildRuntimeBoundary,
   toolResultFromPublicObject,
 } from "../src/mcp/academic-refresh-contract.js";
+import { workerRuntimeConfig } from "../src/mcp/academic-refresh-config.js";
+import { openStore } from "../src/store.js";
 
 function config(overrides = {}) {
   return {
@@ -307,6 +314,7 @@ test("complete JSON-RPC response buffer replaces overflow instead of truncating"
   const res = {
     destroyed: false,
     headersSent: false,
+    writableFinished: false,
     statusCode: 200,
     statusMessage: "OK",
     write(chunk) { ended.push(Buffer.from(chunk)); return true; },
@@ -661,6 +669,134 @@ test("real MCP SDK/Hono deadline after header/body staging discards staged outpu
   }
 });
 
+test("absolute deadline forcibly closes a physically committed but unfinished response", () => {
+  const harness = stagedResponseHarness();
+  let commit = null;
+  const responseBuffer = installBoundedJsonRpcResponseBuffer(harness.res, {
+    deadlineAtMs: 15_000,
+    nowMs: () => 1_000,
+    commitScheduler(fn) { commit = fn; },
+  });
+
+  harness.res.write("ACCEPTED_STAGED_SUCCESS");
+  harness.res.end("-TAIL");
+  assert.equal(typeof commit, "function");
+  commit();
+
+  assert.equal(harness.res.writableFinished, false);
+  assert.equal(harness.events.some((event) => event.type === "destroy"), false);
+  assert.equal(Buffer.concat(harness.events
+    .filter((event) => event.chunk)
+    .map((event) => event.chunk)).toString("utf8"), "ACCEPTED_STAGED_SUCCESS-TAIL");
+
+  responseBuffer.failDeadline();
+
+  const destroyEvents = harness.events.filter((event) => event.type === "destroy");
+  assert.equal(destroyEvents.length, 1);
+  assert.equal(destroyEvents[0].error, undefined);
+  assert.equal(harness.res.destroyed, true);
+  assert.equal(harness.res.socket.destroyed, true);
+  assert.equal(harness.events.some((event) =>
+    event.chunk?.toString("utf8").includes("request_deadline_exceeded")), false);
+});
+
+test("request resource slot remains occupied after HTTP close until Worker cleanup settles", async () => {
+  const cfg = config();
+  const pending = [];
+  let workerCalls = 0;
+  let immediate = false;
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    workerRunner: async () => {
+      workerCalls += 1;
+      if (immediate) return coreFailureWire(cfg);
+      return new Promise((resolve) => pending.push(resolve));
+    },
+    logger: () => {},
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  const clients = Array.from({ length: 4 }, (_, index) =>
+    startAbortableMcpRequest(port, cfg, index + 1));
+  try {
+    await waitFor(() => workerCalls === 4);
+    for (const client of clients) client.abort();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const blocked = await mcpToolRequest(port, cfg, 99);
+    assert.equal(blocked.status, 429);
+    assert.equal(JSON.parse(blocked.body).error.data.failureCode, "concurrency_limit_exceeded");
+    assert.equal(workerCalls, 4);
+
+    immediate = true;
+    for (const resolve of pending.splice(0)) resolve(coreFailureWire(cfg));
+    await Promise.allSettled(clients.map((client) => client.promise));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const admitted = await mcpToolRequest(port, cfg, 100);
+    assert.equal(admitted.status, 200);
+    assert.equal(workerCalls, 5);
+  } finally {
+    for (const client of clients) client.abort();
+    for (const resolve of pending.splice(0)) resolve(coreFailureWire(cfg));
+    await close(server.server);
+  }
+});
+
+test("real Worker + real SQLite completes bounded Academic Refresh and releases reader", async () => {
+  const fixture = createRealWorldStateFixture();
+  const cfg = config({ dbPath: fixture.dbPath });
+  try {
+    const result = await runRequestWorker({
+      config: workerRuntimeConfig(cfg),
+      nowUnix: fixture.nowUnix,
+      deadlineAtMs: Date.now() + 10_000,
+      nowMs: () => Date.now(),
+    });
+    assert.equal(result.kind, "academic_refresh");
+    assert.equal(result.academicRefresh.version, "academic-refresh-v1");
+    assertExclusiveDatabaseAvailable(fixture.dbPath);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("in-flight real Worker SQLite termination preserves deadline until exit and releases DB resource", async () => {
+  const fixture = createRealWorldStateFixture();
+  const cfg = config({ dbPath: fixture.dbPath });
+  const stateBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2);
+  const state = new Int32Array(stateBuffer);
+  const controller = new AbortController();
+  try {
+    const pendingWorker = runRequestWorker({
+      config: workerRuntimeConfig(cfg),
+      nowUnix: fixture.nowUnix,
+      deadlineAtMs: Date.now() + 10_000,
+      signal: controller.signal,
+      nowMs: () => Date.now(),
+      testLifecycleControl: {
+        stateBuffer,
+        blockAfterStoreOpen: true,
+      },
+    });
+
+    await waitFor(() => Atomics.load(state, 0) === 1);
+    assertExclusiveDatabaseBusy(fixture.dbPath);
+
+    controller.abort();
+    await assert.rejects(
+      pendingWorker,
+      (error) => error?.code === "request_deadline_exceeded",
+    );
+
+    assertExclusiveDatabaseAvailable(fixture.dbPath);
+  } finally {
+    Atomics.store(state, 1, 1);
+    Atomics.notify(state, 1);
+    fixture.cleanup();
+  }
+});
+
 test("adapter failure object never carries raw exception/provider text", async () => {
   const cfg = config();
   const failure = buildAdapterFailureWireObject({
@@ -682,6 +818,132 @@ test("adapter failure object never carries raw exception/provider text", async (
     assert.equal(serialized.includes(sentinel), false);
   }
 });
+
+function createRealWorldStateFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-mcp-worker-"));
+  const dbPath = path.join(dir, "world-state.sqlite");
+  const nowUnix = 1_800_000_000;
+  const observedAt = new Date(nowUnix * 1000).toISOString();
+  const runId = "mcp-real-worker-run";
+  const store = openStore(dbPath);
+  try {
+    store.startRun({
+      id: runId,
+      triggerName: "academic-refresh-mcp-real-worker-test",
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      operationMode: "read_only",
+      startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId,
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      observedAt,
+      cursor: { complete: true },
+      events: [],
+    });
+    store.finishRun({
+      id: runId,
+      status: "verified",
+      finishedAt: observedAt,
+      stats: { fixture: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const journal = new DatabaseSync(dbPath, { timeout: 1_000 });
+  try {
+    journal.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    journal.exec("PRAGMA journal_mode=DELETE");
+  } finally {
+    journal.close();
+  }
+
+  return {
+    dbPath,
+    nowUnix,
+    cleanup() {
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function assertExclusiveDatabaseBusy(dbPath) {
+  const db = new DatabaseSync(dbPath, { timeout: 50 });
+  let busy = false;
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("ROLLBACK");
+  } catch (error) {
+    busy = /busy|locked/i.test(String(error?.message || error));
+    try { db.exec("ROLLBACK"); } catch {}
+  } finally {
+    db.close();
+  }
+  assert.equal(busy, true, "real Worker should hold a SQLite read transaction before termination");
+}
+
+function assertExclusiveDatabaseAvailable(dbPath) {
+  const db = new DatabaseSync(dbPath, { timeout: 1_000 });
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("ROLLBACK");
+  } finally {
+    db.close();
+  }
+}
+
+function startAbortableMcpRequest(port, cfg, id) {
+  let request;
+  const promise = new Promise((resolve, reject) => {
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name: "jarvis_academic_refresh", arguments: {} },
+    });
+    request = http.request({
+      hostname: "127.0.0.1",
+      port,
+      path: "/mcp",
+      method: "POST",
+      headers: {
+        Host: "localhost:" + port,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: "Bearer " + cfg.mcpKey,
+        "mcp-protocol-version": "2025-06-18",
+        "content-length": Buffer.byteLength(body, "utf8"),
+      },
+    }, (response) => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { text += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, body: text }));
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+  return {
+    promise,
+    abort() {
+      request?.destroy();
+    },
+  };
+}
+
+async function waitFor(predicate, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail("timed out waiting for lifecycle state");
+}
 
 function rawRequest(port, {
   host,
