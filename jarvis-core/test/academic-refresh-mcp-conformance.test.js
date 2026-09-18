@@ -2166,7 +2166,7 @@ function startLifecycleAbortableRequest(port, id) {
       method: "POST",
       headers: {
         Host: "127.0.0.1",
-        Authorization: \`Bearer \${KEY}\`,
+        Authorization: "Bearer " + KEY,
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
         "MCP-Protocol-Version": "2025-06-18",
@@ -2199,7 +2199,7 @@ function lifecycleToolRequest(port, id) {
     method: "POST",
     pathname: "/mcp",
     headers: {
-      Authorization: \`Bearer \${KEY}\`,
+      Authorization: "Bearer " + KEY,
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       "MCP-Protocol-Version": "2025-06-18",
