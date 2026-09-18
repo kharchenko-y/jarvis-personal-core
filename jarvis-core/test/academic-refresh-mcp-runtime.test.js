@@ -129,6 +129,11 @@ test("uninitialized configured Moodle binding fails visibly before core", () => 
     code: "source_binding_uninitialized",
     domainCode: null,
   });
+  assert.deepEqual(output.runtimeBoundary.sourceBindings.map((item) => [item.sourceId, item.representation]), [
+    ["moodle", "unrepresented"],
+    ["calendar", "disabled"],
+    ["gmail", "disabled"],
+  ]);
 });
 
 test("bound Calendar and Gmail require exact bounded-object identities and representation", () => {
@@ -157,7 +162,11 @@ test("bound Calendar and Gmail require exact bounded-object identities and repre
       projection: { status: "verified" },
     },
   });
-  assert.equal(validateConfiguredBindings(model, cfg), true);
+  assert.deepEqual(validateConfiguredBindings(model, cfg), {
+    moodle: "represented",
+    calendar: "represented",
+    gmail: "represented",
+  });
 
   const mismatch = structuredClone(model);
   mismatch.gmail.identity.sourceAccount = "gmail.ffffffffffffffffffffffff";
@@ -188,4 +197,50 @@ test("runtime never calls provider/network fallback through dependency path", ()
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("materialization failure keeps bound representation not_evaluated", () => {
+  const output = executeAcademicRefreshRuntime({
+    config: config(),
+    nowUnix: 10_000,
+    dependencies: {
+      openReadOnlyStore() { return { close() {} }; },
+      buildBoundedLocalMorningShadowReadModel() { throw new Error("MATERIALIZATION_SENTINEL"); },
+      buildAcademicRefreshV1() { throw new Error("CORE_MUST_NOT_RUN"); },
+    },
+  });
+  assert.equal(output.kind, "adapter_failure");
+  assert.equal(output.failure.stage, "materialization");
+  assert.deepEqual(output.runtimeBoundary.sourceBindings.map((item) => item.representation), [
+    "not_evaluated", "disabled", "disabled",
+  ]);
+  assert.equal(JSON.stringify(output).includes("MATERIALIZATION_SENTINEL"), false);
+});
+
+test("reader close failure overrides apparent success with finite database failure", () => {
+  const model = bindingModel();
+  const output = executeAcademicRefreshRuntime({
+    config: config(),
+    nowUnix: 10_000,
+    dependencies: {
+      openReadOnlyStore() {
+        return { close() { throw new Error("CLOSE_SECRET_SENTINEL"); } };
+      },
+      buildBoundedLocalMorningShadowReadModel() { return model; },
+      buildAcademicRefreshV1() {
+        return { version: "academic-refresh-v1", outcome: "failed", failure: { code: "invalid_input" } };
+      },
+    },
+  });
+  assert.equal(output.kind, "adapter_failure");
+  assert.deepEqual(output.failure, {
+    stage: "database",
+    code: "database_unavailable",
+    domainCode: "database_read_failed",
+  });
+  assert.deepEqual(output.runtimeBoundary.sourceBindings.map((item) => item.representation), [
+    "represented", "disabled", "disabled",
+  ]);
+  assert.equal(JSON.stringify(output).includes("CLOSE_SECRET_SENTINEL"), false);
 });
