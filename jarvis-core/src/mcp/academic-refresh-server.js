@@ -188,43 +188,61 @@ export function createMcpServer({
     description: TOOL_DESCRIPTION,
     inputSchema: z.object({}).strict(),
     annotations: ACADEMIC_REFRESH_MCP_ANNOTATIONS,
-  }, async (args) => {
-    if (!args || Object.keys(args).length !== 0) {
-      return boundedFailureResult(config, "transport", "invalid_request_body", null);
-    }
-    const remainingMs = deadlineAtMs - nowMs();
-    if (remainingMs <= 0 || signal?.aborted) {
-      return boundedFailureResult(config, "deadline", "request_deadline_exceeded", null);
-    }
-    let publicObject;
-    try {
-      publicObject = await workerRunner({
-        config: workerRuntimeConfig(config),
-        nowUnix: requestEvaluationUnix,
-        deadlineAtMs,
-        signal,
-        nowMs,
-      });
-      publicObject = validatePublicWireObject(publicObject);
-    } catch (error) {
-      const deadline = error?.code === "request_deadline_exceeded" || signal?.aborted;
-      publicObject = buildAdapterFailureWireObject({
-        runtimeBoundary: buildRuntimeBoundary(config),
-        stage: deadline ? "deadline" : "transport",
-        code: deadline ? "request_deadline_exceeded" : "internal_transport_error",
-        domainCode: null,
-      });
-    }
-    try {
-      return toolResultFromPublicObject(publicObject);
-    } catch (error) {
-      if (error instanceof AcademicRefreshMcpContractError && error.code === "response_limit_exceeded") {
-        return boundedFailureResult(config, "serialization", "response_limit_exceeded", null);
-      }
-      return boundedFailureResult(config, "serialization", "internal_transport_error", null);
-    }
-  });
+  }, async (args) => executeAcademicRefreshTool({
+    args,
+    config,
+    deadlineAtMs,
+    requestEvaluationUnix,
+    signal,
+    workerRunner,
+    nowMs,
+  }));
   return server;
+}
+
+export async function executeAcademicRefreshTool({
+  args = {},
+  config,
+  deadlineAtMs,
+  requestEvaluationUnix,
+  signal,
+  workerRunner = runRequestWorker,
+  nowMs = () => Date.now(),
+} = {}) {
+  if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 0) {
+    return boundedFailureResult(config, "transport", "invalid_request_body", null);
+  }
+  const remainingMs = deadlineAtMs - nowMs();
+  if (remainingMs <= 0 || signal?.aborted) {
+    return boundedFailureResult(config, "deadline", "request_deadline_exceeded", null);
+  }
+  let publicObject;
+  try {
+    publicObject = await workerRunner({
+      config: workerRuntimeConfig(config),
+      nowUnix: requestEvaluationUnix,
+      deadlineAtMs,
+      signal,
+      nowMs,
+    });
+    publicObject = validatePublicWireObject(publicObject);
+  } catch (error) {
+    const deadline = error?.code === "request_deadline_exceeded" || signal?.aborted;
+    publicObject = buildAdapterFailureWireObject({
+      runtimeBoundary: buildRuntimeBoundary(config),
+      stage: deadline ? "deadline" : "transport",
+      code: deadline ? "request_deadline_exceeded" : "internal_transport_error",
+      domainCode: null,
+    });
+  }
+  try {
+    return toolResultFromPublicObject(publicObject);
+  } catch (error) {
+    if (error instanceof AcademicRefreshMcpContractError && error.code === "response_limit_exceeded") {
+      return boundedFailureResult(config, "serialization", "response_limit_exceeded", null);
+    }
+    return boundedFailureResult(config, "serialization", "internal_transport_error", null);
+  }
 }
 
 export function runRequestWorker({ config, nowUnix, deadlineAtMs, signal, nowMs = () => Date.now() }) {
@@ -234,7 +252,6 @@ export function runRequestWorker({ config, nowUnix, deadlineAtMs, signal, nowMs 
     const worker = new Worker(new URL("./academic-refresh-worker.js", import.meta.url), {
       workerData: { config, nowUnix },
       env: {},
-      type: "module",
     });
     let settled = false;
     const settle = (fn, value) => {
