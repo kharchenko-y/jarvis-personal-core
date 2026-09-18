@@ -35,6 +35,7 @@ export function executeAcademicRefreshRuntime({
   config,
   nowUnix,
   dependencies = {},
+  testLifecycleControl = null,
 } = {}) {
   const openStore = dependencies.openReadOnlyStore || openReadOnlyStore;
   const materialize = dependencies.buildBoundedLocalMorningShadowReadModel || buildBoundedLocalMorningShadowReadModel;
@@ -47,6 +48,8 @@ export function executeAcademicRefreshRuntime({
   } catch (error) {
     return adapterFailure(config, representations, mapStoreFailure(error));
   }
+
+  applyTestLifecycleControl(testLifecycleControl);
 
   let result;
   try {
@@ -200,6 +203,17 @@ function validateGmailBinding(model, config, representations) {
 function identityMatches(value, sourceType, sourceAccount, scope) {
   if (!plain(value) || value.sourceType !== sourceType || value.sourceAccount !== sourceAccount) return false;
   return scope === null || value.scope === scope;
+}
+
+function applyTestLifecycleControl(control) {
+  if (!control || !(control.stateBuffer instanceof SharedArrayBuffer)) return;
+  const state = new Int32Array(control.stateBuffer);
+  if (state.length < 2) return;
+  Atomics.store(state, 0, 1);
+  Atomics.notify(state, 0);
+  if (control.blockAfterStoreOpen === true) {
+    Atomics.wait(state, 1, 0);
+  }
 }
 
 function mapStoreFailure(error) {
