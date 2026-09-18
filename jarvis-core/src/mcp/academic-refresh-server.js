@@ -729,7 +729,7 @@ export function installBoundedJsonRpcResponseBuffer(res, {
       return;
     }
     let body = Buffer.concat(chunks);
-    const sanitized = sanitizeStagedJsonRpcResponse(body);
+    const sanitized = sanitizeStagedJsonRpcResponse(body, res.statusCode);
     if (!sanitized) {
       replaceWithFailure(500, -32603, "Internal transport error", "internal_transport_error");
       return;
@@ -1029,16 +1029,18 @@ function acceptedToolTerminalCode(evaluation, responseCompletion) {
   return "internal_transport_error";
 }
 
-function sanitizeStagedJsonRpcResponse(body) {
+function sanitizeStagedJsonRpcResponse(body, statusCode) {
   if (!Buffer.isBuffer(body)) return null;
   if (body.length === 0) return Object.freeze({ body, changed: false });
   let parsed;
   try {
     parsed = JSON.parse(body.toString("utf8"));
   } catch {
-    return null;
+    return statusCode >= 400 ? null : Object.freeze({ body, changed: false });
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.jsonrpc !== "2.0") return null;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.jsonrpc !== "2.0") {
+    return statusCode >= 400 ? null : Object.freeze({ body, changed: false });
+  }
   if (!Object.hasOwn(parsed, "error")) return Object.freeze({ body, changed: false });
   if (Object.hasOwn(parsed, "result") || !parsed.error || typeof parsed.error !== "object" || Array.isArray(parsed.error)) {
     return null;
