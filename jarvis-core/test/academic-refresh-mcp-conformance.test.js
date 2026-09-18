@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,6 +121,10 @@ test("[G8,G9,G15] production MCP import graph is provider-free and uses the corr
   assert.match(server, /env:\s*\{\}/);
   assert.match(server, /worker\.terminate\(\)/);
   assert.doesNotMatch(server, /Promise\.race\s*\(/);
+  assert.doesNotMatch(server, /read-only-store|morning-shadow-materialization|academic-refresh\.js/);
+  assert.match(server, /maxToolResultUtf8Bytes/, "parent transport must enforce the complete JSON-RPC response byte bound");
+  assert.match(server, /(?:res|socket)[\s\S]{0,300}\.destroy\(/, "absolute deadline must terminate stalled response delivery");
+  assert.equal(Object.values(sources).some((source) => source.includes("WITHHELD_BY_CONTEXT_PACK")), false);
 });
 
 test("[G9] exact admitted materialized object reaches Academic Refresh and runtime performs no raw binding preflight", () => {
@@ -851,6 +856,20 @@ test("[G12,G15] raw Host grammar and header-count bounds fail closed without URL
   });
   assert.ok(tooMany.status >= 400);
   assert.equal(tooMany.json?.error?.data?.failureCode, "request_headers_too_large");
+
+  const duplicate = await rawHttpRequest(port, [
+    "POST /mcp HTTP/1.1",
+    "Host: 127.0.0.1",
+    `Authorization: Bearer ${KEY}`,
+    `Authorization: Bearer ${KEY}`,
+    "Content-Type: application/json",
+    `Content-Length: ${Buffer.byteLength(mcpListBody(), "utf8")}`,
+    "Connection: close",
+    "",
+    mcpListBody(),
+  ]);
+  assert.ok(duplicate.status >= 400);
+  assert.equal(duplicate.text.includes(KEY), false);
 });
 
 test("[G10] Worker lifetime rejects already-expired work without opening a fallback path", async () => {
@@ -1234,6 +1253,23 @@ function closeServer(server) {
 
 function mcpListBody() {
   return JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+}
+
+function rawHttpRequest(port, lines) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const chunks = [];
+    socket.setEncoding("utf8");
+    socket.on("connect", () => socket.write(lines.join("\\r\\n")));
+    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("error", reject);
+    socket.on("end", () => {
+      const text = chunks.join("");
+      const firstLine = text.split("\\r\\n", 1)[0] || "";
+      const match = /^HTTP\\/1\\.[01] (\\d{3})/.exec(firstLine);
+      resolve({ status: match ? Number(match[1]) : 0, text });
+    });
+  });
 }
 
 function request({
