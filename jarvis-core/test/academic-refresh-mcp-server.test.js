@@ -5,6 +5,8 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import {
   admitHeaders,
@@ -12,6 +14,7 @@ import {
   createAcademicRefreshMcpApp,
   executeAcademicRefreshTool,
   installBoundedJsonRpcResponseBuffer,
+  installServerTerminalErrorHandler,
   runRequestWorker,
   validateRequestStructure,
 } from "../src/mcp/academic-refresh-server.js";
@@ -55,6 +58,22 @@ function coreFailureWire(cfg = config()) {
   return buildAcademicWireObject({
     runtimeBoundary: representedBoundary(cfg),
     academicRefresh: { version: "academic-refresh-v1", outcome: "failed", failure: { code: "invalid_input" } },
+  });
+}
+
+function adapterFailureWire(cfg = config()) {
+  return buildAdapterFailureWireObject({
+    runtimeBoundary: buildRuntimeBoundary(cfg),
+    stage: "database",
+    code: "database_unavailable",
+    domainCode: "database_read_failed",
+  });
+}
+
+function coreSuccessWire(cfg = config()) {
+  return buildAcademicWireObject({
+    runtimeBoundary: representedBoundary(cfg),
+    academicRefresh: largeAcademicRefresh(1),
   });
 }
 
@@ -304,6 +323,376 @@ test("unknown tool arguments fail before Worker", async () => {
     assert.equal(JSON.parse(request.body).error.data.failureCode, "request_structure_invalid");
     assert.equal(workerCalls, 0);
   } finally {
+    await close(server.server);
+  }
+});
+
+
+test("real locked MCP SDK protocol errors are sanitized at the final response boundary", async () => {
+  const cfg = config();
+  const app = createAcademicRefreshMcpApp({ config: cfg, logger: () => {} });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  try {
+    const schemaSentinel = "SDK_SCHEMA_SECRET_SENTINEL";
+    const invalidSchema = await mcpProtocolRequest(port, cfg, {
+      jsonrpc: "2.0",
+      id: "schema-id",
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: { reflected: schemaSentinel }, version: "1.0.0" },
+      },
+    });
+    const invalidEnvelope = JSON.parse(invalidSchema.body);
+    assert.equal(invalidEnvelope.jsonrpc, "2.0");
+    assert.equal(invalidEnvelope.id, "schema-id");
+    assert.equal(invalidEnvelope.error.data.failureCode, "request_structure_invalid");
+    assert.equal(invalidSchema.body.includes(schemaSentinel), false);
+    assert.equal(invalidSchema.body.includes("Zod"), false);
+    assert.equal(invalidSchema.body.includes("AJV"), false);
+
+    const versionSentinel = "UNSUPPORTED_PROTOCOL_VERSION_SECRET_SENTINEL";
+    const unsupportedVersion = await mcpProtocolRequest(port, cfg, {
+      jsonrpc: "2.0",
+      id: "version-id",
+      method: "initialize",
+      params: {
+        protocolVersion: versionSentinel,
+        capabilities: {},
+        clientInfo: { name: "jarvis-test", version: "1.0.0" },
+      },
+    });
+    const versionEnvelope = JSON.parse(unsupportedVersion.body);
+    assert.equal(versionEnvelope.jsonrpc, "2.0");
+    assert.equal(versionEnvelope.id, "version-id");
+    assert.ok(["invalid_request_body", "internal_transport_error"].includes(
+      versionEnvelope.error.data.failureCode,
+    ));
+    assert.equal(unsupportedVersion.body.includes(versionSentinel), false);
+
+    const methodSentinel = "unsupported_method_secret_sentinel";
+    const unknownMethod = await mcpProtocolRequest(port, cfg, {
+      jsonrpc: "2.0",
+      id: "method-id",
+      method: "jarvis/" + methodSentinel,
+      params: {},
+    });
+    const methodEnvelope = JSON.parse(unknownMethod.body);
+    assert.equal(methodEnvelope.jsonrpc, "2.0");
+    assert.equal(methodEnvelope.id, "method-id");
+    assert.equal(methodEnvelope.error.code, -32601);
+    assert.equal(methodEnvelope.error.data.failureCode, "method_not_allowed");
+    assert.equal(unknownMethod.body.includes(methodSentinel), false);
+    assert.ok(Buffer.byteLength(unknownMethod.body, "utf8") < 1_024);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("real locked MCP SDK internal handler error is sanitized without raw exception text", async () => {
+  const cfg = config();
+  let clockCalls = 0;
+  const stableNow = Date.now();
+  const rawSentinel = "SDK_INTERNAL_SECRET_SENTINEL";
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    logger: () => {},
+    nowMs() {
+      clockCalls += 1;
+      if (clockCalls === 3) throw new Error(rawSentinel);
+      return stableNow;
+    },
+  });
+  const server = await listen(app);
+  try {
+    const response = await mcpToolRequest(server.server.address().port, cfg, 41);
+    const envelope = JSON.parse(response.body);
+    assert.equal(envelope.jsonrpc, "2.0");
+    assert.equal(envelope.id, 41);
+    assert.equal(envelope.error.code, -32603);
+    assert.equal(envelope.error.data.failureCode, "internal_transport_error");
+    assert.equal(response.body.includes(rawSentinel), false);
+    assert.equal(response.body.includes("stack"), false);
+    assert.ok(Buffer.byteLength(response.body, "utf8") < ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("successful initialize, tools/list and tool responses remain interoperable after sanitization", async () => {
+  const cfg = config();
+  let workerCalls = 0;
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    logger: () => {},
+    workerRunner: async () => {
+      workerCalls += 1;
+      return coreSuccessWire(cfg);
+    },
+  });
+  const server = await listen(app);
+  const port = server.server.address().port;
+  try {
+    const initialize = await mcpProtocolRequest(port, cfg, {
+      jsonrpc: "2.0",
+      id: 51,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "jarvis-test", version: "1.0.0" },
+      },
+    });
+    const initializeEnvelope = JSON.parse(initialize.body);
+    assert.equal(initializeEnvelope.jsonrpc, "2.0");
+    assert.equal(initializeEnvelope.id, 51);
+    assert.ok(initializeEnvelope.result);
+    assert.equal(initializeEnvelope.error, undefined);
+
+    const list = await mcpProtocolRequest(port, cfg, {
+      jsonrpc: "2.0",
+      id: 52,
+      method: "tools/list",
+      params: {},
+    });
+    const listEnvelope = JSON.parse(list.body);
+    assert.equal(listEnvelope.jsonrpc, "2.0");
+    assert.equal(listEnvelope.id, 52);
+    assert.equal(listEnvelope.error, undefined);
+    assert.ok(listEnvelope.result.tools.some((tool) => tool.name === "jarvis_academic_refresh"));
+
+    const tool = await mcpToolRequest(port, cfg, 53);
+    const toolEnvelope = JSON.parse(tool.body);
+    assert.equal(toolEnvelope.jsonrpc, "2.0");
+    assert.equal(toolEnvelope.id, 53);
+    assert.equal(toolEnvelope.error, undefined);
+    assert.equal(toolEnvelope.result.isError, false);
+    assert.equal(toolEnvelope.result.structuredContent.academicRefresh.outcome, "success");
+    assert.equal(workerCalls, 1);
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("main launch occupied-port failure is finite, sanitized and unsuccessful", async () => {
+  const occupied = net.createServer();
+  await new Promise((resolve, reject) => {
+    occupied.once("error", reject);
+    occupied.listen(0, "127.0.0.1", resolve);
+  });
+  const port = occupied.address().port;
+  const dbPath = path.join(os.tmpdir(), "jarvis-mcp-listen-failure.sqlite");
+  try {
+    const result = await runAcademicRefreshMain(mainServerEnv(port, dbPath));
+    assert.notEqual(result.code, 0);
+    assert.equal(result.signal, null);
+    assert.equal(result.stdout.includes("jsonrpc"), false);
+    assert.equal(result.stderr.includes("jsonrpc"), false);
+    assert.equal(result.stderr.includes("EADDRINUSE"), false);
+    assert.equal(result.stderr.includes("Error:"), false);
+    assert.equal(result.stderr.includes("syscall"), false);
+    assert.equal(result.stderr.includes("127.0.0.1"), false);
+
+    const records = parseDiagnosticRecords(result.stderr);
+    assert.equal(records.some((record) => record.event === "mcp_server_started"), false);
+    const failure = records.find((record) => record.event === "mcp_server_start_failed");
+    assert.ok(failure);
+    assert.equal(failure.terminalCode, "server_listen_failed");
+  } finally {
+    await new Promise((resolve) => occupied.close(resolve));
+  }
+});
+
+test("post-launch server terminal errors fail closed with finite local diagnostics", async () => {
+  const cfg = config();
+  const records = [];
+  let failures = 0;
+  const app = createAcademicRefreshMcpApp({ config: cfg, logger: () => {} });
+  const server = createAcademicRefreshHttpServer(app);
+  const terminal = installServerTerminalErrorHandler(server, {
+    config: cfg,
+    logger: (record) => records.push(record),
+    onFailure: () => { failures += 1; },
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  assert.equal(terminal.markStarted(), true);
+
+  server.emit("error", Object.assign(new Error("RAW_RUNTIME_SERVER_SECRET"), {
+    code: "RAW_RUNTIME_CODE",
+    syscall: "RAW_SYSCALL",
+  }));
+  await waitFor(() => !server.listening);
+
+  assert.equal(failures, 1);
+  assert.equal(terminal.isTerminal(), true);
+  assert.equal(records.length, 1);
+  assert.deepEqual(records[0], {
+    event: "mcp_server_terminal_error",
+    adapterVersion: "academic-refresh-mcp-adapter-v1",
+    wireVersion: "academic-refresh-mcp-wire-v1",
+    academicRefreshVersion: "academic-refresh-v1",
+    runningSha: cfg.runningSha,
+    storeRoleConfigured: cfg.storeRole,
+    storeRoleAttestation: "not_proven",
+    bindingSetId: cfg.bindingSetId,
+    terminalCode: "server_runtime_error",
+    durationMs: 0,
+    activeRequests: 0,
+  });
+  const serialized = JSON.stringify(records);
+  assert.equal(serialized.includes("RAW_RUNTIME_SERVER_SECRET"), false);
+  assert.equal(serialized.includes("RAW_RUNTIME_CODE"), false);
+  assert.equal(serialized.includes("RAW_SYSCALL"), false);
+});
+
+test("process-local recovery diagnostics distinguish evaluation from response completion", async () => {
+  const cfg = config();
+  const records = [];
+  let mode = "adapter_failure";
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    logger: (record) => records.push(record),
+    workerRunner: async () => {
+      if (mode === "adapter_failure") return adapterFailureWire(cfg);
+      if (mode === "core_failure") return coreFailureWire(cfg);
+      return coreSuccessWire(cfg);
+    },
+  });
+
+  const initial = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+  assert.deepEqual(initial, {
+    latestEvaluationClass: "unknown",
+    latestAdapterStage: null,
+    latestAdapterCode: null,
+    latestCoreFailureCode: null,
+    latestResponseCompletion: "unknown",
+    lastSuccessfulEvaluation: null,
+    lastSuccessfulResponseCompletion: null,
+    consecutiveFailures: 0,
+    latestFailureClass: null,
+    operatorDisposition: "none",
+  });
+
+  const server = await listen(app);
+  const port = server.server.address().port;
+  try {
+    const adapterResponse = await mcpToolRequest(port, cfg, 61);
+    assert.equal(adapterResponse.status, 200);
+    let snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(snapshot.latestEvaluationClass, "adapter_failure");
+    assert.equal(snapshot.latestAdapterStage, "database");
+    assert.equal(snapshot.latestAdapterCode, "database_unavailable");
+    assert.equal(snapshot.consecutiveFailures, 1);
+    assert.equal(snapshot.latestFailureClass, "adapter_failure");
+    const adapterLog = records.at(-1);
+    assert.equal(adapterLog.evaluationClass, "adapter_failure");
+    assert.equal(adapterLog.terminalCode, "database_unavailable");
+    assert.notEqual(adapterLog.terminalCode, "completed");
+
+    mode = "core_failure";
+    for (let index = 0; index < 9; index += 1) {
+      const response = await mcpToolRequest(port, cfg, 70 + index);
+      assert.equal(response.status, 200);
+    }
+    snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(snapshot.latestEvaluationClass, "core_failure");
+    assert.equal(snapshot.latestCoreFailureCode, "invalid_input");
+    assert.equal(snapshot.consecutiveFailures, 8);
+    assert.equal(snapshot.latestFailureClass, "core_failure");
+    assert.equal(snapshot.operatorDisposition, "operator_review_required");
+    const coreLog = records.at(-1);
+    assert.equal(coreLog.evaluationClass, "core_failure");
+    assert.equal(coreLog.coreFailureCode, "invalid_input");
+    assert.equal(coreLog.terminalCode, "core_failure");
+    assert.notEqual(coreLog.terminalCode, "completed");
+
+    mode = "success";
+    const successResponse = await mcpToolRequest(port, cfg, 90);
+    assert.equal(successResponse.status, 200);
+    snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(snapshot.latestEvaluationClass, "success");
+    assert.equal(snapshot.latestResponseCompletion, "completed");
+    assert.equal(snapshot.consecutiveFailures, 0);
+    assert.equal(snapshot.latestFailureClass, null);
+    assert.equal(snapshot.operatorDisposition, "none");
+    assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulEvaluation));
+    assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulResponseCompletion));
+
+    const allowedKeys = new Set([
+      "event", "adapterVersion", "wireVersion", "academicRefreshVersion", "runningSha",
+      "storeRoleConfigured", "storeRoleAttestation", "bindingSetId", "terminalCode",
+      "evaluationClass", "adapterStage", "adapterCode", "coreFailureCode", "responseCompletion",
+      "lastSuccessfulEvaluation", "lastSuccessfulResponseCompletion", "consecutiveFailures",
+      "latestFailureClass", "operatorDisposition", "durationMs", "activeRequests",
+    ]);
+    for (const record of records) {
+      for (const key of Object.keys(record)) assert.equal(allowedKeys.has(key), true, key);
+    }
+    const serialized = JSON.stringify(records);
+    for (const sentinel of [cfg.dbPath, cfg.mcpKey, cfg.moodleAccount, "RAW_", "SECRET"]) {
+      assert.equal(serialized.includes(sentinel), false);
+    }
+
+    const freshApp = createAcademicRefreshMcpApp({ config: cfg, logger: () => {} });
+    const fresh = freshApp.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(fresh.latestEvaluationClass, "unknown");
+    assert.equal(fresh.latestResponseCompletion, "unknown");
+    assert.equal(fresh.lastSuccessfulEvaluation, null);
+    assert.equal(fresh.lastSuccessfulResponseCompletion, null);
+    assert.equal(fresh.consecutiveFailures, 0);
+    assert.equal(fresh.latestFailureClass, null);
+    assert.equal(fresh.operatorDisposition, "none");
+  } finally {
+    await close(server.server);
+  }
+});
+
+test("disconnected accepted tool call records connection closure without claiming response completion", async () => {
+  const cfg = config();
+  const records = [];
+  let workerCalls = 0;
+  let resolveWorker;
+  const app = createAcademicRefreshMcpApp({
+    config: cfg,
+    logger: (record) => records.push(record),
+    workerRunner: async () => {
+      workerCalls += 1;
+      return new Promise((resolve) => { resolveWorker = resolve; });
+    },
+  });
+  const server = await listen(app);
+  const client = startAbortableMcpRequest(server.server.address().port, cfg, 101);
+  try {
+    await waitFor(() => workerCalls === 1);
+    client.abort();
+    await waitFor(() =>
+      app.locals.academicRefreshRecoveryDiagnostics.snapshot().latestResponseCompletion
+        === "connection_closed_before_completion");
+
+    let snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(snapshot.lastSuccessfulResponseCompletion, null);
+    const closureLog = records.find((record) =>
+      record.responseCompletion === "connection_closed_before_completion");
+    assert.ok(closureLog);
+    assert.equal(closureLog.terminalCode, "connection_closed_before_completion");
+    assert.equal(closureLog.lastSuccessfulResponseCompletion, null);
+
+    resolveWorker(coreSuccessWire(cfg));
+    await Promise.allSettled([client.promise]);
+    await waitFor(() =>
+      app.locals.academicRefreshRecoveryDiagnostics.snapshot().latestEvaluationClass === "success");
+    snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulEvaluation));
+    assert.equal(snapshot.lastSuccessfulResponseCompletion, null);
+    assert.equal(snapshot.latestResponseCompletion, "connection_closed_before_completion");
+  } finally {
+    resolveWorker?.(coreSuccessWire(cfg));
+    await Promise.allSettled([client.promise]);
     await close(server.server);
   }
 });
@@ -1112,6 +1501,19 @@ function parseRawHttpResponse(raw) {
   return { status: match ? Number(match[1]) : null, body, raw };
 }
 
+
+function mcpProtocolRequest(port, cfg, bodyObject) {
+  return rawRequest(port, {
+    host: "localhost:" + port,
+    authorization: "Bearer " + cfg.mcpKey,
+    body: JSON.stringify(bodyObject),
+    extraHeaders: {
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+  });
+}
+
 function mcpToolRequest(port, cfg, id) {
   return rawRequest(port, {
     host: "localhost:" + port,
@@ -1281,6 +1683,67 @@ function largeAcademicRefresh(paddingLength) {
     },
     warnings: [],
   };
+}
+
+
+function mainServerEnv(port, dbPath) {
+  const env = { ...process.env };
+  for (const key of [
+    "VU_MOODLE_TOKEN",
+    "GOOGLE_CALENDAR_ACCESS_TOKEN", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+    "GOOGLE_CALENDAR_REFRESH_TOKEN", "GMAIL_READONLY_ACCESS_TOKEN", "GMAIL_OAUTH_CLIENT_ID",
+    "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_READONLY_REFRESH_TOKEN", "GMAIL_ACCESS_TOKEN",
+    "GMAIL_REFRESH_TOKEN", "GOOGLE_GMAIL_ACCESS_TOKEN", "GOOGLE_GMAIL_REFRESH_TOKEN",
+    "JARVIS_EXTERNAL_WRITE_AUTHORIZED", "JARVIS_ALLOW_WRITES", "JARVIS_ALLOW_EXTERNAL_WRITES",
+  ]) delete env[key];
+  return {
+    ...env,
+    JARVIS_OPERATION_MODE: "halt",
+    JARVIS_ALLOW_NETWORK: "false",
+    JARVIS_DB_PATH: dbPath,
+    ACADEMIC_REFRESH_MOODLE_ACCOUNT: "emokymai.vu.lt",
+    ACADEMIC_REFRESH_CALENDAR_MODE: "disabled",
+    ACADEMIC_REFRESH_GMAIL_MODE: "disabled",
+    ACADEMIC_REFRESH_MCP_KEY: "m".repeat(32),
+    ACADEMIC_REFRESH_ALLOWED_HOSTS: "localhost,127.0.0.1",
+    ACADEMIC_REFRESH_PORT: String(port),
+    ACADEMIC_REFRESH_STORE_ROLE: "test",
+  };
+}
+
+function runAcademicRefreshMain(env, timeoutMs = 5_000) {
+  const script = fileURLToPath(new URL("../src/mcp/academic-refresh-server.js", import.meta.url));
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("academic refresh main process timeout"));
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
+}
+
+function parseDiagnosticRecords(stderr) {
+  return stderr.split(/\r?\n/)
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line));
 }
 
 async function listen(app, serverOptions = {}) {
