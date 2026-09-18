@@ -1,6 +1,6 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-09-06**
+Updated: **2026-09-18**
 
 GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 
@@ -16,9 +16,9 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - canonical branch: `main`
-- latest fully hosted-verified runtime merge: PR #12 `1900063aaf9b9ea3e1166efa2593c51579d849fe`
-- Gmail Morning Shadow live-proof commit: `5811beabe66ffdbf07a219c44499c2fd3413aba8`
-- active development branch: `integration/email-semantic-review-gate-v1`
+- latest fully hosted-verified runtime merge: PR #85 `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`
+- Academic Refresh MCP integration head: `530d1e80984a7fc840a801500006eeb9fc3fa313`
+- current docs/continuity branch: `docs/local-mcp-autostart-continuity-2026-09-18`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
 ## Global authority
@@ -53,6 +53,35 @@ Do not substitute `...\jarvis-core\data\smoke-fallback.sqlite`.
 Current production replay:
 
 `93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
+
+## Academic Refresh MCP — integrated and locally deployed
+
+Academic Refresh MCP Adapter v1 is integrated through PR #85 and locally verified on Windows.
+
+Current facts:
+
+- merged baseline: `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`
+- production Node baseline: `22.23.2`
+- local loopback endpoint: `127.0.0.1:8765`
+- tool: `jarvis_academic_refresh`
+- real health, initialize, tools/list and tool-call smoke passed
+- MCP provider acquisition: false
+- MCP World State mutation: false
+- local World State remained unchanged across real MCP reads
+- Windows logon autostart task `Jarvis Academic Refresh MCP` is installed and was observed running
+
+Source health at the 2026-09-18 local smoke:
+
+- Moodle: stale/expired
+- Calendar: stale/expired
+- Gmail: stale/expired
+- coverage: partial
+
+MCP success must not be interpreted as provider freshness. Freshness/provider acquisition remains a separate authority boundary.
+
+Proof:
+
+`docs/jarvis/proofs/ACADEMIC_REFRESH_MCP_LOCAL_AUTOSTART_PROOF_2026-09-18.md`
 
 ## Google Calendar — complete
 
@@ -122,7 +151,10 @@ The first production Morning Shadow verification additionally proved:
 
 **Do not rerun Gmail provider acquisition or production promotion merely to refresh evidence.**
 
-## Active development — email semantic review authority v1
+## Historical development note — email semantic review authority v1
+
+The section below records an earlier workstream and is not the current active task. The current active task is the bounded freshness/provider-acquisition boundary described in `CURRENT_OPERATION_STATE.md`.
+
 
 Branch:
 
