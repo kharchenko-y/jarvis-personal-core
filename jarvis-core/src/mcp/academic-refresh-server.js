@@ -38,7 +38,7 @@ export function createAcademicRefreshMcpApp({
 } = {}) {
   const app = express();
   app.set("trust proxy", false);
-  let activeRequests = 0;
+  let activeResources = 0;
 
   // The single absolute /mcp deadline begins before admission/body parsing.
   app.use("/mcp", (req, res, next) => {
@@ -49,6 +49,7 @@ export function createAcademicRefreshMcpApp({
       deadlineExpired: false,
       abortController: null,
       responseBuffer: null,
+      resourceSlot: null,
     };
     req.academicRefreshRequest = state;
     const timer = setTimeout(() => {
@@ -113,20 +114,29 @@ export function createAcademicRefreshMcpApp({
       sendHttpFailure(res, 413, -32003, "Request body too large", "request_body_too_large");
       return;
     }
-    if (activeRequests >= ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests) {
+    if (activeResources >= ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests) {
       sendHttpFailure(res, 429, -32004, "Concurrency limit exceeded", "concurrency_limit_exceeded");
       return;
     }
 
-    activeRequests += 1;
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      activeRequests -= 1;
+    activeResources += 1;
+    const slot = {
+      httpDone: false,
+      workerPending: false,
+      released: false,
+      maybeRelease() {
+        if (this.released || !this.httpDone || this.workerPending) return;
+        this.released = true;
+        activeResources -= 1;
+      },
     };
-    res.once("finish", release);
-    res.once("close", release);
+    req.academicRefreshRequest.resourceSlot = slot;
+    const markHttpDone = () => {
+      slot.httpDone = true;
+      slot.maybeRelease();
+    };
+    res.once("finish", markHttpDone);
+    res.once("close", markHttpDone);
     next();
   });
 
@@ -173,6 +183,18 @@ export function createAcademicRefreshMcpApp({
       return;
     }
 
+    const slot = requestState.resourceSlot;
+    const accountedWorkerRunner = async (args) => {
+      if (!slot || slot.released || slot.workerPending) throw workerFailure("internal_transport_error");
+      slot.workerPending = true;
+      try {
+        return await workerRunner(args);
+      } finally {
+        slot.workerPending = false;
+        slot.maybeRelease();
+      }
+    };
+
     const responseBuffer = installBoundedJsonRpcResponseBuffer(res, {
       deadlineAtMs: requestState.deadlineAtMs,
       nowMs,
@@ -190,7 +212,7 @@ export function createAcademicRefreshMcpApp({
       deadlineAtMs: requestState.deadlineAtMs,
       requestEvaluationUnix: Math.floor(requestState.startedAtMs / 1000),
       signal: abortController.signal,
-      workerRunner,
+      workerRunner: accountedWorkerRunner,
       nowMs,
     });
     const transport = new StreamableHTTPServerTransport({
@@ -218,7 +240,7 @@ export function createAcademicRefreshMcpApp({
         bindingSetId: config.bindingSetId,
         terminalCode: res.statusCode >= 400 ? "transport_failure" : "completed",
         durationMs: Math.max(0, nowMs() - requestState.startedAtMs),
-        activeRequests,
+        activeRequests: activeResources,
       });
     }
   });
@@ -356,34 +378,74 @@ export async function executeAcademicRefreshTool({
   }
 }
 
-export function runRequestWorker({ config, nowUnix, deadlineAtMs, signal, nowMs = () => Date.now() }) {
+export function runRequestWorker({
+  config,
+  nowUnix,
+  deadlineAtMs,
+  signal,
+  nowMs = () => Date.now(),
+  testLifecycleControl = null,
+}) {
   const remainingMs = deadlineAtMs - nowMs();
   if (remainingMs <= 0) return Promise.reject(workerFailure("request_deadline_exceeded"));
+
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./academic-refresh-worker.js", import.meta.url), {
-      workerData: { config, nowUnix },
+      workerData: { config, nowUnix, testLifecycleControl },
       env: {},
     });
     let settled = false;
-    const settle = (fn, value) => {
-      if (settled) return;
-      settled = true;
+    let terminationSelected = false;
+
+    const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+    };
+    const settleNormal = (fn, value) => {
+      if (settled || terminationSelected) return;
+      settled = true;
+      cleanup();
       fn(value);
     };
-    const terminateAndReject = (code) => {
-      void worker.terminate();
-      settle(reject, workerFailure(code));
+    const settleTermination = (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(workerFailure(code));
     };
-    const timer = setTimeout(() => terminateAndReject("request_deadline_exceeded"), remainingMs);
+    const selectTermination = (code) => {
+      if (settled || terminationSelected) return;
+      terminationSelected = true;
+      cleanup();
+      Promise.resolve(worker.terminate()).then(
+        () => settleTermination(code),
+        () => settleTermination(code),
+      );
+    };
+
+    const timer = setTimeout(
+      () => selectTermination("request_deadline_exceeded"),
+      remainingMs,
+    );
     timer.unref?.();
-    const onAbort = () => terminateAndReject("request_deadline_exceeded");
+    const onAbort = () => selectTermination("request_deadline_exceeded");
     signal?.addEventListener("abort", onAbort, { once: true });
-    worker.once("message", (message) => settle(resolve, message));
-    worker.once("error", () => settle(reject, workerFailure("internal_transport_error")));
-    worker.once("exit", (code) => {
-      if (!settled && code !== 0) settle(reject, workerFailure("internal_transport_error"));
+    if (signal?.aborted) selectTermination("request_deadline_exceeded");
+
+    worker.on("message", (message) => {
+      if (terminationSelected) return;
+      settleNormal(resolve, message);
+    });
+    worker.on("error", () => {
+      if (terminationSelected) return;
+      settleNormal(reject, workerFailure("internal_transport_error"));
+    });
+    worker.on("exit", (code) => {
+      if (terminationSelected || settled) return;
+      settleNormal(
+        reject,
+        workerFailure(code === 0 ? "internal_transport_error" : "internal_transport_error"),
+      );
     });
   });
 }
@@ -513,6 +575,7 @@ export function installBoundedJsonRpcResponseBuffer(res, {
   let totalBytes = 0;
   let overflow = false;
   let terminal = false;
+  let physicalCommitStarted = false;
   let commitScheduled = false;
   let endCallback = null;
 
@@ -560,6 +623,7 @@ export function installBoundedJsonRpcResponseBuffer(res, {
   function replaceWithFailure(status, rpcCode, message, failureCode) {
     if (terminal || res.destroyed || res.socket?.destroyed) return false;
     terminal = true;
+    physicalCommitStarted = true;
     restore();
     clearHeaders();
     res.statusCode = status;
@@ -595,6 +659,7 @@ export function installBoundedJsonRpcResponseBuffer(res, {
       return;
     }
     terminal = true;
+    physicalCommitStarted = true;
     restore();
     const body = Buffer.concat(chunks);
     try {
@@ -727,6 +792,11 @@ export function installBoundedJsonRpcResponseBuffer(res, {
   return {
     replaceWithFailure,
     failDeadline() {
+      if (res.writableFinished || res.destroyed || res.socket?.destroyed) return;
+      if (physicalCommitStarted) {
+        deliberatelyClose();
+        return;
+      }
       replaceWithFailure(504, -32005, "Request deadline exceeded", "request_deadline_exceeded");
     },
   };
