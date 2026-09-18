@@ -36,6 +36,7 @@ import {
   validateConfiguredBindings,
 } from "../src/mcp/academic-refresh-runtime.js";
 import {
+  createAcademicRefreshHttpServer,
   createAcademicRefreshMcpApp,
   runRequestWorker,
 } from "../src/mcp/academic-refresh-server.js";
@@ -584,7 +585,8 @@ test("[G3,G10,G15,G17] HTTP boundary enforces host/auth/body/method/concurrency 
     workerRunner: async () => publicObject,
     logger: (record) => logs.push(record),
   });
-  const server = app.listen(0, "127.0.0.1");
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
   t.after(() => closeServer(server));
   await onceListening(server);
   const port = server.address().port;
@@ -664,7 +666,8 @@ test("[G3,G10,G15,G17] HTTP boundary enforces host/auth/body/method/concurrency 
     nowMs: () => (clockCalls++ === 0 ? 0 : ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs + 1),
     logger: () => {},
   });
-  const deadlineServer = deadlineApp.listen(0, "127.0.0.1");
+  const deadlineServer = createAcademicRefreshHttpServer(deadlineApp);
+  deadlineServer.listen(0, "127.0.0.1");
   t.after(() => closeServer(deadlineServer));
   await onceListening(deadlineServer);
   const deadlinePort = deadlineServer.address().port;
@@ -763,7 +766,8 @@ test("[G10,G15,G17] authoritative transport gates use dedicated finite codes bef
     },
     logger: () => {},
   });
-  const server = app.listen(0, "127.0.0.1");
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
   t.after(() => closeServer(server));
   await onceListening(server);
   const port = server.address().port;
@@ -828,7 +832,8 @@ test("[G12,G15] raw Host grammar and header-count bounds fail closed without URL
     workerRunner: async () => assert.fail("worker unreachable"),
     logger: () => {},
   });
-  const server = app.listen(0, "127.0.0.1");
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
   t.after(() => closeServer(server));
   await onceListening(server);
   const port = server.address().port;
@@ -900,10 +905,22 @@ test("[G16] frozen transport limits, annotations, versions and G1-G17 map remain
       body: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestBodyUtf8Bytes,
       active: ACADEMIC_REFRESH_MCP_LIMITS.maxActiveRequests,
       deadline: ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs,
+      headers: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderUtf8Bytes,
+      headerCount: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestHeaderCount,
+      jsonDepth: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestJsonDepth,
+      jsonNodes: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestJsonNodes,
+      objectKeys: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestObjectKeys,
+      arrayLength: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestArrayLength,
+      stringBytes: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestStringUtf8Bytes,
+      keyBytes: ACADEMIC_REFRESH_MCP_LIMITS.maxRequestKeyUtf8Bytes,
       result: ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes,
       horizon: ACADEMIC_REFRESH_MCP_LIMITS.fixedHorizonDays,
     },
-    { body: 65_536, active: 4, deadline: 15_000, result: 524_288, horizon: 14 },
+    {
+      body: 65_536, active: 4, deadline: 15_000, headers: 16_384, headerCount: 64,
+      jsonDepth: 32, jsonNodes: 2_048, objectKeys: 128, arrayLength: 256,
+      stringBytes: 16_384, keyBytes: 256, result: 524_288, horizon: 14,
+    },
   );
   for (const code of [
     "origin_not_allowed",
