@@ -15,7 +15,11 @@ export function runAcademicRefreshWorker(data = workerData) {
       domainCode: null,
     });
   }
-  return executeAcademicRefreshRuntime({ config, nowUnix });
+  return executeAcademicRefreshRuntime({
+    config,
+    nowUnix,
+    testLifecycleControl: data?.testLifecycleControl ?? null,
+  });
 }
 
 if (!isMainThread) {
