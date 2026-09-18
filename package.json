@@ -7,7 +7,7 @@
     "jarvis-core"
   ],
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=22.23.2 <23"
   },
   "scripts": {
     "check": "npm run check --workspace vu-moodle-connector && npm run check --workspace jarvis-core",
@@ -68,6 +68,7 @@
     "current:moodle:submissions": "npm run current:moodle:submissions --workspace jarvis-core",
     "current:moodle:work": "npm run current:moodle:work --workspace jarvis-core",
     "shadow:moodle:run": "npm run shadow:moodle:run --workspace jarvis-core --",
-    "status": "npm run status --workspace jarvis-core"
+    "status": "npm run status --workspace jarvis-core",
+    "mcp:academic-refresh": "npm run mcp:academic-refresh --workspace jarvis-core"
   }
 }
