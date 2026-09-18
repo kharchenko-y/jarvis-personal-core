@@ -12,6 +12,7 @@ import {
   ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
   ACADEMIC_REFRESH_MCP_ANNOTATIONS,
   ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY,
+  ACADEMIC_REFRESH_MCP_FAILURE_CODES,
   ACADEMIC_REFRESH_MCP_LIMITS,
   ACADEMIC_REFRESH_MCP_TOOL_NAME,
   ACADEMIC_REFRESH_MCP_WIRE_VERSION,
@@ -295,6 +296,11 @@ test("[G12,G15] startup config is explicit, finite, non-secret and does not repa
     () => loadAcademicRefreshMcpConfig({ ...env, VU_MOODLE_TOKEN: FORBIDDEN_SENTINELS[0] }),
     (error) => error.code === "provider_credentials_present" && !String(error).includes(FORBIDDEN_SENTINELS[0]),
   );
+  assert.throws(
+    () => loadAcademicRefreshMcpConfig({ ...env, VU_MOODLE_TOKEN: "" }),
+    (error) => error.code === "provider_credentials_present",
+    "defined-empty provider credential keys are forbidden by authoritative #80 ratification",
+  );
 
   assert.deepEqual(parseAllowedHosts("localhost,example.test"), ["localhost", "example.test"]);
   assert.throws(
@@ -313,20 +319,20 @@ test("[G12] public runtimeBoundary exposes nonproof instead of raw identity clai
     databaseOriginAttestation: "not_proven",
     sourceBindings: [
       {
-        sourceId: "moodle", mode: "bound", representation: "represented",
+        sourceId: "moodle", mode: "bound", representation: "not_evaluated",
         identityAttestation: "configured_not_proven",
         currentCredentialCorrespondence: "not_applicable",
         providerMailboxIdentity: "not_applicable",
       },
       {
         sourceId: "calendar", mode: "disabled", representation: "disabled",
-        identityAttestation: "configured_not_proven",
+        identityAttestation: "not_applicable",
         currentCredentialCorrespondence: "not_applicable",
         providerMailboxIdentity: "not_applicable",
       },
       {
         sourceId: "gmail", mode: "disabled", representation: "disabled",
-        identityAttestation: "configured_not_proven",
+        identityAttestation: "not_applicable",
         currentCredentialCorrespondence: "not_applicable",
         providerMailboxIdentity: "not_applicable",
       },
@@ -338,6 +344,7 @@ test("[G12] public runtimeBoundary exposes nonproof instead of raw identity clai
     gmailMode: "bound", gmailAccount: GMAIL,
   }));
   const gmail = bound.sourceBindings.find((entry) => entry.sourceId === "gmail");
+  assert.equal(gmail.representation, "not_evaluated");
   assert.equal(gmail.currentCredentialCorrespondence, "not_proven");
   assert.equal(gmail.providerMailboxIdentity, "not_proven");
   assert.equal(JSON.stringify(bound).includes(MOODLE), false);
