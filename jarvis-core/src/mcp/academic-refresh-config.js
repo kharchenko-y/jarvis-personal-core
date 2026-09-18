@@ -28,7 +28,9 @@ export class AcademicRefreshMcpConfigurationError extends Error {
 export function loadAcademicRefreshMcpConfig(env = process.env) {
   if (env.JARVIS_OPERATION_MODE !== "halt") fail("mcp_configuration_invalid");
   if (env.JARVIS_ALLOW_NETWORK !== "false") fail("network_mode_invalid");
-  for (const key of PROVIDER_SECRET_KEYS) if (nonEmpty(env[key])) fail("provider_credentials_present");
+  for (const key of PROVIDER_SECRET_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(env, key)) fail("provider_credentials_present");
+  }
   for (const key of WRITE_KEYS) if (truthy(env[key])) fail("write_authority_invalid");
 
   const dbPath = boundedAbsolutePath(env.JARVIS_DB_PATH);
