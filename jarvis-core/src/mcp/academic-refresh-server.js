@@ -581,7 +581,8 @@ export function installBoundedJsonRpcResponseBuffer(res, {
   }
 
   function commitAccepted() {
-    if (terminal || res.destroyed || res.socket?.destroyed) {
+    if (terminal) return;
+    if (res.destroyed || res.socket?.destroyed) {
       deliberatelyClose();
       return;
     }
