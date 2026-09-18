@@ -928,6 +928,7 @@ function startAbortableMcpRequest(port, cfg, id) {
     request.on("error", reject);
     request.end(body);
   });
+  promise.catch(() => {});
   return {
     promise,
     abort() {
@@ -982,6 +983,7 @@ function stagedResponseHarness() {
   const res = {
     destroyed: false,
     headersSent: false,
+    writableFinished: false,
     socket: { destroyed: false },
     statusCode: 200,
     statusMessage: "OK",
