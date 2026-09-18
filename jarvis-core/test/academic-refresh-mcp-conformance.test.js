@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -7,6 +8,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import * as z from "zod/v4";
 
 import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
 import { openStore } from "../src/store.js";
@@ -40,6 +44,7 @@ import {
   createAcademicRefreshHttpServer,
   createAcademicRefreshMcpApp,
   installBoundedJsonRpcResponseBuffer,
+  installServerTerminalErrorHandler,
   runRequestWorker,
 } from "../src/mcp/academic-refresh-server.js";
 
@@ -1501,6 +1506,404 @@ test("[G10,G17] max-4 accounting keeps closed HTTP requests charged until Worker
   }
 });
 
+
+test("[G3,G15,G16,G17] real locked SDK schema, version and unknown-method errors are Jarvis-sanitized", async (t) => {
+  const config = serverConfig();
+  const app = createAcademicRefreshMcpApp({ config, logger: () => {} });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+
+  const schemaSentinel = "R82_SDK_SCHEMA_DIAGNOSTIC_SECRET";
+  const schemaResponse = await reliabilityProtocolRequest(port, {
+    jsonrpc: "2.0",
+    id: "r82-schema",
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: { reflected: schemaSentinel }, version: "1.0.0" },
+    },
+  });
+  assert.equal(schemaResponse.json?.jsonrpc, "2.0");
+  assert.equal(schemaResponse.json?.id, "r82-schema");
+  assert.equal(schemaResponse.json?.error?.code, -32603);
+  assert.deepEqual(schemaResponse.json?.error?.data, { failureCode: "internal_transport_error" });
+  for (const sentinel of [schemaSentinel, "Zod", "AJV", "invalid_type", "expected", "path"]) {
+    assert.equal(schemaResponse.text.includes(sentinel), false, "schema diagnostic leaked: " + sentinel);
+  }
+
+  const versionSentinel = "R82_UNSUPPORTED_PROTOCOL_SECRET";
+  const versionResponse = await reliabilityProtocolRequest(port, {
+    jsonrpc: "2.0",
+    id: "r82-version",
+    method: "tools/list",
+    params: {},
+  }, { protocolVersion: versionSentinel });
+  assert.equal(versionResponse.json?.jsonrpc, "2.0");
+  assert.equal(versionResponse.json?.id, null);
+  assert.equal(versionResponse.json?.error?.code, -32000);
+  assert.deepEqual(versionResponse.json?.error?.data, { failureCode: "request_structure_invalid" });
+  assert.equal(versionResponse.text.includes(versionSentinel), false);
+
+  const methodSentinel = "r82_unsupported_method_secret";
+  const methodResponse = await reliabilityProtocolRequest(port, {
+    jsonrpc: "2.0",
+    id: "r82-method",
+    method: "jarvis/" + methodSentinel,
+    params: {},
+  });
+  assert.equal(methodResponse.json?.jsonrpc, "2.0");
+  assert.equal(methodResponse.json?.id, "r82-method");
+  assert.equal(methodResponse.json?.error?.code, -32601);
+  assert.deepEqual(methodResponse.json?.error?.data, { failureCode: "method_not_allowed" });
+  assert.equal(methodResponse.text.includes(methodSentinel), false);
+  assert.ok(Buffer.byteLength(methodResponse.text, "utf8") < 1_024);
+});
+
+test("[G15,G16,G17] real locked SDK internal handler exception is sanitized at physical commitment", async (t) => {
+  const rawSentinel = "R82_REAL_SDK_INTERNAL_SECRET";
+  const server = await createReliabilityThrowingSdkServer(rawSentinel);
+  t.after(() => closeServer(server));
+
+  const response = await reliabilityProtocolRequest(server.address().port, {
+    jsonrpc: "2.0",
+    id: 805,
+    method: "jarvis/reliability-internal",
+    params: {},
+  });
+
+  assert.equal(response.json?.jsonrpc, "2.0");
+  assert.equal(response.json?.id, 805);
+  assert.equal(response.json?.error?.code, -32603);
+  assert.equal(response.json?.error?.message, "Internal transport error");
+  assert.deepEqual(response.json?.error?.data, { failureCode: "internal_transport_error" });
+  for (const sentinel of [rawSentinel, "stack", "cause", "node_modules", "Error:"]) {
+    assert.equal(response.text.includes(sentinel), false, "internal SDK path leaked: " + sentinel);
+  }
+  assert.ok(Buffer.byteLength(response.text, "utf8") < ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
+});
+
+test("[G3,G12,G15,G16] valid initialize, list and tool success survive the SDK sanitizer", async (t) => {
+  const config = serverConfig();
+  let workerCalls = 0;
+  const successWire = reliabilitySuccessWire(config);
+  const app = createAcademicRefreshMcpApp({
+    config,
+    logger: () => {},
+    workerRunner: async () => {
+      workerCalls += 1;
+      return successWire;
+    },
+  });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+
+  const initialize = await reliabilityProtocolRequest(port, {
+    jsonrpc: "2.0",
+    id: 806,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "r82-reliability", version: "1.0.0" },
+    },
+  });
+  assert.equal(initialize.json?.jsonrpc, "2.0");
+  assert.equal(initialize.json?.id, 806);
+  assert.ok(initialize.json?.result);
+  assert.equal(initialize.json?.error, undefined);
+
+  const list = await reliabilityProtocolRequest(port, {
+    jsonrpc: "2.0",
+    id: 807,
+    method: "tools/list",
+    params: {},
+  });
+  assert.equal(list.json?.jsonrpc, "2.0");
+  assert.equal(list.json?.id, 807);
+  assert.ok(list.json?.result?.tools?.some((tool) => tool.name === ACADEMIC_REFRESH_MCP_TOOL_NAME));
+  assert.equal(list.json?.error, undefined);
+
+  const tool = await request({
+    port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: {
+      Authorization: "Bearer " + KEY,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    body: mcpCallBody(808),
+  });
+  assert.equal(tool.status, 200);
+  assert.equal(tool.json?.jsonrpc, "2.0");
+  assert.equal(tool.json?.id, 808);
+  assert.equal(tool.json?.error, undefined);
+  assert.equal(tool.json?.result?.isError, false);
+  assert.equal(tool.json?.result?.structuredContent?.academicRefresh?.outcome, "success");
+  assert.deepEqual(JSON.parse(tool.json.result.content[0].text), tool.json.result.structuredContent);
+  assert.equal(workerCalls, 1);
+
+  const serverSource = readFileSync(path.join(MCP_ROOT, "academic-refresh-server.js"), "utf8");
+  assert.match(serverSource, /sanitizeStagedJsonRpcResponse/);
+  assert.match(serverSource, /body\.length > maxBytes/);
+});
+
+test("[G10,G15,G17] real occupied listener port fails with local sanitized process diagnostics", async () => {
+  const occupied = net.createServer();
+  await new Promise((resolve, reject) => {
+    occupied.once("error", reject);
+    occupied.listen(0, "127.0.0.1", resolve);
+  });
+  const port = occupied.address().port;
+
+  try {
+    const result = await runReliabilityMainProcess(reliabilityMainEnv(port));
+    assert.notEqual(result.code, 0);
+    assert.equal(result.signal, null);
+    assert.equal(result.stdout.includes("jsonrpc"), false);
+    assert.equal(result.stderr.includes("jsonrpc"), false);
+    for (const sentinel of ["EADDRINUSE", "Error:", "stack", "syscall", "127.0.0.1", String(port)]) {
+      assert.equal(result.stderr.includes(sentinel), false, "listener startup leaked: " + sentinel);
+    }
+
+    const records = parseReliabilityDiagnostics(result.stderr);
+    assert.equal(records.some((record) => record.event === "mcp_server_started"), false);
+    const failure = records.find((record) => record.event === "mcp_server_start_failed");
+    assert.ok(failure);
+    assert.equal(failure.terminalCode, "server_listen_failed");
+    assert.equal(records.some((record) => Object.hasOwn(record, "jsonrpc")), false);
+  } finally {
+    await new Promise((resolve) => occupied.close(resolve));
+  }
+});
+
+test("[G10,G15,G17] post-launch server error is finite, sanitized and closes the listener", async () => {
+  const config = serverConfig();
+  const records = [];
+  let failureCalls = 0;
+  const app = createAcademicRefreshMcpApp({ config, logger: () => {} });
+  const server = createAcademicRefreshHttpServer(app);
+  const terminal = installServerTerminalErrorHandler(server, {
+    config,
+    logger: (record) => records.push(record),
+    onFailure: () => { failureCalls += 1; },
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const port = server.address().port;
+  assert.equal(terminal.markStarted(), true);
+
+  server.emit("error", Object.assign(new Error("R82_RUNTIME_SERVER_SECRET"), {
+    code: "R82_RAW_RUNTIME_CODE",
+    syscall: "R82_RAW_SYSCALL",
+    address: "R82_RAW_ADDRESS",
+    port: 65534,
+  }));
+
+  await waitForLifecycleState(() => !server.listening, "terminal server error did not close listener");
+  assert.equal(await canConnectToLocalPort(port), false);
+  assert.equal(failureCalls, 1);
+  assert.equal(terminal.isTerminal(), true);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].event, "mcp_server_terminal_error");
+  assert.equal(records[0].terminalCode, "server_runtime_error");
+  const serialized = JSON.stringify(records);
+  for (const sentinel of [
+    "R82_RUNTIME_SERVER_SECRET", "R82_RAW_RUNTIME_CODE", "R82_RAW_SYSCALL", "R82_RAW_ADDRESS", "65534",
+  ]) {
+    assert.equal(serialized.includes(sentinel), false, "post-launch server diagnostic leaked: " + sentinel);
+  }
+  assert.equal(serialized.includes("jsonrpc"), false);
+});
+
+test("[G10,G12,G15,G17] recovery diagnostics classify HTTP-200 failures independently from completion", async (t) => {
+  const config = serverConfig();
+  let mode = "adapter";
+  let clock = 200_000;
+  const records = [];
+  const app = createAcademicRefreshMcpApp({
+    config,
+    nowMs: () => clock++,
+    logger: (record) => records.push(record),
+    workerRunner: async () => {
+      if (mode === "adapter") return reliabilityAdapterFailureWire(config);
+      if (mode === "core") return reliabilityCoreFailureWire(config);
+      return reliabilitySuccessWire(config);
+    },
+  });
+
+  const diagnostics = app.locals.academicRefreshRecoveryDiagnostics;
+  const initial = diagnostics.snapshot();
+  assert.deepEqual(initial, {
+    latestEvaluationClass: "unknown",
+    latestAdapterStage: null,
+    latestAdapterCode: null,
+    latestCoreFailureCode: null,
+    latestResponseCompletion: "unknown",
+    lastSuccessfulEvaluation: null,
+    lastSuccessfulResponseCompletion: null,
+    consecutiveFailures: 0,
+    latestFailureClass: null,
+    operatorDisposition: "none",
+  });
+
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+
+  const adapter = await lifecycleToolRequest(port, 820);
+  assert.equal(adapter.status, 200);
+  assert.equal(adapter.json?.result?.isError, true);
+  assert.equal(adapter.json?.result?.structuredContent?.kind, "adapter_failure");
+  let snapshot = diagnostics.snapshot();
+  assert.equal(snapshot.latestEvaluationClass, "adapter_failure");
+  assert.equal(snapshot.latestAdapterStage, "database");
+  assert.equal(snapshot.latestAdapterCode, "database_unavailable");
+  assert.equal(snapshot.latestResponseCompletion, "completed");
+  assert.equal(snapshot.lastSuccessfulEvaluation, null);
+  assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulResponseCompletion));
+  assert.equal(snapshot.consecutiveFailures, 1);
+
+  mode = "core";
+  const core = await lifecycleToolRequest(port, 821);
+  assert.equal(core.status, 200);
+  assert.equal(core.json?.result?.isError, true);
+  assert.equal(core.json?.result?.structuredContent?.kind, "academic_refresh");
+  assert.equal(core.json?.result?.structuredContent?.academicRefresh?.outcome, "failed");
+  snapshot = diagnostics.snapshot();
+  assert.equal(snapshot.latestEvaluationClass, "core_failure");
+  assert.equal(snapshot.latestCoreFailureCode, "invalid_input");
+  assert.equal(snapshot.latestResponseCompletion, "completed");
+  assert.equal(snapshot.lastSuccessfulEvaluation, null);
+  assert.equal(snapshot.consecutiveFailures, 2);
+
+  await lifecycleToolRequest(port, 822);
+  snapshot = diagnostics.snapshot();
+  assert.equal(snapshot.consecutiveFailures, 3);
+  assert.equal(snapshot.operatorDisposition, "operator_review_required");
+
+  for (let index = 0; index < 7; index += 1) {
+    await lifecycleToolRequest(port, 830 + index);
+  }
+  snapshot = diagnostics.snapshot();
+  assert.equal(snapshot.consecutiveFailures, 8);
+  assert.equal(snapshot.latestFailureClass, "core_failure");
+  assert.equal(snapshot.operatorDisposition, "operator_review_required");
+
+  mode = "success";
+  const success = await lifecycleToolRequest(port, 840);
+  assert.equal(success.status, 200);
+  assert.equal(success.json?.result?.isError, false);
+  snapshot = diagnostics.snapshot();
+  assert.equal(snapshot.latestEvaluationClass, "success");
+  assert.equal(snapshot.latestResponseCompletion, "completed");
+  assert.equal(snapshot.consecutiveFailures, 0);
+  assert.equal(snapshot.latestFailureClass, null);
+  assert.equal(snapshot.operatorDisposition, "none");
+  assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulEvaluation));
+  assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulResponseCompletion));
+  assert.notEqual(snapshot.lastSuccessfulEvaluation, snapshot.lastSuccessfulResponseCompletion);
+  assert.ok(snapshot.lastSuccessfulEvaluation < snapshot.lastSuccessfulResponseCompletion);
+
+  const snapshotKeys = [
+    "latestEvaluationClass", "latestAdapterStage", "latestAdapterCode", "latestCoreFailureCode",
+    "latestResponseCompletion", "lastSuccessfulEvaluation", "lastSuccessfulResponseCompletion",
+    "consecutiveFailures", "latestFailureClass", "operatorDisposition",
+  ];
+  assert.deepEqual(Object.keys(snapshot).sort(), [...snapshotKeys].sort());
+  assert.equal(JSON.stringify(snapshot).includes(config.dbPath), false);
+  assert.equal(JSON.stringify(snapshot).includes(KEY), false);
+  assert.equal(JSON.stringify(snapshot).includes(MOODLE), false);
+
+  const recoveryRoute = await request({ port, method: "GET", pathname: "/recovery" });
+  const diagnosticsRoute = await request({ port, method: "GET", pathname: "/diagnostics" });
+  assert.equal(recoveryRoute.status, 404);
+  assert.equal(diagnosticsRoute.status, 404);
+
+  const serverSource = readFileSync(path.join(MCP_ROOT, "academic-refresh-server.js"), "utf8");
+  assert.doesNotMatch(serverSource, /app\.(?:get|post)\(["']\/(?:recovery|diagnostics)/);
+  assert.doesNotMatch(serverSource, /node:fs|writeFile|appendFile|setInterval|provider-client|oauth|\/connectors\//i);
+
+  const allowedLogKeys = new Set([
+    "event", "adapterVersion", "wireVersion", "academicRefreshVersion", "runningSha",
+    "storeRoleConfigured", "storeRoleAttestation", "bindingSetId", "terminalCode",
+    "evaluationClass", "adapterStage", "adapterCode", "coreFailureCode", "responseCompletion",
+    "lastSuccessfulEvaluation", "lastSuccessfulResponseCompletion", "consecutiveFailures",
+    "latestFailureClass", "operatorDisposition", "durationMs", "activeRequests",
+  ]);
+  for (const record of records) {
+    for (const key of Object.keys(record)) assert.equal(allowedLogKeys.has(key), true, key);
+  }
+
+  const freshApp = createAcademicRefreshMcpApp({ config, logger: () => {} });
+  assert.deepEqual(freshApp.locals.academicRefreshRecoveryDiagnostics.snapshot(), initial);
+});
+
+test("[G10,G17] client disconnect does not fabricate response completion while later evaluation remains visible", async (t) => {
+  const config = serverConfig();
+  let workerCalls = 0;
+  let resolveWorker = null;
+  let clock = 300_000;
+  const app = createAcademicRefreshMcpApp({
+    config,
+    nowMs: () => clock++,
+    logger: () => {},
+    workerRunner: async () => {
+      workerCalls += 1;
+      return new Promise((resolve) => { resolveWorker = resolve; });
+    },
+  });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+
+  const client = startLifecycleAbortableRequest(server.address().port, 850);
+  try {
+    await waitForLifecycleState(() => workerCalls === 1, "disconnect witness did not reach Worker");
+    client.abort();
+
+    await waitForLifecycleState(
+      () => app.locals.academicRefreshRecoveryDiagnostics.snapshot().latestResponseCompletion
+        === "connection_closed_before_completion",
+      "client close was not recorded before Worker completion",
+    );
+
+    let snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(snapshot.lastSuccessfulResponseCompletion, null);
+    assert.equal(snapshot.latestEvaluationClass, "unknown");
+
+    resolveWorker(reliabilitySuccessWire(config));
+    await Promise.allSettled([client.promise]);
+    await waitForLifecycleState(
+      () => app.locals.academicRefreshRecoveryDiagnostics.snapshot().latestEvaluationClass === "success",
+      "later Worker evaluation did not remain observable",
+    );
+
+    snapshot = app.locals.academicRefreshRecoveryDiagnostics.snapshot();
+    assert.equal(snapshot.latestEvaluationClass, "success");
+    assert.ok(Number.isSafeInteger(snapshot.lastSuccessfulEvaluation));
+    assert.equal(snapshot.latestResponseCompletion, "connection_closed_before_completion");
+    assert.equal(snapshot.lastSuccessfulResponseCompletion, null);
+  } finally {
+    resolveWorker?.(reliabilitySuccessWire(config));
+    await Promise.allSettled([client.promise]);
+  }
+});
+
 test("[G10] Worker lifetime rejects already-expired work without opening a fallback path", async () => {
   await assert.rejects(
     runRequestWorker({
@@ -2087,6 +2490,156 @@ function independentStagedResponseHarness() {
     getHeaderNames() { return [...headers.keys()]; },
   };
   return { res, events, headers };
+}
+
+
+function reliabilityAdapterFailureWire(config) {
+  return buildAdapterFailureWireObject({
+    runtimeBoundary: buildRuntimeBoundary(config),
+    stage: "database",
+    code: "database_unavailable",
+    domainCode: "database_read_failed",
+  });
+}
+
+function reliabilityCoreFailureWire(config) {
+  return buildAcademicWireObject({
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+    academicRefresh: {
+      version: "academic-refresh-v1",
+      outcome: "failed",
+      failure: { code: "invalid_input" },
+    },
+  });
+}
+
+function reliabilitySuccessWire(config) {
+  return buildAcademicWireObject({
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+    academicRefresh: academicSuccessFixture(),
+  });
+}
+
+function reliabilityProtocolRequest(port, body, { protocolVersion = "2025-06-18" } = {}) {
+  return request({
+    port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: {
+      Authorization: "Bearer " + KEY,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": protocolVersion,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function createReliabilityThrowingSdkServer(rawSentinel) {
+  const requestSchema = z.object({
+    method: z.literal("jarvis/reliability-internal"),
+    params: z.object({}).optional(),
+  });
+  const sdkServer = new McpServer({
+    name: "r82-reliability-sdk",
+    version: "1.0.0",
+  });
+  sdkServer.server.setRequestHandler(requestSchema, async () => {
+    throw new Error(rawSentinel);
+  });
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    try {
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      installBoundedJsonRpcResponseBuffer(res);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      await sdkServer.connect(transport);
+      await transport.handleRequest(req, res, parsed);
+    } catch {
+      if (!res.writableEnded && !res.destroyed) res.destroy();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return server;
+}
+
+function reliabilityMainEnv(port) {
+  const env = { ...process.env };
+  for (const key of [
+    "VU_MOODLE_TOKEN",
+    "GOOGLE_CALENDAR_ACCESS_TOKEN", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+    "GOOGLE_CALENDAR_REFRESH_TOKEN", "GMAIL_READONLY_ACCESS_TOKEN", "GMAIL_OAUTH_CLIENT_ID",
+    "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_READONLY_REFRESH_TOKEN", "GMAIL_ACCESS_TOKEN",
+    "GMAIL_REFRESH_TOKEN", "GOOGLE_GMAIL_ACCESS_TOKEN", "GOOGLE_GMAIL_REFRESH_TOKEN",
+    "JARVIS_EXTERNAL_WRITE_AUTHORIZED", "JARVIS_ALLOW_WRITES", "JARVIS_ALLOW_EXTERNAL_WRITES",
+  ]) delete env[key];
+  return {
+    ...env,
+    ...configEnv({
+      JARVIS_DB_PATH: path.resolve(tmpdir(), "r82-listener-failure.sqlite"),
+      ACADEMIC_REFRESH_PORT: String(port),
+      ACADEMIC_REFRESH_ALLOWED_HOSTS: "localhost,127.0.0.1",
+    }),
+  };
+}
+
+function runReliabilityMainProcess(env, timeoutMs = 5_000) {
+  const script = path.join(CORE_ROOT, "src", "mcp", "academic-refresh-server.js");
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("R82 main-process witness timeout"));
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
+}
+
+function parseReliabilityDiagnostics(stderr) {
+  return stderr.split(/\r?\n/)
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line));
+}
+
+function canConnectToLocalPort(port) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    setTimeout(() => finish(false), 500).unref?.();
+  });
 }
 
 function createIndependentLifecycleDbFixture() {
