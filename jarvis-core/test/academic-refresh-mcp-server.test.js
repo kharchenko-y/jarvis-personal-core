@@ -718,7 +718,7 @@ function largeAcademicRefresh(paddingLength) {
     providerKey: text,
     calendarId: text,
     calendarName: text,
-    eventId: text + index,
+    eventId: text,
     summary: text,
     location: text,
     status: text,
