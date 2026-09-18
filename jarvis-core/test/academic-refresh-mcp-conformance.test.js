@@ -323,6 +323,13 @@ test("[G12,G15] startup config is explicit, finite, non-secret and does not repa
     AcademicRefreshMcpConfigurationError,
     "frozen #80 host domain is lowercase exact hostnames; uppercase config must not be silently normalized",
   );
+  for (const impossibleHost of [".localhost", "localhost.", "foo..bar"]) {
+    assert.throws(
+      () => parseAllowedHosts(impossibleHost),
+      AcademicRefreshMcpConfigurationError,
+      `startup Host grammar must reject request-unreachable authority: ${impossibleHost}`,
+    );
+  }
 });
 
 test("[G12] public runtimeBoundary exposes nonproof instead of raw identity claims", () => {
@@ -878,6 +885,263 @@ test("[G12,G15] raw Host grammar and header-count bounds fail closed without URL
   assert.equal(duplicate.text.includes(KEY), false);
 });
 
+test("[G3,G10,G15,G17] real Node parser exposes the complete 65-header authority set before Worker admission", async (t) => {
+  const config = serverConfig();
+  let workerCalls = 0;
+  const publicObject = buildAcademicWireObject({
+    academicRefresh: academicSuccessFixture(),
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+  });
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => {
+      workerCalls += 1;
+      return publicObject;
+    },
+    logger: () => {},
+  });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+  const port = server.address().port;
+  const body = mcpCallBody(643);
+
+  const first64 = [
+    ...Array.from({ length: 57 }, (_, index) => `X-R82-Prefix-${index}: x`),
+    "Content-Type: application/json",
+    `Content-Length: ${Buffer.byteLength(body, "utf8")}`,
+    "Accept: application/json, text/event-stream",
+    "MCP-Protocol-Version: 2025-06-18",
+    "Connection: close",
+    "Host: 127.0.0.1",
+    `Authorization: Bearer ${KEY}`,
+  ];
+  assert.equal(first64.length, 64);
+
+  const sixtyFive = await rawHttpRequest(port, [
+    "POST /mcp HTTP/1.1",
+    ...first64,
+    "X-R82-Header-65: x",
+    "",
+    body,
+  ]);
+  assert.equal(sixtyFive.status, 431);
+  assert.equal(sixtyFive.json?.error?.data?.failureCode, "request_headers_too_large");
+  assert.equal(workerCalls, 0, "header #65 must remain visible to userland admission");
+
+  const duplicateAfterCutoff = await rawHttpRequest(port, [
+    "POST /mcp HTTP/1.1",
+    ...first64,
+    "Authorization: Bearer R82_RAW_PROVIDER_SECRET",
+    "",
+    body,
+  ]);
+  assert.equal(duplicateAfterCutoff.status, 431);
+  assert.equal(duplicateAfterCutoff.json?.error?.data?.failureCode, "request_headers_too_large");
+  assert.equal(workerCalls, 0, "sensitive duplicate after header #64 must remain visible");
+  assert.equal(duplicateAfterCutoff.text.includes("R82_RAW_PROVIDER_SECRET"), false);
+
+  const exact64 = await rawHttpRequest(port, [
+    "POST /mcp HTTP/1.1",
+    ...first64,
+    "",
+    body,
+  ]);
+  assert.equal(exact64.status, 200);
+  assert.equal(workerCalls, 1, "late Host/Authorization at #63/#64 must remain authoritative");
+  assert.deepEqual(
+    JSON.parse(exact64.json.result.content[0].text),
+    exact64.json.result.structuredContent,
+  );
+});
+
+test("[G3,G10,G15,G17] real Node parser bounds incomplete headers with production policy <=15s and no Worker reachability", async (t) => {
+  const config = serverConfig();
+  let workerCalls = 0;
+  const app = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => {
+      workerCalls += 1;
+      return buildAcademicWireObject({
+        academicRefresh: academicSuccessFixture(),
+        runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+      });
+    },
+    logger: () => {},
+  });
+
+  const productionServer = createAcademicRefreshHttpServer(app);
+  assert.ok(productionServer.headersTimeout > 0
+    && productionServer.headersTimeout <= ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs);
+  assert.ok(productionServer.requestTimeout > 0
+    && productionServer.requestTimeout <= ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs);
+  assert.ok(productionServer.connectionsCheckingInterval > 0
+    && productionServer.connectionsCheckingInterval <= ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs);
+
+  const server = createAcademicRefreshHttpServer(app, {
+    headersTimeoutMs: 250,
+    requestTimeoutMs: 250,
+    connectionsCheckingIntervalMs: 25,
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+
+  const startedAtMs = Date.now();
+  const response = await rawIncompleteHeaderRequest(server.address().port, [
+    "POST /mcp HTTP/1.1",
+    "Host: 127.0.0.1",
+    `Authorization: Bearer ${KEY}`,
+    "Content-Type: application/json",
+    "X-R82-Stalled: partial",
+  ].join("\r\n"));
+  const elapsedMs = Date.now() - startedAtMs;
+
+  assert.ok(elapsedMs < 3_000, `incomplete-header parser path remained open for ${elapsedMs} ms`);
+  assert.equal(response.status, 408);
+  assert.equal(workerCalls, 0);
+  for (const sentinel of [KEY, config.dbPath, MOODLE]) {
+    assert.equal(response.text.includes(sentinel), false);
+  }
+});
+
+test("[G10,G12,G15,G16,G17] real MCP SDK/Hono path preserves normal output and replaces complete-response overflow", async (t) => {
+  const config = serverConfig();
+  const normalPublicObject = buildAcademicWireObject({
+    academicRefresh: academicSuccessFixture(),
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+  });
+  const normalApp = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => normalPublicObject,
+    logger: () => {},
+  });
+  const normalServer = createAcademicRefreshHttpServer(normalApp);
+  normalServer.listen(0, "127.0.0.1");
+  t.after(() => closeServer(normalServer));
+  await onceListening(normalServer);
+
+  const normal = await request({
+    port: normalServer.address().port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: {
+      Authorization: `Bearer ${KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    body: mcpCallBody(700),
+  });
+  assert.equal(normal.status, 200);
+  assert.ok(normal.json?.result);
+  assert.deepEqual(JSON.parse(normal.json.result.content[0].text), normal.json.result.structuredContent);
+  assert.equal(normal.json.result.content[0].text, JSON.stringify(normal.json.result.structuredContent));
+  assert.equal(normal.json.result.structuredContent.runtimeBoundary.storeRoleAttestation, "not_proven");
+  assert.equal(normal.json.result.structuredContent.runtimeBoundary.databaseOriginAttestation, "not_proven");
+  assert.equal(
+    normal.json.result.structuredContent.runtimeBoundary.sourceBindings[0].identityAttestation,
+    "configured_not_proven",
+  );
+
+  const largeId = "i".repeat(ACADEMIC_REFRESH_MCP_LIMITS.maxRequestStringUtf8Bytes);
+  const oversizedPublicObject = buildNearLimitPublicObject(config, largeId);
+  const innerResult = toolResultFromPublicObject(oversizedPublicObject);
+  const innerBytes = Buffer.byteLength(JSON.stringify(innerResult), "utf8");
+  const completeBytes = Buffer.byteLength(JSON.stringify({
+    jsonrpc: "2.0",
+    id: largeId,
+    result: innerResult,
+  }), "utf8");
+  assert.ok(innerBytes <= ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
+  assert.ok(completeBytes > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes);
+
+  const overflowApp = createAcademicRefreshMcpApp({
+    config,
+    workerRunner: async () => oversizedPublicObject,
+    logger: () => {},
+  });
+  const overflowServer = createAcademicRefreshHttpServer(overflowApp);
+  overflowServer.listen(0, "127.0.0.1");
+  t.after(() => closeServer(overflowServer));
+  await onceListening(overflowServer);
+
+  const overflow = await request({
+    port: overflowServer.address().port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: {
+      Authorization: `Bearer ${KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    body: mcpCallBody(largeId),
+  });
+  assert.equal(overflow.status, 500);
+  assert.equal(overflow.json?.error?.data?.failureCode, "response_limit_exceeded");
+  assert.equal(overflow.text.includes("structuredContent"), false);
+  assert.equal(overflow.text.includes("text/event-stream"), false);
+  assert.ok(Buffer.byteLength(overflow.text, "utf8") < 4_096);
+  for (const sentinel of [...FORBIDDEN_SENTINELS, KEY, config.dbPath, MOODLE, "node_modules", "Error:"]) {
+    assert.equal(overflow.text.includes(sentinel), false, `overflow path leaked ${sentinel}`);
+  }
+});
+
+test("[G10,G15,G17] real MCP SDK/Hono post-staging deadline discards staged body and framework output", async (t) => {
+  const config = serverConfig();
+  let clock = 0;
+  let workerCalls = 0;
+  const core = academicSuccessFixture();
+  core.currentAdmittedState.moodle.urgentItems.items.push(largeAction(999, 64));
+  core.currentAdmittedState.moodle.urgentItems.total = 1;
+  core.currentAdmittedState.moodle.urgentItems.retained = 1;
+  const stagedPublicObject = buildAcademicWireObject({
+    academicRefresh: core,
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+  });
+
+  const app = createAcademicRefreshMcpApp({
+    config,
+    nowMs: () => clock,
+    responseCommitScheduler(commit) {
+      clock = ACADEMIC_REFRESH_MCP_LIMITS.requestDeadlineMs + 1;
+      queueMicrotask(commit);
+    },
+    workerRunner: async () => {
+      workerCalls += 1;
+      return stagedPublicObject;
+    },
+    logger: () => {},
+  });
+  const server = createAcademicRefreshHttpServer(app);
+  server.listen(0, "127.0.0.1");
+  t.after(() => closeServer(server));
+  await onceListening(server);
+
+  const response = await request({
+    port: server.address().port,
+    method: "POST",
+    pathname: "/mcp",
+    headers: {
+      Authorization: `Bearer ${KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18",
+    },
+    body: mcpCallBody(702),
+  });
+  assert.equal(response.status, 504);
+  assert.equal(response.json?.error?.data?.failureCode, "request_deadline_exceeded");
+  assert.equal(workerCalls, 1, "deadline must occur after real tool execution/staging");
+  assert.equal(response.text.includes("structuredContent"), false);
+  assert.equal(response.text.includes("R82_RAW_PROVIDER_SECRET"), false);
+  for (const sentinel of [KEY, config.dbPath, MOODLE, "node_modules", "Error:", "stack"]) {
+    assert.equal(response.text.includes(sentinel), false, `deadline path leaked ${sentinel}`);
+  }
+});
+
 test("[G10] Worker lifetime rejects already-expired work without opening a fallback path", async () => {
   await assert.rejects(
     runRequestWorker({
@@ -1284,6 +1548,149 @@ function closeServer(server) {
 
 function mcpListBody() {
   return JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+}
+
+function mcpCallBody(id = 1) {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name: ACADEMIC_REFRESH_MCP_TOOL_NAME, arguments: {} },
+  });
+}
+
+function buildNearLimitPublicObject(config, responseId) {
+  const core = academicSuccessFixture();
+  const collections = [
+    core.currentAdmittedState.moodle.urgentItems,
+    core.currentAdmittedState.moodle.nextActions,
+  ];
+  let sequence = 0;
+
+  const buildWire = () => buildAcademicWireObject({
+    academicRefresh: core,
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
+  });
+  const innerFits = () => {
+    try {
+      toolResultFromPublicObject(buildWire());
+      return true;
+    } catch (error) {
+      if (error instanceof AcademicRefreshMcpContractError && error.code === "response_limit_exceeded") return false;
+      throw error;
+    }
+  };
+  const completeOverflows = () => {
+    const result = toolResultFromPublicObject(buildWire());
+    return Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id: responseId, result }), "utf8")
+      > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes;
+  };
+
+  for (const collection of collections) {
+    while (collection.items.length < 24) {
+      collection.items.push(largeAction(sequence, 800));
+      collection.total = collection.items.length;
+      collection.retained = collection.items.length;
+      if (innerFits()) {
+        sequence += 1;
+        continue;
+      }
+
+      collection.items.pop();
+      collection.total = collection.items.length;
+      collection.retained = collection.items.length;
+
+      let low = 1;
+      let high = 800;
+      let best = null;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        collection.items.push(largeAction(sequence, middle));
+        collection.total = collection.items.length;
+        collection.retained = collection.items.length;
+        const fits = innerFits();
+        collection.items.pop();
+        collection.total = collection.items.length;
+        collection.retained = collection.items.length;
+        if (fits) {
+          best = middle;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      if (best !== null) {
+        collection.items.push(largeAction(sequence, best));
+        collection.total = collection.items.length;
+        collection.retained = collection.items.length;
+      }
+      assert.equal(completeOverflows(), true,
+        "near-limit independent fixture must overflow only after the complete JSON-RPC envelope is added");
+      return buildWire();
+    }
+  }
+  throw new Error("R82 near-limit fixture could not reach the complete response boundary");
+}
+
+function largeAction(index, textLength) {
+  const prefix = "R82_RAW_PROVIDER_SECRET_";
+  const text = (prefix + "x".repeat(Math.max(0, textLength))).slice(0, textLength);
+  return {
+    kind: text,
+    id: `r82-action-${index}`,
+    courseId: "r82-course",
+    courseName: text,
+    name: text,
+    actionState: text,
+    timing: text,
+    timestampUnix: NOW,
+    opensUnix: NOW,
+    effectiveDeadlineUnix: NOW + 60,
+    deadlineKind: text,
+    completionState: text,
+    providerStatus: text,
+    sourceQueue: text,
+    sourceConflictPresent: false,
+  };
+}
+
+function rawIncompleteHeaderRequest(port, partialHeaders, timeoutMs = 3_000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const chunks = [];
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const text = chunks.join("");
+      const firstLine = text.split("\r\n", 1)[0] || "";
+      const match = /^HTTP\/1\.[01] (\d{3})/.exec(firstLine);
+      const boundary = text.indexOf("\r\n\r\n");
+      const body = boundary === -1 ? "" : text.slice(boundary + 4);
+      let json = null;
+      try { json = JSON.parse(body); } catch {}
+      resolve({ status: match ? Number(match[1]) : 0, text, body, json });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(Object.assign(new Error("R82 incomplete-header witness exceeded"), { code: "R82_TIMEOUT" }));
+    }, timeoutMs);
+    socket.setEncoding("utf8");
+    socket.on("connect", () => socket.write(partialHeaders));
+    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("end", settle);
+    socket.on("close", settle);
+    socket.on("error", (error) => {
+      if (error.code === "ECONNRESET") settle();
+      else {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  });
 }
 
 function rawHttpRequest(port, lines) {
