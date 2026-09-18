@@ -9,6 +9,7 @@ import * as z from "zod/v4";
 import {
   ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
   ACADEMIC_REFRESH_MCP_ANNOTATIONS,
+  ACADEMIC_REFRESH_MCP_FAILURE_CODES,
   ACADEMIC_REFRESH_MCP_LIMITS,
   ACADEMIC_REFRESH_MCP_TOOL_NAME,
   ACADEMIC_REFRESH_MCP_WIRE_VERSION,
@@ -28,6 +29,16 @@ const TOOL_DESCRIPTION = "Read the current admitted Jarvis academic state from l
 const SENSITIVE_HEADERS = new Set(["host", "authorization", "origin", "content-type", "content-encoding"]);
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const JSON_MEDIA_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
+const FAILURE_CODE_SET = new Set(ACADEMIC_REFRESH_MCP_FAILURE_CODES);
+const SDK_JSON_RPC_ERROR_MAP = new Map([
+  [-32700, Object.freeze({ message: "Invalid request body", failureCode: "invalid_request_body" })],
+  [-32600, Object.freeze({ message: "Invalid request body", failureCode: "invalid_request_body" })],
+  [-32601, Object.freeze({ message: "Method not allowed", failureCode: "method_not_allowed" })],
+  [-32602, Object.freeze({ message: "Request structure invalid", failureCode: "request_structure_invalid" })],
+  [-32603, Object.freeze({ message: "Internal transport error", failureCode: "internal_transport_error" })],
+]);
+const RECOVERY_FAILURE_SATURATION = 8;
+const RECOVERY_PERSISTENT_FAILURE_THRESHOLD = 3;
 
 export function createAcademicRefreshMcpApp({
   config,
@@ -39,6 +50,10 @@ export function createAcademicRefreshMcpApp({
   const app = express();
   app.set("trust proxy", false);
   let activeResources = 0;
+  const recoveryDiagnostics = createRecoveryDiagnostics();
+  app.locals.academicRefreshRecoveryDiagnostics = Object.freeze({
+    snapshot: () => recoveryDiagnostics.snapshot(),
+  });
 
   // The single absolute /mcp deadline begins before admission/body parsing.
   app.use("/mcp", (req, res, next) => {
@@ -50,6 +65,7 @@ export function createAcademicRefreshMcpApp({
       abortController: null,
       responseBuffer: null,
       resourceSlot: null,
+      toolEvaluation: null,
     };
     req.academicRefreshRequest = state;
     const timer = setTimeout(() => {
@@ -207,6 +223,49 @@ export function createAcademicRefreshMcpApp({
     req.once("aborted", onAbort);
     res.once("close", () => { if (!res.writableFinished) onAbort(); });
 
+    const acceptedToolCall = req.body.method === "tools/call";
+    let responseDiagnosticRecorded = false;
+    const recordAcceptedToolResponse = (responseCompletion) => {
+      if (!acceptedToolCall || responseDiagnosticRecorded) return;
+      responseDiagnosticRecorded = true;
+      const atMs = diagnosticNowMs(nowMs);
+      recoveryDiagnostics.recordResponseCompletion({
+        responseCompletion,
+        evaluation: requestState.toolEvaluation,
+        atMs,
+      });
+      const snapshot = recoveryDiagnostics.snapshot();
+      safeLog(logger, {
+        event: "mcp_request_terminal",
+        adapterVersion: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+        wireVersion: ACADEMIC_REFRESH_MCP_WIRE_VERSION,
+        academicRefreshVersion: "academic-refresh-v1",
+        runningSha: config.runningSha,
+        storeRoleConfigured: config.storeRole,
+        storeRoleAttestation: "not_proven",
+        bindingSetId: config.bindingSetId,
+        terminalCode: acceptedToolTerminalCode(requestState.toolEvaluation, responseCompletion),
+        evaluationClass: requestState.toolEvaluation?.evaluationClass || "unknown",
+        adapterStage: requestState.toolEvaluation?.adapterStage ?? null,
+        adapterCode: requestState.toolEvaluation?.adapterCode ?? null,
+        coreFailureCode: requestState.toolEvaluation?.coreFailureCode ?? null,
+        responseCompletion,
+        lastSuccessfulEvaluation: snapshot.lastSuccessfulEvaluation,
+        lastSuccessfulResponseCompletion: snapshot.lastSuccessfulResponseCompletion,
+        consecutiveFailures: snapshot.consecutiveFailures,
+        latestFailureClass: snapshot.latestFailureClass,
+        operatorDisposition: snapshot.operatorDisposition,
+        durationMs: Math.max(0, nowMs() - requestState.startedAtMs),
+        activeRequests: activeResources,
+      });
+    };
+    if (acceptedToolCall) {
+      res.once("finish", () => recordAcceptedToolResponse("completed"));
+      res.once("close", () => recordAcceptedToolResponse(
+        res.writableFinished ? "completed" : "connection_closed_before_completion",
+      ));
+    }
+
     const mcpServer = createMcpServer({
       config,
       deadlineAtMs: requestState.deadlineAtMs,
@@ -214,6 +273,10 @@ export function createAcademicRefreshMcpApp({
       signal: abortController.signal,
       workerRunner: accountedWorkerRunner,
       nowMs,
+      onToolEvaluation(evaluation) {
+        requestState.toolEvaluation = evaluation;
+        recoveryDiagnostics.recordEvaluation(evaluation, diagnosticNowMs(nowMs));
+      },
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -229,19 +292,21 @@ export function createAcademicRefreshMcpApp({
     } finally {
       try { await transport.close(); } catch { /* sanitized terminal cleanup */ }
       try { await mcpServer.close(); } catch { /* sanitized terminal cleanup */ }
-      safeLog(logger, {
-        event: "mcp_request_terminal",
-        adapterVersion: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
-        wireVersion: ACADEMIC_REFRESH_MCP_WIRE_VERSION,
-        academicRefreshVersion: "academic-refresh-v1",
-        runningSha: config.runningSha,
-        storeRoleConfigured: config.storeRole,
-        storeRoleAttestation: "not_proven",
-        bindingSetId: config.bindingSetId,
-        terminalCode: res.statusCode >= 400 ? "transport_failure" : "completed",
-        durationMs: Math.max(0, nowMs() - requestState.startedAtMs),
-        activeRequests: activeResources,
-      });
+      if (!acceptedToolCall) {
+        safeLog(logger, {
+          event: "mcp_request_terminal",
+          adapterVersion: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+          wireVersion: ACADEMIC_REFRESH_MCP_WIRE_VERSION,
+          academicRefreshVersion: "academic-refresh-v1",
+          runningSha: config.runningSha,
+          storeRoleConfigured: config.storeRole,
+          storeRoleAttestation: "not_proven",
+          bindingSetId: config.bindingSetId,
+          terminalCode: res.statusCode >= 400 ? "transport_failure" : "completed",
+          durationMs: Math.max(0, nowMs() - requestState.startedAtMs),
+          activeRequests: activeResources,
+        });
+      }
     }
   });
 
@@ -311,6 +376,7 @@ export function createMcpServer({
   signal,
   workerRunner,
   nowMs,
+  onToolEvaluation = null,
 }) {
   const server = new McpServer({
     name: "jarvis-academic-refresh",
@@ -329,6 +395,7 @@ export function createMcpServer({
     signal,
     workerRunner,
     nowMs,
+    onEvaluation: onToolEvaluation,
   }));
   return server;
 }
@@ -341,13 +408,14 @@ export async function executeAcademicRefreshTool({
   signal,
   workerRunner = runRequestWorker,
   nowMs = () => Date.now(),
+  onEvaluation = null,
 } = {}) {
   if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 0) {
-    return boundedFailureResult(config, "transport", "request_structure_invalid", null);
+    return boundedFailureResult(config, "transport", "request_structure_invalid", null, onEvaluation);
   }
   const remainingMs = deadlineAtMs - nowMs();
   if (remainingMs <= 0 || signal?.aborted) {
-    return boundedFailureResult(config, "deadline", "request_deadline_exceeded", null);
+    return boundedFailureResult(config, "deadline", "request_deadline_exceeded", null, onEvaluation);
   }
   let publicObject;
   try {
@@ -369,12 +437,14 @@ export async function executeAcademicRefreshTool({
     });
   }
   try {
-    return toolResultFromPublicObject(publicObject);
+    const result = toolResultFromPublicObject(publicObject);
+    notifyToolEvaluation(onEvaluation, classifyToolEvaluation(publicObject));
+    return result;
   } catch (error) {
     if (error instanceof AcademicRefreshMcpContractError && error.code === "response_limit_exceeded") {
-      return boundedFailureResult(config, "serialization", "response_limit_exceeded", null);
+      return boundedFailureResult(config, "serialization", "response_limit_exceeded", null, onEvaluation);
     }
-    return boundedFailureResult(config, "serialization", "internal_transport_error", null);
+    return boundedFailureResult(config, "serialization", "internal_transport_error", null, onEvaluation);
   }
 }
 
@@ -658,10 +728,24 @@ export function installBoundedJsonRpcResponseBuffer(res, {
       replaceWithFailure(500, -32006, "Response limit exceeded", "response_limit_exceeded");
       return;
     }
+    let body = Buffer.concat(chunks);
+    const sanitized = sanitizeStagedJsonRpcResponse(body);
+    if (!sanitized) {
+      replaceWithFailure(500, -32603, "Internal transport error", "internal_transport_error");
+      return;
+    }
+    body = sanitized.body;
+    if (body.length > maxBytes) {
+      replaceWithFailure(500, -32006, "Response limit exceeded", "response_limit_exceeded");
+      return;
+    }
+    if (sanitized.changed) {
+      try { originalRemoveHeader("transfer-encoding"); } catch { /* headers are still staged */ }
+      originalSetHeader("content-length", String(body.length));
+    }
     terminal = true;
     physicalCommitStarted = true;
     restore();
-    const body = Buffer.concat(chunks);
     try {
       if (body.length > 0) originalWrite(body);
       originalEnd();
@@ -816,14 +900,172 @@ function assertParserTimeout(name, value, maxValue) {
   }
 }
 
-function boundedFailureResult(config, stage, code, domainCode) {
+function boundedFailureResult(config, stage, code, domainCode, onEvaluation = null) {
   const publicObject = buildAdapterFailureWireObject({
     runtimeBoundary: buildRuntimeBoundary(config),
     stage,
     code,
     domainCode,
   });
-  return toolResultFromPublicObject(publicObject);
+  const result = toolResultFromPublicObject(publicObject);
+  notifyToolEvaluation(onEvaluation, classifyToolEvaluation(publicObject));
+  return result;
+}
+
+function classifyToolEvaluation(value) {
+  const publicObject = validatePublicWireObject(value);
+  if (publicObject.kind === "adapter_failure") {
+    return Object.freeze({
+      evaluationClass: "adapter_failure",
+      adapterStage: publicObject.failure.stage,
+      adapterCode: publicObject.failure.code,
+      coreFailureCode: null,
+    });
+  }
+  if (publicObject.academicRefresh.outcome === "failed") {
+    return Object.freeze({
+      evaluationClass: "core_failure",
+      adapterStage: null,
+      adapterCode: null,
+      coreFailureCode: publicObject.academicRefresh.failure.code,
+    });
+  }
+  return Object.freeze({
+    evaluationClass: "success",
+    adapterStage: null,
+    adapterCode: null,
+    coreFailureCode: null,
+  });
+}
+
+function notifyToolEvaluation(callback, evaluation) {
+  if (typeof callback !== "function") return;
+  try { callback(evaluation); } catch { /* local observability cannot affect tool authority */ }
+}
+
+function createRecoveryDiagnostics() {
+  const state = {
+    latestEvaluationClass: "unknown",
+    latestAdapterStage: null,
+    latestAdapterCode: null,
+    latestCoreFailureCode: null,
+    latestResponseCompletion: "unknown",
+    lastSuccessfulEvaluation: null,
+    lastSuccessfulResponseCompletion: null,
+    consecutiveFailures: 0,
+    latestFailureClass: null,
+    operatorDisposition: "none",
+  };
+  return Object.freeze({
+    recordEvaluation(evaluation, atMs) {
+      if (!validEvaluationDiagnostic(evaluation)) return;
+      state.latestEvaluationClass = evaluation.evaluationClass;
+      state.latestAdapterStage = evaluation.adapterStage;
+      state.latestAdapterCode = evaluation.adapterCode;
+      state.latestCoreFailureCode = evaluation.coreFailureCode;
+      if (evaluation.evaluationClass === "success") {
+        state.lastSuccessfulEvaluation = atMs;
+        state.consecutiveFailures = 0;
+        state.latestFailureClass = null;
+        state.operatorDisposition = "none";
+        return;
+      }
+      state.consecutiveFailures = Math.min(
+        RECOVERY_FAILURE_SATURATION,
+        state.consecutiveFailures + 1,
+      );
+      state.latestFailureClass = evaluation.evaluationClass;
+      state.operatorDisposition = state.consecutiveFailures >= RECOVERY_PERSISTENT_FAILURE_THRESHOLD
+        ? "operator_review_required"
+        : "none";
+    },
+    recordResponseCompletion({ responseCompletion, evaluation, atMs }) {
+      if (!["completed", "connection_closed_before_completion"].includes(responseCompletion)) return;
+      state.latestResponseCompletion = responseCompletion;
+      if (responseCompletion === "completed" && evaluation?.evaluationClass === "success") {
+        state.lastSuccessfulResponseCompletion = atMs;
+      }
+    },
+    snapshot() {
+      return Object.freeze({ ...state });
+    },
+  });
+}
+
+function validEvaluationDiagnostic(value) {
+  if (!value || typeof value !== "object") return false;
+  if (!["success", "adapter_failure", "core_failure"].includes(value.evaluationClass)) return false;
+  if (value.evaluationClass === "success") {
+    return value.adapterStage === null && value.adapterCode === null && value.coreFailureCode === null;
+  }
+  if (value.evaluationClass === "adapter_failure") {
+    return typeof value.adapterStage === "string"
+      && FAILURE_CODE_SET.has(value.adapterCode)
+      && value.coreFailureCode === null;
+  }
+  return value.adapterStage === null
+    && value.adapterCode === null
+    && typeof value.coreFailureCode === "string"
+    && /^[a-z0-9_.-]{1,96}$/.test(value.coreFailureCode);
+}
+
+function diagnosticNowMs(nowMs) {
+  try {
+    const value = nowMs();
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function acceptedToolTerminalCode(evaluation, responseCompletion) {
+  if (responseCompletion === "connection_closed_before_completion") return "connection_closed_before_completion";
+  if (!evaluation) return "evaluation_unknown";
+  if (evaluation.evaluationClass === "success") return "completed";
+  if (evaluation.evaluationClass === "adapter_failure" && FAILURE_CODE_SET.has(evaluation.adapterCode)) {
+    return evaluation.adapterCode;
+  }
+  if (evaluation.evaluationClass === "core_failure") return "core_failure";
+  return "internal_transport_error";
+}
+
+function sanitizeStagedJsonRpcResponse(body) {
+  if (!Buffer.isBuffer(body)) return null;
+  if (body.length === 0) return Object.freeze({ body, changed: false });
+  let parsed;
+  try {
+    parsed = JSON.parse(body.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.jsonrpc !== "2.0") return null;
+  if (!Object.hasOwn(parsed, "error")) return Object.freeze({ body, changed: false });
+  if (Object.hasOwn(parsed, "result") || !parsed.error || typeof parsed.error !== "object" || Array.isArray(parsed.error)) {
+    return null;
+  }
+  const mapped = Number.isInteger(parsed.error.code)
+    ? SDK_JSON_RPC_ERROR_MAP.get(parsed.error.code)
+    : null;
+  const safe = mapped || SDK_JSON_RPC_ERROR_MAP.get(-32603);
+  const code = mapped ? parsed.error.code : -32603;
+  const id = validJsonRpcResponseId(parsed.id) ? parsed.id : null;
+  const sanitizedBody = Buffer.from(JSON.stringify({
+    jsonrpc: "2.0",
+    error: {
+      code,
+      message: safe.message,
+      data: { failureCode: safe.failureCode },
+    },
+    id,
+  }), "utf8");
+  return Object.freeze({ body: sanitizedBody, changed: true });
+}
+
+function validJsonRpcResponseId(value) {
+  if (value === null) return true;
+  if (Number.isSafeInteger(value)) return true;
+  return typeof value === "string"
+    && Buffer.byteLength(value, "utf8") <= ACADEMIC_REFRESH_MCP_LIMITS.maxRequestStringUtf8Bytes;
 }
 
 function validJsonRpcEnvelope(body) {
@@ -874,7 +1116,10 @@ function safeLog(logger, record) {
   const allowed = {};
   for (const key of [
     "event", "adapterVersion", "wireVersion", "academicRefreshVersion", "runningSha",
-    "storeRoleConfigured", "storeRoleAttestation", "bindingSetId", "terminalCode", "durationMs", "activeRequests",
+    "storeRoleConfigured", "storeRoleAttestation", "bindingSetId", "terminalCode",
+    "evaluationClass", "adapterStage", "adapterCode", "coreFailureCode", "responseCompletion",
+    "lastSuccessfulEvaluation", "lastSuccessfulResponseCompletion", "consecutiveFailures",
+    "latestFailureClass", "operatorDisposition", "durationMs", "activeRequests",
   ]) {
     if (Object.hasOwn(record, key)) allowed[key] = record[key];
   }
@@ -883,6 +1128,48 @@ function safeLog(logger, record) {
 
 function defaultLogger(record) {
   process.stderr.write(JSON.stringify(record) + "\n");
+}
+
+export function installServerTerminalErrorHandler(server, {
+  config,
+  logger = defaultLogger,
+  onFailure = () => {},
+} = {}) {
+  let started = false;
+  let terminal = false;
+  const onError = () => {
+    if (terminal) return;
+    terminal = true;
+    safeLog(logger, {
+      event: started ? "mcp_server_terminal_error" : "mcp_server_start_failed",
+      adapterVersion: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+      wireVersion: ACADEMIC_REFRESH_MCP_WIRE_VERSION,
+      academicRefreshVersion: "academic-refresh-v1",
+      runningSha: config?.runningSha || "unknown",
+      storeRoleConfigured: config?.storeRole || "unknown",
+      storeRoleAttestation: "not_proven",
+      bindingSetId: config?.bindingSetId || "unknown",
+      terminalCode: started ? "server_runtime_error" : "server_listen_failed",
+      durationMs: 0,
+      activeRequests: 0,
+    });
+    try { onFailure(); } catch { /* terminal process disposition remains local */ }
+    if (started && server.listening) {
+      try { server.close(); } catch { /* terminal listener is already failing closed */ }
+      try { server.closeAllConnections?.(); } catch { /* terminal listener is already failing closed */ }
+    }
+  };
+  server.on("error", onError);
+  return Object.freeze({
+    markStarted() {
+      if (terminal) return false;
+      started = true;
+      return true;
+    },
+    isTerminal() {
+      return terminal;
+    },
+  });
 }
 
 export function isMainModule(metaUrl, argvPath) {
@@ -894,8 +1181,16 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     const config = loadAcademicRefreshMcpConfig(process.env);
     const app = createAcademicRefreshMcpApp({ config });
     const server = createAcademicRefreshHttpServer(app);
+    const terminalHandler = installServerTerminalErrorHandler(server, {
+      config,
+      logger: defaultLogger,
+      onFailure() {
+        process.exitCode = 1;
+      },
+    });
     server.listen(config.port, "127.0.0.1", () => {
-      defaultLogger({
+      if (!terminalHandler.markStarted()) return;
+      safeLog(defaultLogger, {
         event: "mcp_server_started",
         adapterVersion: ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
         wireVersion: ACADEMIC_REFRESH_MCP_WIRE_VERSION,
