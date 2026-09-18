@@ -195,6 +195,14 @@ test("[G1,G2,G3,G4,G5,G7,G13,G17] unavailable state survives MCP wire without co
 
   assert.strictEqual(same, model);
   assert.equal(result.kind, "academic_refresh");
+  assert.deepEqual(
+    result.runtimeBoundary.sourceBindings.map(({ sourceId, representation }) => ({ sourceId, representation })),
+    [
+      { sourceId: "moodle", representation: "represented" },
+      { sourceId: "calendar", representation: "represented" },
+      { sourceId: "gmail", representation: "disabled" },
+    ],
+  );
   const calendar = result.academicRefresh.sources.find((source) => source.sourceId === "calendar");
   assert.deepEqual(
     {
@@ -365,6 +373,14 @@ test("[G6,G7,G10,G17] real read-only runtime preserves bounded zero and closes t
     assert.deepEqual(after, before);
     assert.equal(result.kind, "academic_refresh");
     assert.equal(result.academicRefresh.outcome, "success");
+    assert.deepEqual(
+      result.runtimeBoundary.sourceBindings.map(({ sourceId, representation }) => ({ sourceId, representation })),
+      [
+        { sourceId: "moodle", representation: "represented" },
+        { sourceId: "calendar", representation: "disabled" },
+        { sourceId: "gmail", representation: "disabled" },
+      ],
+    );
     assert.equal(result.academicRefresh.currentAdmittedState.moodle.urgentItems.total, 0);
     assert.equal(result.academicRefresh.currentAdmittedState.moodle.urgentItems.retained, 0);
     assert.equal(result.academicRefresh.currentAdmittedState.moodle.urgentItems.truncated, false);
@@ -471,6 +487,14 @@ test("[G12] missing/unrepresented/mismatched binding fails closed and never sele
       code: "source_binding_uninitialized",
       domainCode: null,
     });
+    assert.deepEqual(
+      result.runtimeBoundary.sourceBindings.map(({ sourceId, representation }) => ({ sourceId, representation })),
+      [
+        { sourceId: "moodle", representation: "unrepresented" },
+        { sourceId: "calendar", representation: "disabled" },
+        { sourceId: "gmail", representation: "disabled" },
+      ],
+    );
   });
 });
 
@@ -489,6 +513,10 @@ test("[G6,G11,G15,G17] database failure is a bounded terminal class and structur
       code: "database_schema_invalid",
       domainCode: "database_schema_invalid",
     });
+    assert.equal(
+      result.runtimeBoundary.sourceBindings.find((source) => source.sourceId === "moodle").representation,
+      "not_evaluated",
+    );
 
     const tool = toolResultFromPublicObject(result);
     assert.equal(tool.isError, true);
@@ -502,7 +530,7 @@ test("[G6,G11,G15,G17] database failure is a bounded terminal class and structur
 test("[G15] public wire is exact-key allowlisted and text is compact JSON of the same validated object", () => {
   const publicObject = buildAcademicWireObject({
     academicRefresh: academicSuccessFixture(),
-    runtimeBoundary: buildRuntimeBoundary(runtimeConfig()),
+    runtimeBoundary: buildRuntimeBoundary(runtimeConfig(), { representations: { moodle: "represented" } }),
   });
   const validated = validatePublicWireObject(publicObject);
   assert.deepEqual(Object.keys(validated), [
@@ -523,7 +551,7 @@ test("[G15] public wire is exact-key allowlisted and text is compact JSON of the
   assert.throws(
     () => buildAcademicWireObject({
       academicRefresh: withExtra,
-      runtimeBoundary: buildRuntimeBoundary(runtimeConfig()),
+      runtimeBoundary: buildRuntimeBoundary(runtimeConfig(), { representations: { moodle: "represented" } }),
     }),
     AcademicRefreshMcpContractError,
   );
@@ -533,7 +561,7 @@ test("[G15] public wire is exact-key allowlisted and text is compact JSON of the
   assert.throws(
     () => buildAcademicWireObject({
       academicRefresh: gmailExtra,
-      runtimeBoundary: buildRuntimeBoundary(runtimeConfig()),
+      runtimeBoundary: buildRuntimeBoundary(runtimeConfig(), { representations: { moodle: "represented" } }),
     }),
     AcademicRefreshMcpContractError,
   );
@@ -543,7 +571,7 @@ test("[G3,G10,G15,G17] HTTP boundary enforces host/auth/body/method/concurrency 
   const config = serverConfig();
   const publicObject = buildAcademicWireObject({
     academicRefresh: academicSuccessFixture(),
-    runtimeBoundary: buildRuntimeBoundary(config),
+    runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
   });
   const logs = [];
   const app = createAcademicRefreshMcpApp({
