@@ -766,19 +766,19 @@ test("[G10,G15,G17] authoritative transport gates use dedicated finite codes bef
   for (const witness of [
     {
       name: "origin",
-      headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json", Origin: "https://evil.invalid" },
+      headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", Origin: "https://evil.invalid" },
       body: mcpListBody(),
       code: "origin_not_allowed",
     },
     {
       name: "encoding",
-      headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json", "Content-Encoding": "gzip" },
+      headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", "Content-Encoding": "gzip" },
       body: mcpListBody(),
       code: "content_encoding_not_allowed",
     },
     {
       name: "media",
-      headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "text/plain" },
+      headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "text/plain" },
       body: mcpListBody(),
       code: "unsupported_media_type",
     },
@@ -792,7 +792,7 @@ test("[G10,G15,G17] authoritative transport gates use dedicated finite codes bef
     port,
     method: "POST",
     pathname: "/mcp",
-    headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }]),
   });
   assert.ok(batch.status >= 400);
@@ -808,7 +808,7 @@ test("[G10,G15,G17] authoritative transport gates use dedicated finite codes bef
     port,
     method: "POST",
     pathname: "/mcp",
-    headers: { Authorization: \`Bearer \${KEY}\`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify(deep),
   });
   assert.ok(structural.status >= 400);
@@ -838,10 +838,10 @@ test("[G12,G15] raw Host grammar and header-count bounds fail closed without URL
   assert.equal(malformedHost.json?.error?.data?.failureCode, "host_not_allowed");
 
   const headers = {
-    Authorization: \`Bearer \${KEY}\`,
+    Authorization: `Bearer ${KEY}`,
     "Content-Type": "application/json",
   };
-  for (let index = 0; index < 65; index += 1) headers[\`X-R82-\${index}\`] = "x";
+  for (let index = 0; index < 65; index += 1) headers[`X-R82-${index}`] = "x";
   const tooMany = await request({
     port,
     method: "POST",
