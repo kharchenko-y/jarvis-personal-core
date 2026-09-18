@@ -26,7 +26,10 @@ jobs:
           - ubuntu-latest
           - windows-latest
         node:
+          # Adversarial compatibility lane retained for the reviewed Node 22.16 boundary behavior.
           - "22.16.0"
+          # Minimum supported production/runtime baseline after the July 2026 Node 22 security fixes.
+          - "22.23.2"
 
     env:
       CI: "true"
