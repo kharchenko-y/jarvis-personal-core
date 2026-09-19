@@ -1,16 +1,36 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-09-06**
+Updated: **2026-09-08**
 
-GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
+GitHub is the source of truth; chat memory is secondary.
+
+For **any new primary Jarvis chat** — development or operator/study — read in this order:
 
 1. `docs/jarvis/CURRENT_OPERATION_STATE.md`
-2. this file
-3. `docs/jarvis/CONTINUITY_STATE.md`
-4. `docs/jarvis/PHASE_3_STATUS.md`
-5. referenced gate/proof documents
+2. `docs/jarvis/CURRENT_USER_STATE.md`
+3. this file
+4. `docs/jarvis/CONTINUITY_STATE.md`
+5. `docs/jarvis/PHASE_3_STATUS.md`
+6. the relevant file under `docs/jarvis/runbooks/` for any operational incident
+7. the latest relevant entry under `docs/jarvis/operator-log/`
+8. referenced gate/proof documents when exact evidence is needed
 
-If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the current operation state wins. Immutable proof documents remain authoritative for evidence they record.
+**Never ask the user to reconstruct state already recorded in GitHub.**
+
+If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the current operation state wins for engineering/runtime authority. `CURRENT_USER_STATE.md` is the compact operator/user continuity layer and must not be silently promoted into provider/runtime truth authority. Immutable proof documents remain authoritative for evidence they record.
+
+## Continuity v2 model
+
+Jarvis continuity is intentionally split by concern:
+
+- `CURRENT_OPERATION_STATE.md` — engineering/runtime architecture, integrated baselines and authority boundaries;
+- `CURRENT_USER_STATE.md` — compact current academic/operator facts that must survive chat loss;
+- `CURRENT_HANDOFF.md` — boot order, high-level handoff and non-repetition rules;
+- `CONTINUITY_STATE.md` — machine-ish development continuity and persistent workstream state;
+- `runbooks/` — reproducible operational recovery procedures with no secret material committed;
+- `operator-log/` — dated historical record of incidents, actions and resolutions.
+
+User-state and operator-log facts preserve continuity and provenance. They do **not** grant provider-write, task-write, absence, grading, scheduling, OAuth, World State or arbitrary shell authority.
 
 ## Repository
 
@@ -41,6 +61,8 @@ Existing local files:
 - `data/credentials/google-calendar.env`
 
 Reuse the existing Google Cloud project / Desktop OAuth client. Never ask the user to paste token, client-secret, auth-code, or credential-file contents.
+
+For VU Moodle operator recovery, use `docs/jarvis/runbooks/VU_MOODLE_RUNTIME.md`; do not commit or paste Moodle/OpenAI secret values.
 
 ## Canonical production World State
 
@@ -156,6 +178,9 @@ No new Gmail provider read is needed for this development cycle. Build and test 
 - Moodle Maximum Context wave 1 complete/runtime verified
 - Moodle wave 2 H5P/SCORM/Feedback/Databases/Choices live-verified empty only within exact audited structural scopes
 - gradebook remains runtime denied (`nopermissions`), not empty
+- 2026-09-08 operator recovery and full read-only refresh are recorded in `docs/jarvis/operator-log/2026-09-08.md`
+- VU Moodle runtime recovery procedure is recorded in `docs/jarvis/runbooks/VU_MOODLE_RUNTIME.md`
+- current user-facing academic/operator state is recorded in `docs/jarvis/CURRENT_USER_STATE.md`
 - Teams missed-activity mail bridge integrated/offline verified; authoritative Teams absence remains forbidden
 - Teams/M365 live ingestion has not started
 - confirmed manual resits: ATDS 2026-09-11 12:00 Europe/Vilnius; ISDB 2026-09-15 12:40 Europe/Vilnius
