@@ -295,7 +295,7 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     candidateKey,
   }).slice(0, 48)}`;
 
-  return Object.freeze({
+  const candidate = Object.freeze({
     version: "teams-mail-semantic-candidate-v1",
     candidateKey,
     normalizerIdentity,
@@ -333,6 +333,25 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
   });
+  CANONICAL_TEAMS_MAIL_CANDIDATES.add(candidate);
+  return candidate;
+}
+
+export function isCanonicalTeamsMailSemanticCandidate(value) {
+  return Boolean(value)
+    && typeof value === "object"
+    && value.version === "teams-mail-semantic-candidate-v1"
+    && CANONICAL_TEAMS_MAIL_CANDIDATES.has(value);
+}
+
+export function assertCanonicalTeamsMailSemanticCandidate(value) {
+  if (!isCanonicalTeamsMailSemanticCandidate(value)) {
+    throw invalid(
+      "Teams mail semantic candidate lacks trusted runtime normalization provenance",
+      "provenance_invalid",
+    );
+  }
+  return value;
 }
 
 function normalizeSemanticInput(value) {
