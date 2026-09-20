@@ -6,10 +6,13 @@ import {
   createUnprovenTeamsMailOriginQueryContract,
   evaluateTeamsMailSemanticIntake,
   isCanonicalTeamsMailSemanticCandidate,
+  normalizeTeamsMailOriginQueryContract,
   TEAMS_MAIL_SEMANTIC_INTAKE_BOUNDS,
+  TEAMS_MAIL_UPSTREAM_ACQUISITION_REQUIREMENTS,
 } from "../src/academic/teams-mail-semantic-intake.js";
 import {
   createTeamsMailSemanticCandidateProvenance,
+  normalizeTeamsMailSemanticCandidateProvenance,
   normalizeTeamsMailSemanticCandidateProvenanceRecord,
 } from "../src/academic/teams-mail-semantic-candidate-provenance.js";
 import {
@@ -17,11 +20,14 @@ import {
 } from "../src/academic/teams-missed-activity-email.js";
 import {
   createEmailSemanticReviewDecision,
+  fingerprintEmailSemanticCandidate,
   resolveEmailSemanticReview,
 } from "../src/academic/email-semantic-review.js";
 import {
   createEmailSemanticReviewAuthorityEvent,
+  resolveTrustedEmailSemanticReview,
 } from "../src/academic/email-semantic-review-authority.js";
+import { normalizeAcademicEmailCommitment } from "../src/academic/email-commitments.js";
 
 const NOW = 1_790_000_000;
 
@@ -233,6 +239,9 @@ test("fixture 12: different delivery wrappers can preserve one underlying academ
   });
   assert.notEqual(first.normalizedNotice.noticeFingerprint, second.normalizedNotice.noticeFingerprint);
   assert.equal(compareTeamsMissedActivityIdentity(first.normalizedNotice, second.normalizedNotice), "same_academic_change");
+  assert.equal(first.reviewCandidate.crossPathOriginIdentityStatus, "unproven");
+  assert.equal(first.reviewCandidate.pathIndependentOriginFingerprint, null);
+  assert.match(first.reviewCandidate.semanticObservationFingerprint, /^[a-f0-9]{64}$/);
 });
 
 test("fixture 13: changed semantic candidate cannot inherit the old review fingerprint", () => {
@@ -425,7 +434,7 @@ test("trusted operator authority rejects unproven Teams-mail origin provenance",
       candidateProvenance: record,
       recordedUnix: NOW + 40,
     }),
-    (error) => error.code === "teams_mail_origin_unproven",
+    (error) => error.code === "teams_mail_trusted_authority_unavailable",
   );
 });
 
@@ -469,12 +478,19 @@ test("offline contract explicitly forbids generic Gmail semantics, persistence, 
   assert.equal(value.bounds.maxCandidateMessagesPerPoll, 20);
   assert.equal(value.bounds.maxSelectedMessagesPerOperatorProof, 1);
   assert.equal(value.bounds.maxNormalizedBodyChars, 64 * 1024);
-  assert.equal(value.bounds.maxRawInlineMessageBytes, 256 * 1024);
-  assert.equal(value.bounds.maxMimeParts, 64);
-  assert.equal(value.bounds.maxMimeDepth, 8);
-  assert.equal(value.bounds.attachmentsDownloaded, 0);
-  assert.equal(value.bounds.genericPaginationExpansionAuthorized, false);
   assert.equal(value.bounds.coordinatorRetryLoopAuthorized, false);
+  assert.equal(Object.hasOwn(value.bounds, "maxRawInlineMessageBytes"), false);
+  assert.equal(Object.hasOwn(value.bounds, "maxMimeParts"), false);
+  assert.equal(Object.hasOwn(value.bounds, "maxMimeDepth"), false);
+  assert.equal(Object.hasOwn(value.bounds, "attachmentsDownloaded"), false);
+  assert.equal(Object.hasOwn(value.bounds, "genericPaginationExpansionAuthorized"), false);
+  assert.equal(value.upstreamAcquisitionRequirements, TEAMS_MAIL_UPSTREAM_ACQUISITION_REQUIREMENTS);
+  assert.equal(value.upstreamAcquisitionRequirements.proofStatus, "required_upstream_not_proven_by_semantic_intake");
+  assert.equal(value.upstreamAcquisitionRequirements.maxRawInlineMessageBytes, 256 * 1024);
+  assert.equal(value.upstreamAcquisitionRequirements.maxMimeParts, 64);
+  assert.equal(value.upstreamAcquisitionRequirements.maxMimeDepth, 8);
+  assert.equal(value.upstreamAcquisitionRequirements.attachmentsDownloaded, 0);
+  assert.equal(value.upstreamAcquisitionRequirements.genericPaginationExpansionAuthorized, false);
   assert.equal(value.absenceClaimAllowed, false);
   assert.equal(value.teamsAbsenceClaimAllowed, false);
 });
@@ -487,4 +503,568 @@ test("broad current Gmail Teams query is not encoded as a verified production se
   assert.equal(origin.exactSenderDomain, null);
   assert.equal(origin.subjectTemplateFamily, null);
   assert.notEqual(origin.queryFamilyFingerprint, sha256("subject:(Microsoft Teams)"));
+});
+
+
+test("P0: plain caller data can never construct verified Microsoft origin offline", () => {
+  const base = createUnprovenTeamsMailOriginQueryContract();
+  const forged = {
+    ...base,
+    originState: "verified_microsoft_origin",
+    exactSenderAddress: "teams@example.invalid",
+    exactSenderDomain: "example.invalid",
+    subjectTemplateFamily: "missed activity",
+    gmailQuery: "from:teams@example.invalid subject:(missed activity)",
+    verificationEvidenceHash: sha256("caller-controlled-evidence"),
+  };
+  assert.throws(
+    () => normalizeTeamsMailOriginQueryContract(forged),
+    (error) => error.code === "teams_mail_verified_origin_unavailable",
+  );
+  assert.throws(
+    () => buildTeamsMailSemanticIntakeContract({ originQueryContract: forged }),
+    (error) => error.code === "teams_mail_verified_origin_unavailable",
+  );
+});
+
+test("P0: verification evidence hash is descriptive only and cannot upgrade unproven origin", () => {
+  const base = createUnprovenTeamsMailOriginQueryContract();
+  assert.throws(
+    () => normalizeTeamsMailOriginQueryContract({
+      ...base,
+      verificationEvidenceHash: sha256("synthetic-proof"),
+    }),
+    (error) => error.code === "query_contract_unproven",
+  );
+});
+
+test("origin/query normalization rejects inherited and altered-prototype contract fields", () => {
+  const base = createUnprovenTeamsMailOriginQueryContract();
+  const inherited = Object.create(base);
+  assert.throws(
+    () => normalizeTeamsMailOriginQueryContract(inherited),
+    (error) => error.code === "query_contract_unproven",
+  );
+
+  const pollutedPrototype = { originState: "verified_microsoft_origin" };
+  const altered = Object.assign(Object.create(pollutedPrototype), base);
+  delete altered.originState;
+  assert.throws(
+    () => normalizeTeamsMailOriginQueryContract(altered),
+    (error) => ["query_contract_unproven", "teams_mail_verified_origin_unavailable"].includes(error.code),
+  );
+});
+
+test("canonical candidate branding survives only the actual module-produced object", () => {
+  const result = run();
+  const canonical = result.reviewCandidate;
+  const attempts = [
+    { name: "object spread", value: { ...canonical } },
+    { name: "Object.assign", value: Object.assign({}, canonical) },
+    { name: "JSON round trip", value: JSON.parse(JSON.stringify(canonical)) },
+    { name: "reconstructed identical fields", value: Object.fromEntries(Object.entries(canonical)) },
+    { name: "forged candidate fingerprint", value: { ...canonical, candidateFingerprint: "a".repeat(64) } },
+    { name: "altered prototype", value: Object.assign(Object.create({ injected: true }), canonical) },
+  ];
+  for (const attempt of attempts) {
+    assert.equal(isCanonicalTeamsMailSemanticCandidate(attempt.value), false, attempt.name);
+    assert.throws(
+      () => createTeamsMailSemanticCandidateProvenance({
+        candidate: attempt.value,
+        normalizedNotice: result.normalizedNotice,
+        recordedUnix: NOW + 20,
+      }),
+      (error) => error.code === "provenance_invalid",
+      attempt.name,
+    );
+  }
+  assert.equal(isCanonicalTeamsMailSemanticCandidate(canonical), true);
+});
+
+test("Teams provenance normalization is structural only and cannot mint trusted journal authority", () => {
+  const result = run();
+  const event = createTeamsMailSemanticCandidateProvenance({
+    candidate: result.reviewCandidate,
+    normalizedNotice: result.normalizedNotice,
+    recordedUnix: NOW + 20,
+  });
+  assert.equal(event.provenanceTrust, "offline_canonical_provenance_structure");
+  assert.equal(event.sourceOriginVerified, false);
+
+  const reconstructed = JSON.parse(JSON.stringify(event));
+  const normalized = normalizeTeamsMailSemanticCandidateProvenance(reconstructed);
+  assert.equal(normalized.provenanceTrust, "offline_canonical_provenance_structure");
+  assert.equal(normalized.sourceOriginVerified, false);
+
+  const record = normalizeTeamsMailSemanticCandidateProvenanceRecord({
+    ...reconstructed,
+    provenanceSequence: 9,
+  });
+  assert.equal(record.provenanceTrust, "untrusted_structural_record");
+  assert.equal(record.trustedAuthorityAvailable, false);
+});
+
+test("Teams provenance normalizers reject inherited contract-bearing properties", () => {
+  const result = run();
+  const event = createTeamsMailSemanticCandidateProvenance({
+    candidate: result.reviewCandidate,
+    normalizedNotice: result.normalizedNotice,
+    recordedUnix: NOW + 20,
+  });
+  const inherited = Object.create(event);
+  assert.throws(() => normalizeTeamsMailSemanticCandidateProvenance(inherited), (error) => error.code === "provenance_invalid");
+
+  const recordPrototype = { provenanceSequence: 4 };
+  const altered = Object.assign(Object.create(recordPrototype), event);
+  assert.throws(
+    () => normalizeTeamsMailSemanticCandidateProvenanceRecord(altered),
+    (error) => ["invalid_teams_mail_candidate_provenance_record", "invalid_teams_mail_candidate_provenance_sequence"].includes(error.code),
+  );
+});
+
+test("P0: trusted Teams review authority is unavailable even for shape-valid forged provenance", () => {
+  const result = run();
+  const decision = createEmailSemanticReviewDecision({
+    candidate: result.reviewCandidate,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user",
+    reviewedUnix: NOW + 30,
+  });
+  const forged = {
+    version: "teams-mail-semantic-candidate-provenance-v1",
+    candidateFamily: "teams_mail_semantic_candidate",
+    candidateFingerprint: decision.candidateFingerprint,
+    candidateKeyHash: sha256(result.reviewCandidate.candidateKey),
+    provenanceTrust: "trusted_local_normalizer_journal",
+    sourceOriginVerified: true,
+    provenanceSequence: 999,
+  };
+  assert.throws(
+    () => createEmailSemanticReviewAuthorityEvent({
+      reviewDecision: decision,
+      candidateProvenance: forged,
+      recordedUnix: NOW + 40,
+    }),
+    (error) => error.code === "teams_mail_trusted_authority_unavailable",
+  );
+  const trusted = resolveTrustedEmailSemanticReview({
+    candidate: result.reviewCandidate,
+    reviewDecisions: [decision],
+    authorityReadModel: {
+      version: "email-semantic-review-authority-read-model-v2",
+      status: "verified",
+      durableStateValid: true,
+      correlationAuthorityAvailable: true,
+      records: [],
+    },
+    candidateProvenanceReadModel: {
+      version: "teams-mail-semantic-candidate-provenance-read-model-v1",
+      status: "verified",
+      durableStateValid: true,
+      candidateProvenanceAvailable: true,
+      records: [forged],
+    },
+  });
+  assert.equal(trusted.state, "teams_mail_trusted_authority_unavailable");
+  assert.equal(trusted.academicCorrelationAuthorized, false);
+  assert.equal(trusted.authorityTrust, "none");
+  assert.equal(trusted.candidateProvenanceTrust, "none");
+});
+
+test("duplicate selected provider identity in one candidate set fails closed", () => {
+  const first = envelope();
+  const duplicate = { ...first };
+  const result = run({ envelopes: [first, duplicate] });
+  assert.equal(result.status, "duplicate_selected_provider_message");
+  assert.equal(result.selectedMessages, 2);
+  assert.equal(result.reviewCandidate, null);
+});
+
+test("caller-supplied raw byte and MIME counters are not treated as semantic-layer proof", () => {
+  const result = run({
+    envelopes: [envelope({
+      inlineBodyBytes: 999_999_999,
+      mimePartCount: 1,
+      mimeDepth: 1,
+      attachmentsDownloaded: 0,
+      paginationExpanded: false,
+    })],
+  });
+  assert.equal(result.status, "origin_unproven");
+  assert.equal(result.reviewCandidate.version, "teams-mail-semantic-candidate-v1");
+  assert.equal(result.canonicalProvenanceEligible, true);
+});
+
+test("mail observation fingerprint is explicitly not a path-independent Teams origin identity", () => {
+  const result = run();
+  assert.match(result.reviewCandidate.semanticObservationFingerprint, /^[a-f0-9]{64}$/);
+  assert.equal(result.reviewCandidate.pathIndependentOriginFingerprint, null);
+  assert.equal(result.reviewCandidate.crossPathOriginIdentityStatus, "unproven");
+  const provenance = createTeamsMailSemanticCandidateProvenance({
+    candidate: result.reviewCandidate,
+    normalizedNotice: result.normalizedNotice,
+    recordedUnix: NOW + 20,
+  });
+  assert.equal(provenance.semanticObservationFingerprint, result.reviewCandidate.semanticObservationFingerprint);
+  assert.equal(provenance.pathIndependentOriginFingerprint, null);
+  assert.equal(provenance.crossPathOriginIdentityStatus, "unproven");
+});
+
+test("stale-review matrix rejects meaningful Teams candidate mutations", () => {
+  const dueUnix = NOW + 86_400;
+  const baseline = run({
+    candidate: semantic({
+      kind: "deadline",
+      title: "Norwegian reflection deadline",
+      dueUnix,
+    }),
+  }).reviewCandidate;
+  const decision = createEmailSemanticReviewDecision({
+    candidate: baseline,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user",
+    reviewedUnix: NOW + 10,
+  });
+  const mutations = [
+    ["deadline", { dueUnix: dueUnix + 3600 }],
+    ["event kind/type", { kind: "exam_test" }],
+    ["evidence", { evidenceHash: sha256("different evidence") }],
+    ["notice fingerprint", { noticeFingerprint: sha256("different notice") }],
+    ["source-body hash", { sourceBodyHash: sha256("different body") }],
+    ["delivery identity", { deliveryKey: "gmail-delivery:changed" }],
+    ["query-family fingerprint", { queryFamilyFingerprint: sha256("different query") }],
+    ["observation fingerprint", { semanticObservationFingerprint: sha256("different observation") }],
+  ];
+  for (const [label, patch] of mutations) {
+    const changed = Object.freeze({ ...baseline, ...patch });
+    const resolution = resolveEmailSemanticReview({ candidate: changed, reviewDecisions: [decision] });
+    assert.equal(resolution.academicCorrelationAuthorized, false, label);
+    assert.equal(resolution.state, "stale_review", label);
+  }
+
+  const changedKey = Object.freeze({ ...baseline, candidateKey: "teams-mail-semantic:changed-key" });
+  const changedKeyResolution = resolveEmailSemanticReview({ candidate: changedKey, reviewDecisions: [decision] });
+  assert.equal(changedKeyResolution.academicCorrelationAuthorized, false);
+  assert.equal(changedKeyResolution.state, "pending_review");
+
+  const changedOrigin = Object.freeze({ ...baseline, originState: "verified_microsoft_origin" });
+  assert.throws(
+    () => resolveEmailSemanticReview({ candidate: changedOrigin, reviewDecisions: [decision] }),
+    (error) => error.code === "email_semantic_candidate_authority_invalid",
+  );
+
+  const forgedDecisionFingerprint = {
+    ...decision,
+    candidateFingerprint: "b".repeat(64),
+  };
+  assert.throws(
+    () => resolveEmailSemanticReview({ candidate: baseline, reviewDecisions: [forgedDecisionFingerprint] }),
+    (error) => error.code === "email_semantic_review_integrity_mismatch",
+  );
+});
+
+test("provenance sequence mutation remains structural only and cannot authorize Teams review", () => {
+  const result = run();
+  const event = createTeamsMailSemanticCandidateProvenance({
+    candidate: result.reviewCandidate,
+    normalizedNotice: result.normalizedNotice,
+    recordedUnix: NOW + 20,
+  });
+  const a = normalizeTeamsMailSemanticCandidateProvenanceRecord({ ...event, provenanceSequence: 1 });
+  const b = normalizeTeamsMailSemanticCandidateProvenanceRecord({ ...event, provenanceSequence: 2 });
+  assert.notEqual(a.provenanceSequence, b.provenanceSequence);
+  assert.equal(a.trustedAuthorityAvailable, false);
+  assert.equal(b.trustedAuthorityAvailable, false);
+});
+
+test("cross-family candidate relabeling and unknown versions fail closed", () => {
+  const teamsDeadline = run({
+    candidate: semantic({ kind: "deadline", title: "Deadline", dueUnix: NOW + 1000 }),
+  }).reviewCandidate;
+  assert.throws(
+    () => createEmailSemanticReviewDecision({
+      candidate: { ...teamsDeadline, version: "academic-email-commitment-v1" },
+      decision: "approve",
+      scope: "academic_correlation",
+      reviewedBy: "fixture-user",
+      reviewedUnix: NOW + 10,
+    }),
+    (error) => error.code === "email_semantic_candidate_family_mismatch",
+  );
+
+  const academic = normalizeAcademicEmailCommitment({
+    account: "gmail.fixture",
+    message: {
+      id: "academic-1",
+      threadId: "academic-thread-1",
+      receivedUnix: NOW,
+      subject: "Deadline",
+      from: "teacher@example.invalid",
+      bodyText: "Submit seminar by Friday.",
+    },
+    candidate: {
+      kind: "deadline",
+      title: "Submit seminar",
+      courseHint: "WWW Development Technologies",
+      dueUnix: NOW + 1000,
+      evidenceText: "Submit seminar by Friday.",
+    },
+  });
+  assert.throws(
+    () => createEmailSemanticReviewDecision({
+      candidate: { ...academic, version: "teams-mail-semantic-candidate-v1" },
+      decision: "approve",
+      scope: "academic_correlation",
+      reviewedBy: "fixture-user",
+      reviewedUnix: NOW + 10,
+    }),
+    (error) => error.code === "email_semantic_candidate_authority_invalid",
+  );
+
+  for (const version of ["teams-mail-semantic-candidate-v2", "future-email-family-v99"]) {
+    assert.throws(
+      () => createEmailSemanticReviewDecision({
+        candidate: { ...teamsDeadline, version },
+        decision: "approve",
+        scope: "academic_correlation",
+        reviewedBy: "fixture-user",
+        reviewedUnix: NOW + 10,
+      }),
+      (error) => error.code === "unsupported_email_semantic_candidate",
+    );
+  }
+});
+
+test("unknown Teams provenance version fails closed", () => {
+  const result = run();
+  const event = createTeamsMailSemanticCandidateProvenance({
+    candidate: result.reviewCandidate,
+    normalizedNotice: result.normalizedNotice,
+    recordedUnix: NOW + 20,
+  });
+  assert.throws(
+    () => normalizeTeamsMailSemanticCandidateProvenance({
+      ...event,
+      version: "teams-mail-semantic-candidate-provenance-v999",
+    }),
+    (error) => error.code === "provenance_invalid",
+  );
+});
+
+test("academic_email_commitment review behavior remains unchanged", () => {
+  const academic = normalizeAcademicEmailCommitment({
+    account: "gmail.fixture",
+    message: {
+      id: "academic-stable-1",
+      threadId: "academic-stable-thread-1",
+      receivedUnix: NOW,
+      subject: "Deadline",
+      from: "teacher@example.invalid",
+      bodyText: "Submit seminar by Friday.",
+    },
+    candidate: {
+      kind: "deadline",
+      title: "Submit seminar",
+      courseHint: "WWW Development Technologies",
+      dueUnix: NOW + 1000,
+      evidenceText: "Submit seminar by Friday.",
+    },
+  });
+  const decision = createEmailSemanticReviewDecision({
+    candidate: academic,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user",
+    reviewedUnix: NOW + 10,
+  });
+  const resolution = resolveEmailSemanticReview({ candidate: academic, reviewDecisions: [decision] });
+  assert.equal(resolution.state, "approved_for_correlation");
+  assert.equal(resolution.academicCorrelationAuthorized, true);
+});
+
+test("privacy sentinels never escape success semantic/provenance/review structures", () => {
+  const sentinels = [
+    "RAW_BODY_SECRET_7df1",
+    "RAW_HTML_SECRET_9a2c",
+    "HEADER_SECRET_44bb",
+    "Bearer TOKEN_SECRET_55cc",
+    "credential=SECRET_66dd",
+    "ATTACHMENT_CONTENT_SECRET_77ee",
+    "UNRELATED_MAILBOX_SECRET_88ff",
+    "https://tracking.example.invalid/path?secret=99aa",
+  ];
+  const bodyText = [
+    "Microsoft Teams",
+    "You have missed activity in Microsoft Teams",
+    "Norwegian A1",
+    "Homework: complete exercises 4 and 5 before Monday.",
+    sentinels[0],
+    sentinels[3],
+    sentinels[4],
+    sentinels[6],
+    sentinels[7],
+  ].join("\n");
+  const result = run({
+    envelopes: [envelope({
+      bodyText,
+      bodyHtml: `<div>${sentinels[1]}</div>`,
+      headers: {
+        Authorization: sentinels[3],
+        "X-Private": sentinels[2],
+      },
+      inlineBodyBytes: Buffer.byteLength(bodyText),
+    })],
+  });
+  const provenance = createTeamsMailSemanticCandidateProvenance({
+    candidate: result.reviewCandidate,
+    normalizedNotice: result.normalizedNotice,
+    recordedUnix: NOW + 20,
+  });
+  const review = createEmailSemanticReviewDecision({
+    candidate: result.reviewCandidate,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user",
+    reviewedUnix: NOW + 30,
+  });
+  const publicValues = [result, result.reviewCandidate, provenance, review];
+  for (const value of publicValues) {
+    const serialized = JSON.stringify(value);
+    for (const sentinel of sentinels) assert.equal(serialized.includes(sentinel), false, sentinel);
+  }
+});
+
+test("privacy sentinels never escape attachment or unrelated-mail failure paths", () => {
+  const attachmentSecret = "ATTACHMENT_FAILURE_SECRET_aa11";
+  const attachmentFailure = run({
+    envelopes: [envelope({
+      attachmentHints: [{
+        role: "attachment",
+        filename: "private.txt",
+        content: attachmentSecret,
+      }],
+    })],
+  });
+  assert.equal(attachmentFailure.status, "message_bounds_exceeded");
+  assert.equal(JSON.stringify(attachmentFailure).includes(attachmentSecret), false);
+
+  const unrelatedSecret = "UNRELATED_FAILURE_SECRET_bb22";
+  const unrelatedBody = `Newsletter ${unrelatedSecret} https://mail.example.invalid/private`;
+  const unrelated = envelope({
+    providerMessageId: "gmail-unrelated-private",
+    id: "gmail-unrelated-private",
+    threadId: "thread-unrelated-private",
+    subject: "Newsletter",
+    bodyText: unrelatedBody,
+    bodyHtml: "<p>PRIVATE_HTML_FAILURE</p>",
+    inlineBodyBytes: Buffer.byteLength(unrelatedBody),
+  });
+  const result = run({ envelopes: [unrelated, envelope()] });
+  assert.equal(result.status, "origin_unproven");
+  assert.equal(result.discardedUnrelatedCount, 1);
+  assert.equal(JSON.stringify(result).includes(unrelatedSecret), false);
+  assert.equal(JSON.stringify(result).includes("https://mail.example.invalid/private"), false);
+});
+
+test("privacy-sensitive origin errors expose only finite codes and static messages", () => {
+  const sentinel = "Bearer NEVER_EXPOSE_THIS_TOKEN";
+  const base = createUnprovenTeamsMailOriginQueryContract();
+  let caught;
+  try {
+    normalizeTeamsMailOriginQueryContract({
+      ...base,
+      originState: "verified_microsoft_origin",
+      exactSenderAddress: sentinel,
+    });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught);
+  assert.equal(caught.code, "teams_mail_verified_origin_unavailable");
+  assert.equal(String(caught.message).includes(sentinel), false);
+});
+
+test("course identity fields remain hints and never become canonical course authority", () => {
+  const result = run({
+    candidate: semantic({
+      teamName: "Exact Looking Course Name",
+      channelName: "General",
+      courseHint: "Exact Looking Course Name",
+    }),
+  });
+  const candidate = result.reviewCandidate;
+  assert.equal(candidate.teamName, "Exact Looking Course Name");
+  assert.equal(candidate.channelName, "General");
+  assert.equal(candidate.courseHint, "Exact Looking Course Name");
+  for (const forbidden of [
+    "courseId",
+    "canonicalCourseId",
+    "courseIdentity",
+    "courseIdentityAuthority",
+    "courseMappingAuthorized",
+  ]) {
+    assert.equal(Object.hasOwn(candidate, forbidden), false, forbidden);
+  }
+});
+
+test("same delivery repeat is idempotent observation but cannot replay trusted authority", () => {
+  const first = run();
+  const second = run();
+  assert.equal(first.normalizedNotice.deliveryKey, second.normalizedNotice.deliveryKey);
+  assert.equal(fingerprintEmailSemanticCandidate(first.reviewCandidate), fingerprintEmailSemanticCandidate(second.reviewCandidate));
+  const decision = createEmailSemanticReviewDecision({
+    candidate: first.reviewCandidate,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user",
+    reviewedUnix: NOW + 10,
+  });
+  const trusted = resolveTrustedEmailSemanticReview({
+    candidate: second.reviewCandidate,
+    reviewDecisions: [decision],
+    authorityReadModel: null,
+    candidateProvenanceReadModel: null,
+  });
+  assert.equal(trusted.state, "teams_mail_trusted_authority_unavailable");
+  assert.equal(trusted.academicCorrelationAuthorized, false);
+});
+
+test("different forwarding wrapper cannot inherit an old Teams review", () => {
+  const first = run();
+  const decision = createEmailSemanticReviewDecision({
+    candidate: first.reviewCandidate,
+    decision: "approve",
+    scope: "academic_correlation",
+    reviewedBy: "fixture-user",
+    reviewedUnix: NOW + 10,
+  });
+  const wrappedBody = [
+    "---------- Forwarded message ----------",
+    "Microsoft Teams",
+    "You have missed activity in Microsoft Teams",
+    "Norwegian A1",
+    "General",
+    "Homework: complete exercises 4 and 5 before Monday.",
+  ].join("\n");
+  const wrappedEnvelope = envelope({
+    providerMessageId: "gmail-forwarded-copy",
+    id: "gmail-forwarded-copy",
+    threadId: "thread-forwarded-copy",
+    internetMessageId: "<forwarded-copy@example.invalid>",
+    subject: "Fwd: You have missed activity in Microsoft Teams",
+    bodyText: wrappedBody,
+    inlineBodyBytes: Buffer.byteLength(wrappedBody),
+  });
+  const second = run({
+    envelopes: [wrappedEnvelope],
+    selectedProviderMessageId: "gmail-forwarded-copy",
+  });
+  const resolution = resolveEmailSemanticReview({
+    candidate: second.reviewCandidate,
+    reviewDecisions: [decision],
+  });
+  assert.equal(resolution.academicCorrelationAuthorized, false);
+  assert.notEqual(resolution.state, "approved_for_correlation");
 });
