@@ -27,7 +27,7 @@ export function verifyReplay(dbPath, {
     } else {
       accessLease = acquireWorldStateReadLease(dbPath);
     }
-    db = openReplayDatabase(dbPath);
+    db = openReplayDatabase(dbPath, { readOnly: true });
     assertReplaySchema(db);
     assertNoActiveLocks(db);
     db.exec("BEGIN");
@@ -77,7 +77,7 @@ export function rebuildReplay(dbPath) {
       }
       throw cause;
     }
-    db = openReplayDatabase(dbPath);
+    db = openReplayDatabase(dbPath, { readOnly: false });
     assertReplaySchema(db);
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -458,9 +458,15 @@ function assertNoActiveLocks(db) {
   if (count !== 0) throw new ReplayError("Replay is blocked while ingestion locks are active", "replay_scope_locked");
 }
 
-function openReplayDatabase(dbPath) {
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+function openReplayDatabase(dbPath, { readOnly = false } = {}) {
+  const db = new DatabaseSync(dbPath, readOnly
+    ? { readOnly: true, timeout: 5_000 }
+    : undefined);
+  if (readOnly) {
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;");
+  } else {
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+  }
   return db;
 }
 
