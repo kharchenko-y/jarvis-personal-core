@@ -3,12 +3,7 @@ import {
   findEmailSemanticCandidateProvenance,
   normalizeEmailSemanticCandidateProvenanceRecord,
 } from "./email-semantic-candidate-provenance.js";
-import {
-  TEAMS_MAIL_CANDIDATE_FAMILY,
-  TEAMS_MAIL_CANDIDATE_PROVENANCE_VERSION,
-  findTeamsMailSemanticCandidateProvenance,
-  normalizeTeamsMailSemanticCandidateProvenanceRecord,
-} from "./teams-mail-semantic-candidate-provenance.js";
+import { TEAMS_MAIL_CANDIDATE_FAMILY } from "./teams-mail-semantic-candidate-provenance.js";
 import {
   normalizeEmailSemanticReviewDecision,
   resolveEmailSemanticReview,
@@ -25,14 +20,14 @@ export function createEmailSemanticReviewAuthorityEvent({
   recordedUnix,
 } = {}) {
   const decision = normalizeEmailSemanticReviewDecision(reviewDecision);
-  const provenance = normalizeCandidateProvenanceRecord(candidateProvenance);
-  assertDecisionProvenanceBinding(decision, provenance);
-  if (provenance.candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY && provenance.sourceOriginVerified !== true) {
+  if (decision.candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY) {
     throw invalid(
-      "Teams mail trusted review authority requires live-verified origin provenance",
-      "teams_mail_origin_unproven",
+      "Trusted Teams mail review authority is unavailable in TEAMS-1M-A",
+      "teams_mail_trusted_authority_unavailable",
     );
   }
+  const provenance = normalizeEmailSemanticCandidateProvenanceRecord(candidateProvenance);
+  assertDecisionProvenanceBinding(decision, provenance);
   const when = requiredUnix(recordedUnix, "recordedUnix");
   const reviewDecisionHash = sha256(canonicalJson(decision));
   const binding = Object.freeze({
@@ -142,6 +137,16 @@ export function resolveTrustedEmailSemanticReview({
   const pending = resolveEmailSemanticReview({ candidate, reviewDecisions: [] });
   const decisions = reviewDecisions.map(normalizeEmailSemanticReviewDecision);
 
+  if (pending.candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY) {
+    return trustedResolution(pending, {
+      state: "teams_mail_trusted_authority_unavailable",
+      decision: null,
+      authority: null,
+      provenanceVerified: false,
+      limitationCodes: ["teams_mail_trusted_authority_unavailable"],
+    });
+  }
+
   if (!isVerifiedAuthorityModel(authorityReadModel)) {
     return trustedResolution(pending, {
       state: "review_authority_unavailable",
@@ -219,7 +224,7 @@ export function resolveTrustedEmailSemanticReview({
     });
   }
 
-  const provenance = findCandidateProvenance({
+  const provenance = findEmailSemanticCandidateProvenance({
     provenanceReadModel: candidateProvenanceReadModel,
     candidateFamily: decision.candidateFamily,
     candidateKey: decision.candidateKey,
@@ -302,20 +307,6 @@ function trustedResolution(base, {
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
   });
-}
-
-function normalizeCandidateProvenanceRecord(value) {
-  if (value?.version === TEAMS_MAIL_CANDIDATE_PROVENANCE_VERSION) {
-    return normalizeTeamsMailSemanticCandidateProvenanceRecord(value);
-  }
-  return normalizeEmailSemanticCandidateProvenanceRecord(value);
-}
-
-function findCandidateProvenance(args) {
-  if (args.candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY) {
-    return findTeamsMailSemanticCandidateProvenance(args);
-  }
-  return findEmailSemanticCandidateProvenance(args);
 }
 
 function assertDecisionProvenanceBinding(decision, provenance) {
