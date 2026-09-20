@@ -459,9 +459,9 @@ function assertNoActiveLocks(db) {
 }
 
 function openReplayDatabase(dbPath, { readOnly = false } = {}) {
-  const db = new DatabaseSync(dbPath, readOnly
-    ? { readOnly: true, timeout: 5_000 }
-    : undefined);
+  const db = readOnly
+    ? new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 })
+    : new DatabaseSync(dbPath);
   if (readOnly) {
     db.exec("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;");
   } else {
