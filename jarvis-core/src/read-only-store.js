@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createBoundedMorningReadSession, BoundedReadSessionError } from "./academic/morning-shadow-materialization-read-session.js";
+import { acquireWorldStateReadLease, WorldStateOwnershipError } from "./world-state-access-ownership.js";
 
 export { BoundedReadSessionError };
 
@@ -24,8 +25,10 @@ export class ReadOnlyStoreError extends Error {
  */
 export function openReadOnlyStore(dbPath) {
   validatePath(dbPath);
+  let accessLease;
   let db;
   try {
+    accessLease = acquireWorldStateReadLease(dbPath);
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const schemaVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
@@ -36,7 +39,11 @@ export function openReadOnlyStore(dbPath) {
   } catch (cause) {
     try { db?.exec("ROLLBACK"); } catch { /* preserve bounded error */ }
     db?.close();
+    try { accessLease?.release(); } catch { /* preserve bounded error */ }
     if (cause instanceof ReadOnlyStoreError) throw cause;
+    if (cause instanceof WorldStateOwnershipError) {
+      throw new ReadOnlyStoreError("World State read is temporarily unavailable", "database_read_failed", cause);
+    }
     throw new ReadOnlyStoreError("Could not open World State read-only", "database_read_failed", cause);
   }
 
@@ -46,7 +53,11 @@ export function openReadOnlyStore(dbPath) {
     close() {
       if (closed) return;
       closed = true;
-      try { db.exec("COMMIT"); } finally { db.close(); }
+      try {
+        db.exec("COMMIT");
+      } finally {
+        try { db.close(); } finally { accessLease.release(); }
+      }
     },
     integrityCheck: () => db.prepare("PRAGMA integrity_check").get().integrity_check,
     createBoundedMorningReadSession({ plan, limits } = {}) {
