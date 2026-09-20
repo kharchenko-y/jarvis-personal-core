@@ -270,6 +270,50 @@ function describeCandidate(candidate) {
     });
   }
 
+  if (candidate.version === "teams-mail-semantic-candidate-v1" && typeof candidate.candidateKey === "string") {
+    if (candidate.bridge !== "mail_bridge"
+        || candidate.sourceSemanticFamily !== "teams-missed-activity-email-v1"
+        || !["unproven", "verified_microsoft_origin"].includes(candidate.originState)) {
+      throw invalid("Teams mail semantic candidate source binding is invalid", "email_semantic_candidate_authority_invalid");
+    }
+    return Object.freeze({
+      family: "teams_mail_semantic_candidate",
+      key: requiredKey(candidate.candidateKey, "candidateKey"),
+      maxScope: "academic_correlation",
+      fingerprintInput: Object.freeze({
+        family: "teams_mail_semantic_candidate",
+        version: candidate.version,
+        candidateKey: candidate.candidateKey,
+        normalizerIdentity: textOrNull(candidate.normalizerIdentity),
+        sourceSemanticFamily: candidate.sourceSemanticFamily,
+        bridge: candidate.bridge,
+        deliveryKey: textOrNull(candidate.deliveryKey),
+        noticeFingerprint: hashOrNull(candidate.noticeFingerprint),
+        internetMessageIdHash: hashOrNull(candidate.internetMessageIdHash),
+        receivedUnix: optionalUnix(candidate.receivedUnix),
+        publishedUnix: optionalUnix(candidate.publishedUnix),
+        originState: candidate.originState,
+        queryFamilyFingerprint: hashOrNull(candidate.queryFamilyFingerprint),
+        kind: textOrNull(candidate.kind),
+        title: textOrNull(candidate.title),
+        courseHint: textOrNull(candidate.courseHint),
+        teamName: textOrNull(candidate.teamName),
+        channelName: textOrNull(candidate.channelName),
+        dueUnix: optionalUnix(candidate.dueUnix),
+        startsUnix: optionalUnix(candidate.startsUnix),
+        endsUnix: optionalUnix(candidate.endsUnix),
+        location: textOrNull(candidate.location),
+        optional: candidate.optional === true,
+        evidenceHash: hashOrNull(candidate.evidenceHash),
+        sourceBodyHash: hashOrNull(candidate.sourceBodyHash),
+        teamsSignalKey: textOrNull(candidate.teamsSignalKey),
+        teamsSignalFingerprint: hashOrNull(candidate.teamsSignalFingerprint),
+        contentTrust: candidate.contentTrust,
+        instructionAuthority: candidate.instructionAuthority,
+      }),
+    });
+  }
+
   if (candidate.version === "academic-email-commitment-v1"
       && typeof candidate.candidateKey === "string" && COMMITMENT_KINDS.has(candidate.kind)) {
     return Object.freeze({
