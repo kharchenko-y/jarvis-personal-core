@@ -36,6 +36,7 @@ export function createTeamsMailSemanticCandidateProvenance({
     semanticObservationFingerprint: canonicalCandidate.semanticObservationFingerprint,
     pathIndependentOriginFingerprint: null,
     crossPathOriginIdentityStatus: "unproven",
+    independentOriginCorroborationAuthorized: false,
   });
   const provenanceEventKey = `teams-mail-candidate-provenance:${sha256(canonicalJson(binding)).slice(0, 48)}`;
   return Object.freeze({
@@ -74,6 +75,7 @@ export function normalizeTeamsMailSemanticCandidateProvenance(value) {
     "semanticObservationFingerprint",
     "pathIndependentOriginFingerprint",
     "crossPathOriginIdentityStatus",
+    "independentOriginCorroborationAuthorized",
     "provenanceEventKey",
     "recordedUnix",
     "provenanceTrust",
@@ -111,6 +113,10 @@ export function normalizeTeamsMailSemanticCandidateProvenance(value) {
     semanticObservationFingerprint: requiredHash(value.semanticObservationFingerprint, "semanticObservationFingerprint"),
     pathIndependentOriginFingerprint: requiredNull(value.pathIndependentOriginFingerprint, "pathIndependentOriginFingerprint"),
     crossPathOriginIdentityStatus: requiredExact(value.crossPathOriginIdentityStatus, "unproven", "crossPathOriginIdentityStatus"),
+    independentOriginCorroborationAuthorized: requiredFalse(
+      value.independentOriginCorroborationAuthorized,
+      "independentOriginCorroborationAuthorized",
+    ),
   });
   const expectedKey = `teams-mail-candidate-provenance:${sha256(canonicalJson(binding)).slice(0, 48)}`;
   if (value.provenanceEventKey !== expectedKey) {
@@ -243,6 +249,11 @@ function requiredNull(value, label) {
 function requiredExact(value, expected, label) {
   if (value !== expected) throw invalid(`${label} is invalid`);
   return value;
+}
+
+function requiredFalse(value, label) {
+  if (value !== false) throw invalid(`${label} must remain false in TEAMS-1M-A`);
+  return false;
 }
 
 function requiredText(value, max, label) {
