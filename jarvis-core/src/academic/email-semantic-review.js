@@ -273,7 +273,9 @@ function describeCandidate(candidate) {
   if (candidate.version === "teams-mail-semantic-candidate-v1" && typeof candidate.candidateKey === "string") {
     if (candidate.bridge !== "mail_bridge"
         || candidate.sourceSemanticFamily !== "teams-missed-activity-email-v1"
-        || !["unproven", "verified_microsoft_origin"].includes(candidate.originState)) {
+        || candidate.originState !== "unproven"
+        || candidate.pathIndependentOriginFingerprint !== null
+        || candidate.crossPathOriginIdentityStatus !== "unproven") {
       throw invalid("Teams mail semantic candidate source binding is invalid", "email_semantic_candidate_authority_invalid");
     }
     return Object.freeze({
@@ -294,7 +296,9 @@ function describeCandidate(candidate) {
         publishedUnix: optionalUnix(candidate.publishedUnix),
         originState: candidate.originState,
         queryFamilyFingerprint: hashOrNull(candidate.queryFamilyFingerprint),
-        semanticOriginFingerprint: hashOrNull(candidate.semanticOriginFingerprint),
+        semanticObservationFingerprint: hashOrNull(candidate.semanticObservationFingerprint),
+        pathIndependentOriginFingerprint: candidate.pathIndependentOriginFingerprint,
+        crossPathOriginIdentityStatus: candidate.crossPathOriginIdentityStatus,
         kind: textOrNull(candidate.kind),
         title: textOrNull(candidate.title),
         courseHint: textOrNull(candidate.courseHint),
@@ -317,6 +321,22 @@ function describeCandidate(candidate) {
 
   if (candidate.version === "academic-email-commitment-v1"
       && typeof candidate.candidateKey === "string" && COMMITMENT_KINDS.has(candidate.kind)) {
+    for (const teamsOnlyField of [
+      "bridge",
+      "sourceSemanticFamily",
+      "deliveryKey",
+      "noticeFingerprint",
+      "teamsSignalKey",
+      "teamsSignalFingerprint",
+      "originState",
+      "queryFamilyFingerprint",
+      "semanticObservationFingerprint",
+      "crossPathOriginIdentityStatus",
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(candidate, teamsOnlyField)) {
+        throw invalid("Cross-family Teams candidate relabeling is forbidden", "email_semantic_candidate_family_mismatch");
+      }
+    }
     return Object.freeze({
       family: "academic_email_commitment",
       key: requiredKey(candidate.candidateKey, "candidateKey"),
