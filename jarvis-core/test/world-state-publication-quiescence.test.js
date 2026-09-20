@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { durableNonGmailDigest } from "../src/academic/gmail-readonly-stage-digest.js";
+import { verifyGmailReadonlyWorldState } from "../src/academic/gmail-readonly-world-state-verifier.js";
+import { executeGmailReadonlyProductionPromotion } from "../src/academic/gmail-readonly-production-promotion.js";
+import { executeGoogleCalendarProductionPromotion } from "../src/academic/google-calendar-production-promotion.js";
+import { openReadOnlySnapshotGuard } from "../src/read-only-snapshot-guard.js";
+import { openReadOnlyStore } from "../src/read-only-store.js";
+import { verifyReplay } from "../src/replay.js";
+import { openStore } from "../src/store.js";
+import {
+  abortWorldStatePublication,
+  acquireWorldStateOwnership,
+  completeWorldStatePublication,
+  establishWorldStatePublicationBarrier,
+  inspectWorldStateAccess,
+  releaseWorldStateOwnership,
+} from "../src/world-state-access-ownership.js";
+
+test("publication barrier denies new true readers and expanded direct Gmail readers", async (t) => {
+  const fixture = createFixture(t, "deny-readers");
+  const owner = own(fixture, 100);
+  const barrier = await readyBarrier(fixture, owner);
+
+  assert.throws(() => openReadOnlyStore(fixture.dbPath), { code: "database_read_failed" });
+  assert.throws(() => openReadOnlySnapshotGuard(fixture.dbPath), { code: "database_read_failed" });
+  assert.throws(() => durableNonGmailDigest(fixture.dbPath), { code: "publication_barrier_active" });
+  assert.throws(
+    () => verifyGmailReadonlyWorldState({ dbPath: fixture.dbPath, account: "gmail.test" }),
+    { code: "publication_barrier_active" },
+  );
+
+  await abortWorldStatePublication({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    publicationBarrierId: barrier.barrierId,
+    inspectGeneration: replayInspector,
+  });
+  releaseWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest,
+  });
+});
+
+test("existing reader prevents publication until deterministic bounded refusal without force-close or deletion", async (t) => {
+  const fixture = createFixture(t, "bounded-quiescence");
+  const owner = own(fixture, 200);
+  const reader = openReadOnlyStore(fixture.dbPath);
+
+  const accessDir = `${fixture.dbPath}.acq-access`;
+  const leasesDir = path.join(accessDir, "leases");
+  const leaseName = fs.readdirSync(leasesDir).find((name) => name.startsWith("read-"));
+  const leasePath = path.join(leasesDir, leaseName);
+  const leaseRecord = JSON.parse(fs.readFileSync(leasePath, "utf8"));
+  leaseRecord.acquiredAtUnix = 0;
+  fs.writeFileSync(leasePath, `${JSON.stringify(leaseRecord)}\n`);
+
+  let clock = 0;
+  await assert.rejects(
+    establishWorldStatePublicationBarrier({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      inspectGeneration: replayInspector,
+      maxWaitMs: 5_000,
+      nowMs: () => clock,
+      wait: async (milliseconds) => { clock += milliseconds; },
+    }),
+    { code: "publication_quiescence_unavailable" },
+  );
+
+  assert.equal(fs.existsSync(leasePath), true, "old lease must not be reclaimed by age");
+  assert.equal(reader.integrityCheck(), "ok", "reader must not be force-closed");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  reader.close();
+
+  releaseWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest,
+  });
+});
+
+test("verified publication advances owned generation before barrier release", async (t) => {
+  const fixture = createFixture(t, "generation");
+  const owner = own(fixture, 300);
+  const barrier = await readyBarrier(fixture, owner);
+
+  const completed = await completeWorldStatePublication({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    publicationBarrierId: barrier.barrierId,
+    nextReplayDigest: fixture.digest,
+    inspectGeneration: replayInspector,
+  });
+  assert.equal(completed.generation, 1);
+
+  const state = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(state.owner.generation, 1);
+  assert.equal(state.owner.expectedReplayDigest, fixture.digest);
+  assert.equal(state.publication, null);
+
+  releaseWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest,
+  });
+});
+
+test("generation mismatch under a barrier remains fail-closed recovery_required", async (t) => {
+  const fixture = createFixture(t, "generation-mismatch");
+  const owner = own(fixture, 400);
+  const otherDigest = "f".repeat(64) === fixture.digest ? "e".repeat(64) : "f".repeat(64);
+
+  await assert.rejects(
+    establishWorldStatePublicationBarrier({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      inspectGeneration: async () => ({ matched: true, actualDigest: otherDigest }),
+      maxWaitMs: 0,
+    }),
+    { code: "recovery_required" },
+  );
+
+  const state = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(state.owner.ownerId, owner.ownerId);
+  assert.equal(state.publication.state, "acquiring");
+});
+
+test("Calendar and Gmail promotion cannot bypass an active owner without exact proof and ready barrier", (t) => {
+  const fixture = createFixture(t, "promotion-proof");
+  const owner = own(fixture, 500);
+  const calendarManifest = createCalendarManifest(fixture);
+  const gmailManifest = createGmailManifest(fixture);
+
+  assert.throws(
+    () => executeGoogleCalendarProductionPromotion({ promotionManifestPath: calendarManifest }),
+    { code: "owner_proof_invalid" },
+  );
+  assert.throws(
+    () => executeGmailReadonlyProductionPromotion({ promotionManifestPath: gmailManifest }),
+    { code: "owner_proof_invalid" },
+  );
+
+  assert.throws(
+    () => executeGoogleCalendarProductionPromotion({
+      promotionManifestPath: calendarManifest,
+      ownerProof: owner.ownerProof,
+    }),
+    { code: "publication_barrier_required" },
+  );
+  assert.throws(
+    () => executeGmailReadonlyProductionPromotion({
+      promotionManifestPath: gmailManifest,
+      ownerProof: owner.ownerProof,
+    }),
+    { code: "publication_barrier_required" },
+  );
+
+  releaseWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest,
+  });
+});
+
+test("MCP remains directly free of ownership, acquisition and provider imports", () => {
+  const core = path.join(import.meta.dirname, "..", "src");
+  const mcpDir = path.join(core, "mcp");
+  for (const name of [
+    "academic-refresh-contract.js",
+    "academic-refresh-config.js",
+    "academic-refresh-runtime.js",
+    "academic-refresh-worker.js",
+    "academic-refresh-server.js",
+  ]) {
+    const source = fs.readFileSync(path.join(mcpDir, name), "utf8");
+    assert.doesNotMatch(source, /world-state-access-ownership/);
+    assert.doesNotMatch(source, /academic-acquisition/i);
+    assert.doesNotMatch(source, /connectors\//);
+  }
+  const ownership = fs.readFileSync(path.join(core, "world-state-access-ownership.js"), "utf8");
+  assert.doesNotMatch(ownership, /connectors\//);
+  assert.doesNotMatch(ownership, /oauth/i);
+  assert.doesNotMatch(ownership, /mcp\//i);
+
+  const localGate = fs.readFileSync(
+    path.join(import.meta.dirname, "..", "..", "scripts", "gates", "local-world-state.mjs"),
+    "utf8",
+  );
+  assert.match(localGate, /acquireWorldStateReadLease/);
+});
+
+async function readyBarrier(fixture, owner) {
+  return establishWorldStatePublicationBarrier({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
+  });
+}
+
+function replayInspector({ dbPath, ownerProof, publicationBarrierId }) {
+  return verifyReplay(dbPath, { ownerProof, publicationBarrierId });
+}
+
+function createFixture(t, label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jarvis-acq1a-pub-${label}-`));
+  const dbPath = path.join(dir, "world-state.sqlite");
+  const store = openStore(dbPath);
+  store.close();
+  const replay = verifyReplay(dbPath);
+  assert.equal(replay.matched, true);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return { dir, dbPath, digest: replay.actualDigest };
+}
+
+function own(fixture, nowUnix) {
+  return acquireWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    initialReplayDigest: fixture.digest,
+    nowUnix,
+  });
+}
+
+function createCalendarManifest(fixture) {
+  const paths = artifactPaths(fixture, "calendar");
+  touchArtifacts(paths);
+  const digest = "a".repeat(64);
+  const manifest = {
+    version: "google-calendar-production-promotion-v1",
+    schemaVersion: 3,
+    account: "default",
+    sourcePath: fixture.dbPath,
+    stagePath: paths.stage,
+    stageManifestPath: paths.stageManifest,
+    backupPath: paths.backup,
+    candidatePath: paths.candidate,
+    originalArchivePath: paths.archive,
+    failedCandidatePath: paths.failed,
+    sourceExpectedDigest: digest,
+    sourceActualDigest: digest,
+    stageExpectedDigest: digest,
+    stageActualDigest: digest,
+    backupExpectedDigest: digest,
+    backupActualDigest: digest,
+    candidateExpectedDigest: digest,
+    candidateActualDigest: digest,
+    nonCalendarDigest: digest,
+  };
+  fs.writeFileSync(paths.manifest, JSON.stringify(manifest));
+  return paths.manifest;
+}
+
+function createGmailManifest(fixture) {
+  const paths = artifactPaths(fixture, "gmail");
+  touchArtifacts(paths);
+  const digest = "b".repeat(64);
+  const manifest = {
+    version: "gmail-readonly-production-promotion-v1",
+    schemaVersion: 3,
+    account: "gmail.test",
+    sourcePath: fixture.dbPath,
+    stagePath: paths.stage,
+    stageManifestPath: paths.stageManifest,
+    backupPath: paths.backup,
+    candidatePath: paths.candidate,
+    originalArchivePath: paths.archive,
+    failedCandidatePath: paths.failed,
+    sourceExpectedDigest: digest,
+    sourceActualDigest: digest,
+    stageExpectedDigest: digest,
+    stageActualDigest: digest,
+    backupExpectedDigest: digest,
+    backupActualDigest: digest,
+    candidateExpectedDigest: digest,
+    candidateActualDigest: digest,
+    nonGmailDigest: digest,
+    gmailEvidenceDigest: digest,
+    entityCount: 0,
+    receiptCount: 0,
+    healthCount: 0,
+    healthState: "healthy",
+    zeroMatchingMessages: true,
+  };
+  fs.writeFileSync(paths.manifest, JSON.stringify(manifest));
+  return paths.manifest;
+}
+
+function artifactPaths(fixture, name) {
+  return {
+    stage: path.join(fixture.dir, `${name}-stage.sqlite`),
+    stageManifest: path.join(fixture.dir, `${name}-stage.json`),
+    backup: path.join(fixture.dir, `${name}-backup.sqlite`),
+    candidate: path.join(fixture.dir, `${name}-candidate.sqlite`),
+    archive: path.join(fixture.dir, `${name}-archive.sqlite`),
+    failed: path.join(fixture.dir, `${name}-failed.sqlite`),
+    manifest: path.join(fixture.dir, `${name}-promotion.json`),
+  };
+}
+
+function touchArtifacts(paths) {
+  fs.writeFileSync(paths.stage, "");
+  fs.writeFileSync(paths.stageManifest, "{}");
+  fs.writeFileSync(paths.backup, "");
+  fs.writeFileSync(paths.candidate, "");
+}
