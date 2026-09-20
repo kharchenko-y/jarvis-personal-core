@@ -156,6 +156,14 @@ export function evaluateTeamsMailSemanticIntake({
 
   for (const raw of envelopes) {
     const envelope = normalizeTransientEnvelope(raw);
+    if (envelope.bodyText.length > normalizedContract.bounds.maxNormalizedBodyChars
+        || envelope.inlineBodyBytes > normalizedContract.bounds.maxRawInlineMessageBytes) {
+      return outcome(normalizedContract, "message_bounds_exceeded", {
+        candidateMessages: envelopes.length,
+        selectedMessages: envelope.providerMessageId === selectedId ? 1 : 0,
+        discardedUnrelatedCount,
+      });
+    }
     const recognized = recognizeTeamsMissedActivityEmail(envelope).recognized;
     if (!recognized) {
       discardedUnrelatedCount += 1;
@@ -269,6 +277,17 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     sourceBodyHash: normalizedNotice.sourceBodyHash,
   };
   const candidateKey = `teams-mail-semantic:${sha256(identity).slice(0, 48)}`;
+  const semanticOriginFingerprint = sha256({
+    kind: semantic.kind,
+    title: semantic.title,
+    courseHint: semantic.courseHint,
+    dueUnix: semantic.dueUnix,
+    startsUnix: semantic.startsUnix,
+    endsUnix: semantic.endsUnix,
+    location: semantic.location,
+    optional: semantic.optional,
+    evidenceHash: normalizedNotice.evidenceHash,
+  });
   const normalizerIdentity = `teams-mail-normalized:${sha256({
     noticeFingerprint: normalizedNotice.noticeFingerprint,
     teamsSignalKey: normalizedNotice.teamsSignal.signalKey,
@@ -288,6 +307,7 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     publishedUnix: normalizedNotice.teamsSignal.publishedUnix,
     originState: contract.originQueryContract.originState,
     queryFamilyFingerprint: contract.originQueryContract.queryFamilyFingerprint,
+    semanticOriginFingerprint,
     kind: semantic.kind,
     title: semantic.title,
     courseHint: semantic.courseHint,
