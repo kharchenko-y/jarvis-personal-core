@@ -14,16 +14,21 @@ export const TEAMS_MAIL_SEMANTIC_INTAKE_BOUNDS = Object.freeze({
   maxCandidateMessagesPerPoll: 20,
   maxSelectedMessagesPerOperatorProof: 1,
   maxNormalizedBodyChars: 64 * 1024,
-  maxRawInlineMessageBytes: 256 * 1024,
-  maxMimeParts: 64,
-  maxMimeDepth: 8,
   maxWindowSeconds: 7 * 86_400,
-  attachmentsDownloaded: 0,
-  genericPaginationExpansionAuthorized: false,
   coordinatorRetryLoopAuthorized: false,
 });
 
-const ORIGIN_STATES = new Set(["unproven", "verified_microsoft_origin"]);
+export const TEAMS_MAIL_UPSTREAM_ACQUISITION_REQUIREMENTS = Object.freeze({
+  version: "teams-mail-upstream-acquisition-requirements-v1",
+  proofStatus: "required_upstream_not_proven_by_semantic_intake",
+  maxRawInlineMessageBytes: 256 * 1024,
+  maxMimeParts: 64,
+  maxMimeDepth: 8,
+  attachmentsDownloaded: 0,
+  genericPaginationExpansionAuthorized: false,
+});
+
+const ORIGIN_STATES = new Set(["unproven"]);
 const SEMANTIC_KINDS = new Set([
   "homework",
   "required_action",
@@ -59,8 +64,29 @@ export function createUnprovenTeamsMailOriginQueryContract() {
 }
 
 export function normalizeTeamsMailOriginQueryContract(value) {
-  if (!plain(value) || value.version !== TEAMS_MAIL_ORIGIN_QUERY_CONTRACT_VERSION) {
+  if (!plainAuthorityObject(value)) {
     throw invalid("Teams mail origin/query contract is invalid", "query_contract_unproven");
+  }
+  requireOwnFields(value, [
+    "version",
+    "originState",
+    "exactSenderAddress",
+    "exactSenderDomain",
+    "subjectTemplateFamily",
+    "queryFamilyVersion",
+    "queryFamilyId",
+    "gmailQuery",
+    "maxWindowSeconds",
+    "maxCandidateMessages",
+    "verificationEvidenceHash",
+    "queryFamilyFingerprint",
+    "contractFingerprint",
+  ], "query_contract_unproven");
+  if (value.originState === "verified_microsoft_origin") {
+    throw invalid(
+      "Verified Microsoft origin is unavailable in the offline Teams mail foundation",
+      "teams_mail_verified_origin_unavailable",
+    );
   }
   const originState = enumValue(value.originState, ORIGIN_STATES, "originState", "query_contract_unproven");
   const exactSenderAddress = optionalText(value.exactSenderAddress, 600, "exactSenderAddress");
@@ -73,24 +99,14 @@ export function normalizeTeamsMailOriginQueryContract(value) {
   const maxCandidateMessages = boundedInteger(value.maxCandidateMessages, 1, TEAMS_MAIL_SEMANTIC_INTAKE_BOUNDS.maxCandidateMessagesPerPoll, "maxCandidateMessages");
   const verificationEvidenceHash = optionalHash(value.verificationEvidenceHash, "verificationEvidenceHash");
 
-  if (originState === "verified_microsoft_origin") {
-    if (!exactSenderAddress || !exactSenderDomain || !subjectTemplateFamily || !gmailQuery || !verificationEvidenceHash) {
-      throw invalid("Verified Teams mail origin requires exact live-proof bindings", "query_contract_unproven");
-    }
-    if (!exactSenderAddress.toLocaleLowerCase("en-US").endsWith(`@${exactSenderDomain}`)) {
-      throw invalid("Verified sender address/domain binding is inconsistent", "query_contract_unproven");
-    }
-    if (!/\bfrom\s*:/i.test(gmailQuery) || !/\bsubject\s*:/i.test(gmailQuery)) {
-      throw invalid("Verified Teams mail query must bind sender and subject", "query_contract_unproven");
-    }
-    if (normalizeText(gmailQuery).toLocaleLowerCase("en-US") === "subject:(microsoft teams)") {
-      throw invalid("Broad Microsoft Teams subject query is not a semantic production contract", "query_contract_unproven");
-    }
-  } else if (exactSenderAddress || exactSenderDomain || subjectTemplateFamily || gmailQuery || verificationEvidenceHash) {
-    throw invalid("Unproven origin contract cannot carry verified origin/query material", "query_contract_unproven");
+  if (exactSenderAddress || exactSenderDomain || subjectTemplateFamily || gmailQuery || verificationEvidenceHash) {
+    throw invalid(
+      "Offline unproven origin contract cannot carry live-proof origin/query material",
+      "query_contract_unproven",
+    );
   }
 
-  return finalizeOriginQueryContract({
+  const normalized = finalizeOriginQueryContract({
     version: TEAMS_MAIL_ORIGIN_QUERY_CONTRACT_VERSION,
     originState,
     exactSenderAddress,
@@ -103,6 +119,11 @@ export function normalizeTeamsMailOriginQueryContract(value) {
     maxCandidateMessages,
     verificationEvidenceHash,
   });
+  if (value.queryFamilyFingerprint !== normalized.queryFamilyFingerprint
+      || value.contractFingerprint !== normalized.contractFingerprint) {
+    throw invalid("Teams mail origin/query contract fingerprint is invalid", "query_contract_unproven");
+  }
+  return normalized;
 }
 
 export function buildTeamsMailSemanticIntakeContract({ originQueryContract } = {}) {
@@ -128,6 +149,7 @@ export function buildTeamsMailSemanticIntakeContract({ originQueryContract } = {
     worldStatePublicationAuthorized: false,
     liveProviderReadAuthorized: false,
     bounds: TEAMS_MAIL_SEMANTIC_INTAKE_BOUNDS,
+    upstreamAcquisitionRequirements: TEAMS_MAIL_UPSTREAM_ACQUISITION_REQUIREMENTS,
     originQueryContract: origin,
   };
   return Object.freeze({
@@ -153,15 +175,16 @@ export function evaluateTeamsMailSemanticIntake({
   }
   const selectedId = requiredText(selectedProviderMessageId, 512, "selectedProviderMessageId");
   let selected = null;
+  let selectedIdentityCount = 0;
   let discardedUnrelatedCount = 0;
 
   for (const raw of envelopes) {
     const envelope = normalizeTransientEnvelope(raw);
-    if (envelope.bodyText.length > normalizedContract.bounds.maxNormalizedBodyChars
-        || envelope.inlineBodyBytes > normalizedContract.bounds.maxRawInlineMessageBytes) {
+    if (envelope.providerMessageId === selectedId) selectedIdentityCount += 1;
+    if (envelope.bodyText.length > normalizedContract.bounds.maxNormalizedBodyChars) {
       return outcome(normalizedContract, "message_bounds_exceeded", {
         candidateMessages: envelopes.length,
-        selectedMessages: envelope.providerMessageId === selectedId ? 1 : 0,
+        selectedMessages: selectedIdentityCount,
         discardedUnrelatedCount,
       });
     }
@@ -171,6 +194,14 @@ export function evaluateTeamsMailSemanticIntake({
       continue;
     }
     if (envelope.providerMessageId === selectedId) selected = envelope;
+  }
+
+  if (selectedIdentityCount > normalizedContract.bounds.maxSelectedMessagesPerOperatorProof) {
+    return outcome(normalizedContract, "duplicate_selected_provider_message", {
+      candidateMessages: envelopes.length,
+      selectedMessages: selectedIdentityCount,
+      discardedUnrelatedCount,
+    });
   }
 
   if (!selected) {
@@ -189,14 +220,6 @@ export function evaluateTeamsMailSemanticIntake({
       discardedUnrelatedCount,
     });
   }
-  if (selected.bodyText.length > normalizedContract.bounds.maxNormalizedBodyChars
-      || selected.inlineBodyBytes > normalizedContract.bounds.maxRawInlineMessageBytes) {
-    return outcome(normalizedContract, "message_bounds_exceeded", {
-      candidateMessages: envelopes.length,
-      selectedMessages: 1,
-      discardedUnrelatedCount,
-    });
-  }
   if (selected.attachmentHints.length !== 0) {
     return outcome(normalizedContract, "message_bounds_exceeded", {
       candidateMessages: envelopes.length,
@@ -205,7 +228,7 @@ export function evaluateTeamsMailSemanticIntake({
     });
   }
 
-  const originStatus = evaluateOrigin(normalizedContract.originQueryContract, selected);
+  const originStatus = "unproven";
   const semanticInput = normalizeSemanticInput(semantic);
   let normalizedNotice;
   try {
@@ -278,7 +301,7 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     sourceBodyHash: normalizedNotice.sourceBodyHash,
   };
   const candidateKey = `teams-mail-semantic:${sha256(identity).slice(0, 48)}`;
-  const semanticOriginFingerprint = sha256({
+  const semanticObservationFingerprint = sha256({
     kind: semantic.kind,
     title: semantic.title,
     courseHint: semantic.courseHint,
@@ -308,7 +331,9 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     publishedUnix: normalizedNotice.teamsSignal.publishedUnix,
     originState: contract.originQueryContract.originState,
     queryFamilyFingerprint: contract.originQueryContract.queryFamilyFingerprint,
-    semanticOriginFingerprint,
+    semanticObservationFingerprint,
+    pathIndependentOriginFingerprint: null,
+    crossPathOriginIdentityStatus: "unproven",
     kind: semantic.kind,
     title: semantic.title,
     courseHint: semantic.courseHint,
@@ -438,7 +463,6 @@ function normalizeTransientEnvelope(value) {
   if (typeof value.bodyText !== "string") throw invalid("Gmail envelope body text is invalid", "candidate_invalid");
   const bodyHtml = value.bodyHtml === null || value.bodyHtml === undefined ? null : String(value.bodyHtml);
   const bodyCoverage = requiredText(value.bodyCoverage, 80, "bodyCoverage");
-  const inlineBodyBytes = boundedInteger(value.inlineBodyBytes, 0, Number.MAX_SAFE_INTEGER, "inlineBodyBytes");
   const attachmentHints = Array.isArray(value.attachmentHints) ? value.attachmentHints : [];
   const matchedQueryFamilyIds = Array.isArray(value.matchedQueryFamilyIds) ? value.matchedQueryFamilyIds : [];
   return Object.freeze({
@@ -453,25 +477,41 @@ function normalizeTransientEnvelope(value) {
     bodyText: value.bodyText,
     bodyHtml,
     bodyCoverage,
-    inlineBodyBytes,
     attachmentHints: Object.freeze([...attachmentHints]),
     matchedQueryFamilyIds: Object.freeze([...matchedQueryFamilyIds]),
   });
 }
 
-function evaluateOrigin(contract, envelope) {
-  if (contract.originState !== "verified_microsoft_origin") return "unproven";
-  if (!envelope.matchedQueryFamilyIds.includes(contract.queryFamilyId)) return "unproven";
-  const sender = parseSender(envelope.from);
-  if (sender.address !== contract.exactSenderAddress || sender.domain !== contract.exactSenderDomain) return "unproven";
-  const subject = normalizeText(envelope.subject).toLocaleLowerCase("en-US");
-  if (!subject.includes(contract.subjectTemplateFamily.toLocaleLowerCase("en-US"))) return "unproven";
-  return "verified_microsoft_origin";
-}
-
 function normalizeIntakeContract(value) {
-  if (!plain(value)
-      || value.version !== TEAMS_MAIL_SEMANTIC_INTAKE_VERSION
+  if (!plainAuthorityObject(value)) {
+    throw invalid("Teams mail semantic intake is not authorized by the closed contract", "semantic_intake_not_authorized");
+  }
+  requireOwnFields(value, [
+    "version",
+    "operation",
+    "providerCapability",
+    "semanticFamily",
+    "genericGmailSemanticIngestionAuthorized",
+    "unrelatedMailAdmissible",
+    "attachmentsAllowed",
+    "rawBodyPersistenceAuthorized",
+    "rawHtmlPersistenceAuthorized",
+    "rawHeadersPersistenceAuthorized",
+    "genericUrlPersistenceAuthorized",
+    "contentTrust",
+    "instructionAuthority",
+    "externalWriteAuthorized",
+    "taskCreationAuthorized",
+    "absenceClaimAllowed",
+    "teamsAbsenceClaimAllowed",
+    "worldStatePublicationAuthorized",
+    "liveProviderReadAuthorized",
+    "bounds",
+    "upstreamAcquisitionRequirements",
+    "originQueryContract",
+    "contractFingerprint",
+  ], "semantic_intake_not_authorized");
+  if (value.version !== TEAMS_MAIL_SEMANTIC_INTAKE_VERSION
       || value.operation !== TEAMS_MAIL_SEMANTIC_OPERATION
       || value.providerCapability !== "gmail.readonly"
       || value.semanticFamily !== "teams-missed-activity-email-v1"
@@ -486,7 +526,8 @@ function normalizeIntakeContract(value) {
       || value.absenceClaimAllowed !== false
       || value.teamsAbsenceClaimAllowed !== false
       || value.worldStatePublicationAuthorized !== false
-      || value.liveProviderReadAuthorized !== false) {
+      || value.liveProviderReadAuthorized !== false
+      || value.upstreamAcquisitionRequirements !== TEAMS_MAIL_UPSTREAM_ACQUISITION_REQUIREMENTS) {
     throw invalid("Teams mail semantic intake is not authorized by the closed contract", "semantic_intake_not_authorized");
   }
   const originQueryContract = normalizeTeamsMailOriginQueryContract(value.originQueryContract);
@@ -552,6 +593,20 @@ function parseSender(value) {
 
 function plain(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function plainAuthorityObject(value) {
+  if (!plain(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function requireOwnFields(value, fields, code) {
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(value, field)) {
+      throw invalid(`Teams mail contract field ${field} must be an own property`, code);
+    }
+  }
 }
 
 function requiredExact(value, expected, label) {
