@@ -242,6 +242,7 @@ test("fixture 12: different delivery wrappers can preserve one underlying academ
   assert.equal(compareTeamsMissedActivityIdentity(first.normalizedNotice, second.normalizedNotice), "same_academic_change");
   assert.equal(first.reviewCandidate.crossPathOriginIdentityStatus, "unproven");
   assert.equal(first.reviewCandidate.pathIndependentOriginFingerprint, null);
+  assert.equal(first.reviewCandidate.independentOriginCorroborationAuthorized, false);
   assert.match(first.reviewCandidate.semanticObservationFingerprint, /^[a-f0-9]{64}$/);
 });
 
@@ -702,6 +703,7 @@ test("mail observation fingerprint is explicitly not a path-independent Teams or
   assert.match(result.reviewCandidate.semanticObservationFingerprint, /^[a-f0-9]{64}$/);
   assert.equal(result.reviewCandidate.pathIndependentOriginFingerprint, null);
   assert.equal(result.reviewCandidate.crossPathOriginIdentityStatus, "unproven");
+  assert.equal(result.reviewCandidate.independentOriginCorroborationAuthorized, false);
   const provenance = createTeamsMailSemanticCandidateProvenance({
     candidate: result.reviewCandidate,
     normalizedNotice: result.normalizedNotice,
@@ -710,6 +712,7 @@ test("mail observation fingerprint is explicitly not a path-independent Teams or
   assert.equal(provenance.semanticObservationFingerprint, result.reviewCandidate.semanticObservationFingerprint);
   assert.equal(provenance.pathIndependentOriginFingerprint, null);
   assert.equal(provenance.crossPathOriginIdentityStatus, "unproven");
+  assert.equal(provenance.independentOriginCorroborationAuthorized, false);
 });
 
 test("stale-review matrix rejects meaningful Teams candidate mutations", () => {
@@ -1089,5 +1092,13 @@ test("authority-event normalization cannot manufacture Teams or unknown-family t
       candidateFamily: "future_email_family",
     }),
     (error) => error.code === "invalid_email_semantic_review_authority_family",
+  );
+});
+
+
+test("malformed non-array attachment hints fail closed instead of becoming empty", () => {
+  assert.throws(
+    () => run({ envelopes: [envelope({ attachmentHints: "not-an-array" })] }),
+    (error) => error.code === "candidate_invalid",
   );
 });
