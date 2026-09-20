@@ -28,10 +28,10 @@ test("publication barrier denies new true readers and expanded direct Gmail read
 
   assert.throws(() => openReadOnlyStore(fixture.dbPath), { code: "database_read_failed" });
   assert.throws(() => openReadOnlySnapshotGuard(fixture.dbPath), { code: "database_read_failed" });
-  assert.throws(() => durableNonGmailDigest(fixture.dbPath), { code: "publication_barrier_active" });
+  assert.throws(() => durableNonGmailDigest(fixture.dbPath), { code: "non_gmail_digest_failed" });
   assert.throws(
     () => verifyGmailReadonlyWorldState({ dbPath: fixture.dbPath, account: "gmail.test" }),
-    { code: "publication_barrier_active" },
+    { code: "gmail_world_state_read_failed" },
   );
 
   await abortWorldStatePublication({
