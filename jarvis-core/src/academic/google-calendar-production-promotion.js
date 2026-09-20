@@ -4,6 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import { createVerifiedSnapshot } from "../backup.js";
 import { canonicalJson, sha256 } from "../canonical.js";
 import { verifyReplay } from "../replay.js";
+import {
+  acquireWorldStateReadLease,
+  assertWorldStateOwnerProofOrUnowned,
+  assertWorldStatePublicationInspection,
+  assertWorldStatePublicationReady,
+  WorldStateOwnershipError,
+} from "../world-state-access-ownership.js";
 import { verifyGoogleCalendarStageAfterExecution } from "./google-calendar-stage.js";
 
 export const GOOGLE_CALENDAR_PROMOTION_VERSION = "google-calendar-production-promotion-v1";
@@ -56,6 +63,7 @@ export async function prepareGoogleCalendarProductionPromotion({
   promotionManifestPath = null,
   account = "default",
   nowUnix = Math.floor(Date.now() / 1000),
+  ownerProof = null,
 } = {}) {
   const paths = normalizePreparationPaths({
     sourcePath,
@@ -67,6 +75,7 @@ export async function prepareGoogleCalendarProductionPromotion({
     nowUnix,
   });
   validateAccount(account);
+  requirePromotionOwnership(paths.sourcePath, ownerProof, null, false);
   if (!Number.isInteger(nowUnix) || nowUnix < 0) {
     throw new GoogleCalendarPromotionError("Promotion preparation time is invalid", "invalid_promotion_time");
   }
@@ -98,8 +107,18 @@ export async function prepareGoogleCalendarProductionPromotion({
     throw new GoogleCalendarPromotionError("Stage modified non-Calendar durable state", "non_calendar_state_changed");
   }
 
-  const backup = await createVerifiedSnapshot({ sourcePath: paths.sourcePath, targetPath: paths.backupPath, replace: false });
-  const candidate = await createVerifiedSnapshot({ sourcePath: paths.stagePath, targetPath: paths.candidatePath, replace: false });
+  const backup = await createVerifiedSnapshot({
+    sourcePath: paths.sourcePath,
+    targetPath: paths.backupPath,
+    replace: false,
+    ownerProof,
+  });
+  const candidate = await createVerifiedSnapshot({
+    sourcePath: paths.stagePath,
+    targetPath: paths.candidatePath,
+    replace: false,
+    ownerProof,
+  });
   const backupReplay = requireMatchedReplay(paths.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(paths.candidatePath, "candidate_replay_mismatch");
   requireReplayEqual(sourceReplay, backupReplay, "backup_source_digest_mismatch");
@@ -169,12 +188,25 @@ export async function prepareGoogleCalendarProductionPromotion({
   });
 }
 
-export function executeGoogleCalendarProductionPromotion({ promotionManifestPath } = {}) {
+export function executeGoogleCalendarProductionPromotion({
+  promotionManifestPath,
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
   const manifestPath = normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath");
   const manifest = readPromotionManifest(manifestPath);
   validateManifestFiles(manifest);
+  const ownership = requirePromotionOwnership(
+    manifest.sourcePath,
+    ownerProof,
+    publicationBarrierId,
+    true,
+  );
+  const sourceAccess = ownership.owned
+    ? { ownerProof, publicationBarrierId }
+    : {};
 
-  const sourceReplay = requireMatchedReplay(manifest.sourcePath, "source_replay_mismatch");
+  const sourceReplay = requireMatchedReplay(manifest.sourcePath, "source_replay_mismatch", sourceAccess);
   const stageReplay = requireMatchedReplay(manifest.stagePath, "stage_replay_mismatch");
   const backupReplay = requireMatchedReplay(manifest.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(manifest.candidatePath, "candidate_replay_mismatch");
@@ -183,7 +215,7 @@ export function executeGoogleCalendarProductionPromotion({ promotionManifestPath
   requireManifestReplay(backupReplay, manifest.backupExpectedDigest, manifest.backupActualDigest, "backup_changed_after_promotion_preflight");
   requireManifestReplay(candidateReplay, manifest.candidateExpectedDigest, manifest.candidateActualDigest, "candidate_changed_after_promotion_preflight");
 
-  if (durableNonCalendarDigest(manifest.sourcePath) !== manifest.nonCalendarDigest
+  if (durableNonCalendarDigest(manifest.sourcePath, sourceAccess) !== manifest.nonCalendarDigest
     || durableNonCalendarDigest(manifest.stagePath) !== manifest.nonCalendarDigest
     || durableNonCalendarDigest(manifest.candidatePath) !== manifest.nonCalendarDigest) {
     throw new GoogleCalendarPromotionError("Non-Calendar durable state changed after promotion preflight", "non_calendar_state_changed");
@@ -205,7 +237,7 @@ export function executeGoogleCalendarProductionPromotion({ promotionManifestPath
     fs.renameSync(manifest.candidatePath, manifest.sourcePath);
     candidateInstalled = true;
 
-    const verification = verifyPromotedProduction(manifest);
+    const verification = verifyPromotedProduction(manifest, sourceAccess);
     if (verification.status !== "verified_production_calendar_state") {
       throw new GoogleCalendarPromotionError("Promoted production verification failed", "production_verification_failed");
     }
@@ -226,7 +258,12 @@ export function executeGoogleCalendarProductionPromotion({ promotionManifestPath
       calendarWriteAuthorized: false,
     });
   } catch (cause) {
-    const rollback = rollbackPromotion({ manifest, sourceArchived, candidateInstalled });
+    const rollback = rollbackPromotion({
+      manifest,
+      sourceArchived,
+      candidateInstalled,
+      sourceAccess,
+    });
     if (!rollback.restored) {
       throw new GoogleCalendarPromotionError("Calendar promotion failed and automatic rollback could not be verified", "promotion_rollback_failed", cause);
     }
@@ -241,10 +278,19 @@ export function verifyGoogleCalendarProductionPromotion({ promotionManifestPath 
   return verifyPromotedProduction(manifest);
 }
 
-export function durableNonCalendarDigest(dbPath) {
+export function durableNonCalendarDigest(dbPath, {
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
   const normalized = normalizeAbsolutePath(dbPath, "dbPath");
+  let accessLease = null;
   let db;
   try {
+    if (publicationBarrierId !== null) {
+      assertWorldStatePublicationInspection({ dbPath: normalized, ownerProof, publicationBarrierId });
+    } else {
+      accessLease = acquireWorldStateReadLease(normalized);
+    }
     db = new DatabaseSync(normalized, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const state = {
@@ -297,7 +343,7 @@ export function durableNonCalendarDigest(dbPath) {
     try { db?.exec("ROLLBACK"); } catch { /* preserve original failure */ }
     throw new GoogleCalendarPromotionError("Could not compute non-Calendar durable digest", "non_calendar_digest_failed", cause);
   } finally {
-    db?.close();
+    try { db?.close(); } finally { accessLease?.release(); }
   }
 }
 
@@ -305,14 +351,14 @@ export function defaultGoogleCalendarPromotionManifestPath(candidatePath) {
   return `${normalizeAbsolutePath(candidatePath, "candidatePath")}${GOOGLE_CALENDAR_PROMOTION_MANIFEST_SUFFIX}`;
 }
 
-function verifyPromotedProduction(manifest) {
-  const productionReplay = requireMatchedReplay(manifest.sourcePath, "production_replay_mismatch");
+function verifyPromotedProduction(manifest, sourceAccess = {}) {
+  const productionReplay = requireMatchedReplay(manifest.sourcePath, "production_replay_mismatch", sourceAccess);
   requireReplayEqual(productionReplay, {
     expectedDigest: manifest.stageExpectedDigest,
     actualDigest: manifest.stageActualDigest,
   }, "production_stage_digest_mismatch");
-  const nonCalendarDigest = durableNonCalendarDigest(manifest.sourcePath);
-  const snapshot = inspectProductionCalendarScopes(manifest.sourcePath, manifest.account);
+  const nonCalendarDigest = durableNonCalendarDigest(manifest.sourcePath, sourceAccess);
+  const snapshot = inspectProductionCalendarScopes(manifest.sourcePath, manifest.account, sourceAccess);
   const failureCodes = [];
   if (nonCalendarDigest !== manifest.nonCalendarDigest) failureCodes.push("non_calendar_state_changed");
   if (snapshot.integrity !== "ok") failureCodes.push("database_integrity_failed");
@@ -352,7 +398,7 @@ function verifyPromotedProduction(manifest) {
   });
 }
 
-function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
+function rollbackPromotion({ manifest, sourceArchived, candidateInstalled, sourceAccess = {} }) {
   try {
     if (!sourceArchived) return { restored: true };
     if (candidateInstalled && fs.existsSync(manifest.sourcePath)) {
@@ -363,7 +409,7 @@ function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
     }
     if (!fs.existsSync(manifest.originalArchivePath)) return { restored: false };
     fs.renameSync(manifest.originalArchivePath, manifest.sourcePath);
-    const replay = requireMatchedReplay(manifest.sourcePath, "rollback_replay_mismatch");
+    const replay = requireMatchedReplay(manifest.sourcePath, "rollback_replay_mismatch", sourceAccess);
     requireManifestReplay(replay, manifest.sourceExpectedDigest, manifest.sourceActualDigest, "rollback_digest_mismatch");
     return { restored: true };
   } catch {
@@ -371,9 +417,18 @@ function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
   }
 }
 
-function inspectProductionCalendarScopes(dbPath, account) {
+function inspectProductionCalendarScopes(dbPath, account, {
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
+  let accessLease = null;
   let db;
   try {
+    if (publicationBarrierId !== null) {
+      assertWorldStatePublicationInspection({ dbPath, ownerProof, publicationBarrierId });
+    } else {
+      accessLease = acquireWorldStateReadLease(dbPath);
+    }
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const integrity = db.prepare("PRAGMA integrity_check").get().integrity_check;
@@ -399,7 +454,7 @@ function inspectProductionCalendarScopes(dbPath, account) {
     try { db?.exec("ROLLBACK"); } catch { /* preserve original failure */ }
     throw new GoogleCalendarPromotionError("Could not inspect promoted production Calendar state", "production_inspection_failed", cause);
   } finally {
-    db?.close();
+    try { db?.close(); } finally { accessLease?.release(); }
   }
 }
 
@@ -515,8 +570,38 @@ function writeExclusiveJson(filePath, value) {
   }
 }
 
-function requireMatchedReplay(dbPath, code) {
-  const replay = verifyReplay(dbPath);
+
+function requirePromotionOwnership(sourcePath, ownerProof, publicationBarrierId, requireBarrier) {
+  try {
+    const ownership = assertWorldStateOwnerProofOrUnowned({ dbPath: sourcePath, ownerProof });
+    if (ownership.owned && requireBarrier) {
+      if (publicationBarrierId === null) {
+        throw new WorldStateOwnershipError(
+          "Owned production promotion requires a publication barrier",
+          "publication_barrier_required",
+        );
+      }
+      assertWorldStatePublicationReady({
+        dbPath: sourcePath,
+        ownerProof,
+        publicationBarrierId,
+      });
+    }
+    return ownership;
+  } catch (cause) {
+    if (cause instanceof WorldStateOwnershipError) {
+      throw new GoogleCalendarPromotionError(
+        "Calendar promotion was rejected by the World State ownership boundary",
+        cause.code,
+        cause,
+      );
+    }
+    throw cause;
+  }
+}
+
+function requireMatchedReplay(dbPath, code, access = {}) {
+  const replay = verifyReplay(dbPath, access);
   if (replay.matched !== true) throw new GoogleCalendarPromotionError("World State replay did not match", code);
   return replay;
 }
