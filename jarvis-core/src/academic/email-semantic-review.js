@@ -275,7 +275,8 @@ function describeCandidate(candidate) {
         || candidate.sourceSemanticFamily !== "teams-missed-activity-email-v1"
         || candidate.originState !== "unproven"
         || candidate.pathIndependentOriginFingerprint !== null
-        || candidate.crossPathOriginIdentityStatus !== "unproven") {
+        || candidate.crossPathOriginIdentityStatus !== "unproven"
+        || candidate.independentOriginCorroborationAuthorized !== false) {
       throw invalid("Teams mail semantic candidate source binding is invalid", "email_semantic_candidate_authority_invalid");
     }
     return Object.freeze({
@@ -299,6 +300,7 @@ function describeCandidate(candidate) {
         semanticObservationFingerprint: hashOrNull(candidate.semanticObservationFingerprint),
         pathIndependentOriginFingerprint: candidate.pathIndependentOriginFingerprint,
         crossPathOriginIdentityStatus: candidate.crossPathOriginIdentityStatus,
+        independentOriginCorroborationAuthorized: false,
         kind: textOrNull(candidate.kind),
         title: textOrNull(candidate.title),
         courseHint: textOrNull(candidate.courseHint),
@@ -332,6 +334,7 @@ function describeCandidate(candidate) {
       "queryFamilyFingerprint",
       "semanticObservationFingerprint",
       "crossPathOriginIdentityStatus",
+      "independentOriginCorroborationAuthorized",
     ]) {
       if (Object.prototype.hasOwnProperty.call(candidate, teamsOnlyField)) {
         throw invalid("Cross-family Teams candidate relabeling is forbidden", "email_semantic_candidate_family_mismatch");
