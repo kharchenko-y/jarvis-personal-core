@@ -5,6 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { acquireWorldStateReadLease } from "../../jarvis-core/src/world-state-access-ownership.js";
 import {
   buildReplayChildEnvironment,
   resolveDisposableActionsWorkspace,
@@ -101,8 +102,10 @@ function isInside(parent, child) {
 }
 
 function readSnapshot(dbPath) {
+  let accessLease;
   let db;
   try {
+    accessLease = acquireWorldStateReadLease(dbPath);
     db = new DatabaseSync(dbPath, { readOnly: true });
     const schemaVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
     if (schemaVersion !== EXPECTED_SCHEMA_VERSION) {
@@ -138,7 +141,7 @@ function readSnapshot(dbPath) {
     }
     return snapshot;
   } finally {
-    db?.close();
+    try { db?.close(); } finally { accessLease?.release(); }
   }
 }
 
