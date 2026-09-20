@@ -39,7 +39,8 @@ const SEMANTIC_KINDS = new Set([
   "important_announcement",
 ]);
 const CHANGE_KINDS = new Set(["deadline_change", "cancellation", "time_change", "location_change"]);
-const SHA256_RE = /^[a-f0-9]{64}$/;\nconst CANONICAL_TEAMS_MAIL_CANDIDATES = new WeakSet();
+const SHA256_RE = /^[a-f0-9]{64}$/;
+const CANONICAL_TEAMS_MAIL_CANDIDATES = new WeakSet();
 
 export function createUnprovenTeamsMailOriginQueryContract() {
   return finalizeOriginQueryContract({
