@@ -461,7 +461,10 @@ function normalizeTransientEnvelope(value) {
   if (typeof value.bodyText !== "string") throw invalid("Gmail envelope body text is invalid", "candidate_invalid");
   const bodyHtml = value.bodyHtml === null || value.bodyHtml === undefined ? null : String(value.bodyHtml);
   const bodyCoverage = requiredText(value.bodyCoverage, 80, "bodyCoverage");
-  const attachmentHints = Array.isArray(value.attachmentHints) ? value.attachmentHints : [];
+  if (!Array.isArray(value.attachmentHints)) {
+    throw invalid("Gmail envelope attachment hints must be an array", "candidate_invalid");
+  }
+  const attachmentHints = value.attachmentHints;
   const matchedQueryFamilyIds = Array.isArray(value.matchedQueryFamilyIds) ? value.matchedQueryFamilyIds : [];
   return Object.freeze({
     ...value,
