@@ -73,8 +73,6 @@ export function normalizeEmailSemanticReviewAuthorityEvent(value) {
       || value.authorityOrigin !== EMAIL_REVIEW_AUTHORITY_ORIGIN) {
     throw invalid("Email semantic review authority event version/origin is invalid", "invalid_email_semantic_review_authority");
   }
-  const reviewDecisionKey = requiredText(value.reviewDecisionKey, 600, "reviewDecisionKey");
-  const reviewDecisionHash = requiredHash(value.reviewDecisionHash, "reviewDecisionHash");
   const candidateFamily = requiredText(value.candidateFamily, 80, "candidateFamily");
   if (candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY) {
     throw invalid(
@@ -88,6 +86,8 @@ export function normalizeEmailSemanticReviewAuthorityEvent(value) {
       "invalid_email_semantic_review_authority_family",
     );
   }
+  const reviewDecisionKey = requiredText(value.reviewDecisionKey, 600, "reviewDecisionKey");
+  const reviewDecisionHash = requiredHash(value.reviewDecisionHash, "reviewDecisionHash");
   const candidateKeyHash = requiredHash(value.candidateKeyHash, "candidateKeyHash");
   const candidateFingerprint = requiredHash(value.candidateFingerprint, "candidateFingerprint");
   const candidateProvenanceEventKey = requiredText(value.candidateProvenanceEventKey, 200, "candidateProvenanceEventKey");
