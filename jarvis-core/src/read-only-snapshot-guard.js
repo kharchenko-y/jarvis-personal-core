@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { acquireWorldStateReadLease, WorldStateOwnershipError } from "./world-state-access-ownership.js";
 
 export class ReadOnlySnapshotGuardError extends Error {
   constructor(message, code = "read_only_snapshot_guard_error", cause) {
@@ -23,12 +24,14 @@ export class ReadOnlySnapshotGuardError extends Error {
  */
 export function openReadOnlySnapshotGuard(dbPath) {
   validatePath(dbPath);
+  let accessLease;
   let db;
   let transactionOpen = false;
   let closed = false;
   let baselineDataVersion;
 
   try {
+    accessLease = acquireWorldStateReadLease(dbPath);
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     transactionOpen = true;
@@ -42,7 +45,15 @@ export function openReadOnlySnapshotGuard(dbPath) {
       if (transactionOpen) db?.exec("ROLLBACK");
     } catch { /* preserve the original bounded error */ }
     db?.close();
+    try { accessLease?.release(); } catch { /* preserve bounded error */ }
     if (cause instanceof ReadOnlySnapshotGuardError) throw cause;
+    if (cause instanceof WorldStateOwnershipError) {
+      throw new ReadOnlySnapshotGuardError(
+        "World State verification snapshot is temporarily unavailable",
+        "database_read_failed",
+        cause,
+      );
+    }
     throw new ReadOnlySnapshotGuardError(
       "Could not establish a read-only World State verification snapshot",
       "database_read_failed",
@@ -74,7 +85,7 @@ export function openReadOnlySnapshotGuard(dbPath) {
         );
       } finally {
         closed = true;
-        db.close();
+        try { db.close(); } finally { accessLease.release(); }
       }
 
       if (afterDataVersion !== baselineDataVersion) {
@@ -95,7 +106,7 @@ export function openReadOnlySnapshotGuard(dbPath) {
       try {
         if (transactionOpen) db.exec("ROLLBACK");
       } finally {
-        db.close();
+        try { db.close(); } finally { accessLease.release(); }
       }
     },
   });
