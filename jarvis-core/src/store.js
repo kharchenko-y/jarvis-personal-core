@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, sha256 } from "./canonical.js";
+import { acquireWorldStateWriteLease } from "./world-state-access-ownership.js";
 
 const MIGRATIONS = Object.freeze([
   {
@@ -298,14 +299,26 @@ const MIGRATIONS = Object.freeze([
   },
 ]);
 
-export function openStore(dbPath) {
+export function openStore(dbPath, { ownerProof = null } = {}) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
-  migrate(db);
+  const accessLease = acquireWorldStateWriteLease(path.resolve(dbPath), { ownerProof });
+  let db;
+  try {
+    db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+    migrate(db);
+  } catch (error) {
+    try { db?.close(); } finally { accessLease.release(); }
+    throw error;
+  }
+  let closed = false;
 
   return Object.freeze({
-    close: () => db.close(),
+    close: () => {
+      if (closed) return;
+      closed = true;
+      try { db.close(); } finally { accessLease.release(); }
+    },
     integrityCheck: () => db.prepare("PRAGMA integrity_check").get().integrity_check,
     startRun: (run) => db.prepare(`
       INSERT INTO automation_run
