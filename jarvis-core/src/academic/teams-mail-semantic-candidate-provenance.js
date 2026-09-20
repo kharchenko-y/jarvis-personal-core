@@ -8,7 +8,7 @@ export const TEAMS_MAIL_CANDIDATE_FAMILY = "teams_mail_semantic_candidate";
 export const TEAMS_MAIL_CANDIDATE_VERSION = "teams-mail-semantic-candidate-v1";
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const ORIGIN_STATES = new Set(["unproven", "verified_microsoft_origin"]);
+const ORIGIN_STATES = new Set(["unproven"]);
 
 export function createTeamsMailSemanticCandidateProvenance({
   candidate,
@@ -33,15 +33,17 @@ export function createTeamsMailSemanticCandidateProvenance({
     normalizerIdentity: canonicalCandidate.normalizerIdentity,
     originState: canonicalCandidate.originState,
     queryFamilyFingerprint: canonicalCandidate.queryFamilyFingerprint,
-    semanticOriginFingerprint: canonicalCandidate.semanticOriginFingerprint,
+    semanticObservationFingerprint: canonicalCandidate.semanticObservationFingerprint,
+    pathIndependentOriginFingerprint: null,
+    crossPathOriginIdentityStatus: "unproven",
   });
   const provenanceEventKey = `teams-mail-candidate-provenance:${sha256(canonicalJson(binding)).slice(0, 48)}`;
   return Object.freeze({
     ...binding,
     provenanceEventKey,
     recordedUnix: requiredUnix(recordedUnix, "recordedUnix"),
-    provenanceTrust: "trusted_local_normalizer_journal",
-    sourceOriginVerified: canonicalCandidate.originState === "verified_microsoft_origin",
+    provenanceTrust: "offline_canonical_provenance_structure",
+    sourceOriginVerified: false,
     contentTrust: "untrusted",
     instructionAuthority: "none",
     taskCreationAuthorized: false,
@@ -53,7 +55,37 @@ export function createTeamsMailSemanticCandidateProvenance({
 }
 
 export function normalizeTeamsMailSemanticCandidateProvenance(value) {
-  if (!plain(value)) throw invalid("Teams mail semantic candidate provenance is invalid");
+  if (!plainAuthorityObject(value)) throw invalid("Teams mail semantic candidate provenance is invalid");
+  requireOwnFields(value, [
+    "version",
+    "normalizationContract",
+    "candidateFamily",
+    "candidateVersion",
+    "candidateKeyHash",
+    "candidateFingerprint",
+    "noticeFingerprint",
+    "gmailDeliveryIdentityHash",
+    "sourceMessageHash",
+    "sourceBodyHash",
+    "evidenceHash",
+    "normalizerIdentity",
+    "originState",
+    "queryFamilyFingerprint",
+    "semanticObservationFingerprint",
+    "pathIndependentOriginFingerprint",
+    "crossPathOriginIdentityStatus",
+    "provenanceEventKey",
+    "recordedUnix",
+    "provenanceTrust",
+    "sourceOriginVerified",
+    "contentTrust",
+    "instructionAuthority",
+    "taskCreationAuthorized",
+    "externalWriteAuthorized",
+    "gmailWriteAuthorized",
+    "absenceClaimAllowed",
+    "teamsAbsenceClaimAllowed",
+  ]);
   rejectAuthorityEscalation(value);
   if (value.version !== TEAMS_MAIL_CANDIDATE_PROVENANCE_VERSION
       || value.normalizationContract !== TEAMS_MAIL_CANDIDATE_NORMALIZATION_CONTRACT
@@ -76,22 +108,26 @@ export function normalizeTeamsMailSemanticCandidateProvenance(value) {
     normalizerIdentity: requiredText(value.normalizerIdentity, 200, "normalizerIdentity"),
     originState: requiredEnum(value.originState, ORIGIN_STATES, "originState"),
     queryFamilyFingerprint: requiredHash(value.queryFamilyFingerprint, "queryFamilyFingerprint"),
-    semanticOriginFingerprint: requiredHash(value.semanticOriginFingerprint, "semanticOriginFingerprint"),
+    semanticObservationFingerprint: requiredHash(value.semanticObservationFingerprint, "semanticObservationFingerprint"),
+    pathIndependentOriginFingerprint: requiredNull(value.pathIndependentOriginFingerprint, "pathIndependentOriginFingerprint"),
+    crossPathOriginIdentityStatus: requiredExact(value.crossPathOriginIdentityStatus, "unproven", "crossPathOriginIdentityStatus"),
   });
   const expectedKey = `teams-mail-candidate-provenance:${sha256(canonicalJson(binding)).slice(0, 48)}`;
   if (value.provenanceEventKey !== expectedKey) {
     throw invalid("Teams mail semantic candidate provenance key does not match binding", "teams_mail_candidate_provenance_integrity_mismatch");
   }
-  const sourceOriginVerified = binding.originState === "verified_microsoft_origin";
-  if (value.sourceOriginVerified !== sourceOriginVerified) {
-    throw invalid("Teams mail origin verification flag does not match provenance binding", "teams_mail_candidate_provenance_integrity_mismatch");
+  if (value.provenanceTrust !== "offline_canonical_provenance_structure" || value.sourceOriginVerified !== false) {
+    throw invalid(
+      "Offline Teams provenance cannot claim trusted journal or verified-origin authority",
+      "teams_mail_trusted_authority_unavailable",
+    );
   }
   return Object.freeze({
     ...binding,
     provenanceEventKey: expectedKey,
     recordedUnix: requiredUnix(value.recordedUnix, "recordedUnix"),
-    provenanceTrust: "trusted_local_normalizer_journal",
-    sourceOriginVerified,
+    provenanceTrust: "offline_canonical_provenance_structure",
+    sourceOriginVerified: false,
     contentTrust: "untrusted",
     instructionAuthority: "none",
     taskCreationAuthorized: false,
@@ -103,32 +139,28 @@ export function normalizeTeamsMailSemanticCandidateProvenance(value) {
 }
 
 export function normalizeTeamsMailSemanticCandidateProvenanceRecord(value) {
-  if (!plain(value)) throw invalid("Teams mail semantic candidate provenance record is invalid", "invalid_teams_mail_candidate_provenance_record");
+  if (!plainAuthorityObject(value)) {
+    throw invalid("Teams mail semantic candidate provenance record is invalid", "invalid_teams_mail_candidate_provenance_record");
+  }
+  if (!Object.prototype.hasOwnProperty.call(value, "provenanceSequence")) {
+    throw invalid("Teams mail provenance sequence must be an own property", "invalid_teams_mail_candidate_provenance_sequence");
+  }
   const event = normalizeTeamsMailSemanticCandidateProvenance(value);
   if (!Number.isSafeInteger(value.provenanceSequence) || value.provenanceSequence <= 0) {
     throw invalid("Teams mail semantic candidate provenance sequence is invalid", "invalid_teams_mail_candidate_provenance_sequence");
   }
-  return Object.freeze({ ...event, provenanceSequence: value.provenanceSequence });
+  return Object.freeze({
+    ...event,
+    provenanceSequence: value.provenanceSequence,
+    provenanceTrust: "untrusted_structural_record",
+    trustedAuthorityAvailable: false,
+  });
 }
 
-export function findTeamsMailSemanticCandidateProvenance({
-  provenanceReadModel,
-  candidateFamily,
-  candidateKey,
-  candidateFingerprint,
-} = {}) {
-  if (!isVerifiedProvenanceModel(provenanceReadModel)) return null;
-  if (candidateFamily !== TEAMS_MAIL_CANDIDATE_FAMILY) return null;
-  if (typeof candidateKey !== "string" || candidateKey.length === 0) return null;
-  if (typeof candidateFingerprint !== "string" || !SHA256_RE.test(candidateFingerprint)) return null;
-  const candidateKeyHash = sha256(candidateKey);
-  const matches = provenanceReadModel.records
-    .map(normalizeTeamsMailSemanticCandidateProvenanceRecord)
-    .filter((record) => record.candidateFamily === candidateFamily
-      && record.candidateKeyHash === candidateKeyHash
-      && record.candidateFingerprint === candidateFingerprint);
-  if (matches.length !== 1) return null;
-  return matches[0];
+export function findTeamsMailSemanticCandidateProvenance() {
+  // TEAMS-1M-A has no durable verified Teams provenance journal.
+  // Structural records must never become correlation authority.
+  return null;
 }
 
 function normalizeNoticeBinding(value) {
@@ -170,7 +202,7 @@ function isVerifiedProvenanceModel(model) {
 
 function rejectAuthorityEscalation(value) {
   for (const [key, expected] of [
-    ["provenanceTrust", "trusted_local_normalizer_journal"],
+    ["provenanceTrust", "offline_canonical_provenance_structure"],
     ["contentTrust", "untrusted"],
     ["instructionAuthority", "none"],
     ["taskCreationAuthorized", false],
@@ -187,6 +219,30 @@ function rejectAuthorityEscalation(value) {
 
 function plain(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function plainAuthorityObject(value) {
+  if (!plain(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function requireOwnFields(value, fields) {
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(value, field)) {
+      throw invalid(`Teams mail provenance field ${field} must be an own property`);
+    }
+  }
+}
+
+function requiredNull(value, label) {
+  if (value !== null) throw invalid(`${label} must remain null in TEAMS-1M-A`);
+  return null;
+}
+
+function requiredExact(value, expected, label) {
+  if (value !== expected) throw invalid(`${label} is invalid`);
+  return value;
 }
 
 function requiredText(value, max, label) {
