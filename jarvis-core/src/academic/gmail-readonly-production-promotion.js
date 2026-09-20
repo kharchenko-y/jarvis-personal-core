@@ -5,6 +5,13 @@ import { createVerifiedSnapshot } from "../backup.js";
 import { canonicalJson, sha256 } from "../canonical.js";
 import { verifyReplay } from "../replay.js";
 import {
+  acquireWorldStateReadLease,
+  assertWorldStateOwnerProofOrUnowned,
+  assertWorldStatePublicationInspection,
+  assertWorldStatePublicationReady,
+  WorldStateOwnershipError,
+} from "../world-state-access-ownership.js";
+import {
   GMAIL_READONLY_STAGE_VERSION,
   verifyGmailReadonlyStageAfterExecution,
 } from "./gmail-readonly-stage.js";
@@ -34,6 +41,7 @@ export async function prepareGmailReadonlyProductionPromotion({
   promotionManifestPath = null,
   account,
   nowUnix = Math.floor(Date.now() / 1000),
+  ownerProof = null,
 } = {}) {
   validateAccount(account);
   if (!Number.isInteger(nowUnix) || nowUnix < 0) {
@@ -48,6 +56,7 @@ export async function prepareGmailReadonlyProductionPromotion({
     promotionManifestPath,
     nowUnix,
   });
+  requirePromotionOwnership(paths.sourcePath, ownerProof, null, false);
   for (const target of [paths.backupPath, paths.candidatePath, paths.originalArchivePath, paths.failedCandidatePath, paths.promotionManifestPath]) {
     if (fs.existsSync(target)) {
       throw new GmailReadonlyPromotionError("Promotion artifact already exists", "promotion_artifact_exists");
@@ -88,8 +97,18 @@ export async function prepareGmailReadonlyProductionPromotion({
   assertNoPendingSqliteWalFrames(paths.sourcePath);
   assertNoPendingSqliteWalFrames(paths.stagePath);
 
-  const backup = await createVerifiedSnapshot({ sourcePath: paths.sourcePath, targetPath: paths.backupPath, replace: false });
-  await createVerifiedSnapshot({ sourcePath: paths.stagePath, targetPath: paths.candidatePath, replace: false });
+  const backup = await createVerifiedSnapshot({
+    sourcePath: paths.sourcePath,
+    targetPath: paths.backupPath,
+    replace: false,
+    ownerProof,
+  });
+  await createVerifiedSnapshot({
+    sourcePath: paths.stagePath,
+    targetPath: paths.candidatePath,
+    replace: false,
+    ownerProof,
+  });
   const backupReplay = requireMatchedReplay(paths.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(paths.candidatePath, "candidate_replay_mismatch");
   requireReplayEqual(sourceReplay, backupReplay, "backup_source_digest_mismatch");
@@ -176,12 +195,25 @@ export async function prepareGmailReadonlyProductionPromotion({
   });
 }
 
-export function executeGmailReadonlyProductionPromotion({ promotionManifestPath } = {}) {
+export function executeGmailReadonlyProductionPromotion({
+  promotionManifestPath,
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
   const manifestPath = normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath");
   const manifest = readPromotionManifest(manifestPath);
   validateManifestFiles(manifest);
+  const ownership = requirePromotionOwnership(
+    manifest.sourcePath,
+    ownerProof,
+    publicationBarrierId,
+    true,
+  );
+  const sourceAccess = ownership.owned
+    ? { ownerProof, publicationBarrierId }
+    : {};
 
-  const sourceReplay = requireMatchedReplay(manifest.sourcePath, "source_replay_mismatch");
+  const sourceReplay = requireMatchedReplay(manifest.sourcePath, "source_replay_mismatch", sourceAccess);
   const stageReplay = requireMatchedReplay(manifest.stagePath, "stage_replay_mismatch");
   const backupReplay = requireMatchedReplay(manifest.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(manifest.candidatePath, "candidate_replay_mismatch");
@@ -191,7 +223,7 @@ export function executeGmailReadonlyProductionPromotion({ promotionManifestPath 
   requireManifestReplay(candidateReplay, manifest.candidateExpectedDigest, manifest.candidateActualDigest, "candidate_changed_after_promotion_preflight");
 
   for (const dbPath of [manifest.sourcePath, manifest.stagePath, manifest.backupPath, manifest.candidatePath]) {
-    if (durableNonGmailDigest(dbPath) !== manifest.nonGmailDigest) {
+    if (durableNonGmailDigest(dbPath, samePath(dbPath, manifest.sourcePath) ? sourceAccess : {}) !== manifest.nonGmailDigest) {
       throw new GmailReadonlyPromotionError("Non-Gmail durable state changed after promotion preflight", "non_gmail_state_changed");
     }
     assertNoPendingSqliteWalFrames(dbPath);
@@ -224,7 +256,7 @@ export function executeGmailReadonlyProductionPromotion({ promotionManifestPath 
     fs.renameSync(manifest.candidatePath, manifest.sourcePath);
     candidateInstalled = true;
 
-    const verification = verifyPromotedProduction(manifest);
+    const verification = verifyPromotedProduction(manifest, sourceAccess);
     if (verification.status !== "verified_production_gmail_state") {
       throw new GmailReadonlyPromotionError("Promoted production Gmail verification failed", "production_verification_failed");
     }
@@ -247,7 +279,12 @@ export function executeGmailReadonlyProductionPromotion({ promotionManifestPath 
       teamsAbsenceClaimAllowed: false,
     });
   } catch (cause) {
-    const rollback = rollbackPromotion({ manifest, sourceArchived, candidateInstalled });
+    const rollback = rollbackPromotion({
+      manifest,
+      sourceArchived,
+      candidateInstalled,
+      sourceAccess,
+    });
     if (!rollback.restored) {
       throw new GmailReadonlyPromotionError("Gmail promotion failed and automatic rollback could not be verified", "promotion_rollback_failed", cause);
     }
@@ -269,13 +306,17 @@ export function defaultGmailReadonlyPromotionManifestPath(candidatePath) {
   return `${normalizeAbsolutePath(candidatePath, "candidatePath")}${GMAIL_READONLY_PROMOTION_MANIFEST_SUFFIX}`;
 }
 
-function verifyPromotedProduction(manifest) {
-  const productionReplay = requireMatchedReplay(manifest.sourcePath, "production_replay_mismatch");
+function verifyPromotedProduction(manifest, sourceAccess = {}) {
+  const productionReplay = requireMatchedReplay(manifest.sourcePath, "production_replay_mismatch", sourceAccess);
   requireReplayEqual(productionReplay, { expectedDigest: manifest.stageExpectedDigest, actualDigest: manifest.stageActualDigest }, "production_stage_digest_mismatch");
 
-  const nonGmailDigest = durableNonGmailDigest(manifest.sourcePath);
-  const gmail = verifyGmailReadonlyWorldState({ dbPath: manifest.sourcePath, account: manifest.account });
-  const db = inspectDatabase(manifest.sourcePath);
+  const nonGmailDigest = durableNonGmailDigest(manifest.sourcePath, sourceAccess);
+  const gmail = verifyGmailReadonlyWorldState({
+    dbPath: manifest.sourcePath,
+    account: manifest.account,
+    ...sourceAccess,
+  });
+  const db = inspectDatabase(manifest.sourcePath, sourceAccess);
   const evidenceDigest = gmailEvidenceFingerprint(gmail);
   const failureCodes = new Set(gmail.failureCodes || []);
   if (nonGmailDigest !== manifest.nonGmailDigest) failureCodes.add("non_gmail_state_changed");
@@ -368,9 +409,18 @@ function requireHealthyDatabase(dbPath, code) {
   return db;
 }
 
-function inspectDatabase(dbPath) {
+function inspectDatabase(dbPath, {
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
+  let accessLease = null;
   let db;
   try {
+    if (publicationBarrierId !== null) {
+      assertWorldStatePublicationInspection({ dbPath, ownerProof, publicationBarrierId });
+    } else {
+      accessLease = acquireWorldStateReadLease(dbPath);
+    }
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const integrity = db.prepare("PRAGMA integrity_check").get().integrity_check;
@@ -382,11 +432,11 @@ function inspectDatabase(dbPath) {
     try { db?.exec("ROLLBACK"); } catch { /* preserve original failure */ }
     throw new GmailReadonlyPromotionError("Could not inspect Gmail promotion database", "promotion_database_inspection_failed", cause);
   } finally {
-    db?.close();
+    try { db?.close(); } finally { accessLease?.release(); }
   }
 }
 
-function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
+function rollbackPromotion({ manifest, sourceArchived, candidateInstalled, sourceAccess = {} }) {
   try {
     if (!sourceArchived) return { restored: true };
     if (candidateInstalled && fs.existsSync(manifest.sourcePath)) {
@@ -397,9 +447,9 @@ function rollbackPromotion({ manifest, sourceArchived, candidateInstalled }) {
     }
     if (!fs.existsSync(manifest.originalArchivePath)) return { restored: false };
     fs.renameSync(manifest.originalArchivePath, manifest.sourcePath);
-    const replay = requireMatchedReplay(manifest.sourcePath, "rollback_replay_mismatch");
+    const replay = requireMatchedReplay(manifest.sourcePath, "rollback_replay_mismatch", sourceAccess);
     requireManifestReplay(replay, manifest.sourceExpectedDigest, manifest.sourceActualDigest, "rollback_digest_mismatch");
-    if (durableNonGmailDigest(manifest.sourcePath) !== manifest.nonGmailDigest) return { restored: false };
+    if (durableNonGmailDigest(manifest.sourcePath, sourceAccess) !== manifest.nonGmailDigest) return { restored: false };
     return { restored: true };
   } catch {
     return { restored: false };
@@ -468,8 +518,38 @@ function writeExclusiveJson(filePath, value) {
   }
 }
 
-function requireMatchedReplay(dbPath, code) {
-  const replay = verifyReplay(dbPath);
+
+function requirePromotionOwnership(sourcePath, ownerProof, publicationBarrierId, requireBarrier) {
+  try {
+    const ownership = assertWorldStateOwnerProofOrUnowned({ dbPath: sourcePath, ownerProof });
+    if (ownership.owned && requireBarrier) {
+      if (publicationBarrierId === null) {
+        throw new WorldStateOwnershipError(
+          "Owned production promotion requires a publication barrier",
+          "publication_barrier_required",
+        );
+      }
+      assertWorldStatePublicationReady({
+        dbPath: sourcePath,
+        ownerProof,
+        publicationBarrierId,
+      });
+    }
+    return ownership;
+  } catch (cause) {
+    if (cause instanceof WorldStateOwnershipError) {
+      throw new GmailReadonlyPromotionError(
+        "Gmail promotion was rejected by the World State ownership boundary",
+        cause.code,
+        cause,
+      );
+    }
+    throw cause;
+  }
+}
+
+function requireMatchedReplay(dbPath, code, access = {}) {
+  const replay = verifyReplay(dbPath, access);
   if (replay.matched !== true) throw new GmailReadonlyPromotionError("World State replay did not match", code);
   return replay;
 }
