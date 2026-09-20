@@ -1,17 +1,33 @@
 import { DatabaseSync } from "node:sqlite";
 import { sha256 } from "./canonical.js";
+import {
+  acquireWorldStateReadLease,
+  acquireWorldStateWriteLease,
+  assertWorldStatePublicationInspection,
+  WorldStateOwnershipError,
+} from "./world-state-access-ownership.js";
 
 export class ReplayError extends Error {
-  constructor(message, code = "replay_error") {
-    super(message);
+  constructor(message, code = "replay_error", cause) {
+    super(message, { cause });
     this.name = "ReplayError";
     this.code = code;
   }
 }
 
-export function verifyReplay(dbPath) {
-  const db = openReplayDatabase(dbPath);
+export function verifyReplay(dbPath, {
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
+  let accessLease = null;
+  let db;
   try {
+    if (publicationBarrierId !== null) {
+      assertWorldStatePublicationInspection({ dbPath, ownerProof, publicationBarrierId });
+    } else {
+      accessLease = acquireWorldStateReadLease(dbPath);
+    }
+    db = openReplayDatabase(dbPath);
     assertReplaySchema(db);
     assertNoActiveLocks(db);
     db.exec("BEGIN");
@@ -37,14 +53,31 @@ export function verifyReplay(dbPath) {
       db.exec("ROLLBACK");
       throw error;
     }
+  } catch (cause) {
+    if (cause instanceof ReplayError) throw cause;
+    if (cause instanceof WorldStateOwnershipError) {
+      throw new ReplayError("Replay verification access is unavailable", "replay_access_unavailable", cause);
+    }
+    throw cause;
   } finally {
-    db.close();
+    db?.close();
+    accessLease?.release();
   }
 }
 
 export function rebuildReplay(dbPath) {
-  const db = openReplayDatabase(dbPath);
+  let accessLease;
+  let db;
   try {
+    try {
+      accessLease = acquireWorldStateWriteLease(dbPath);
+    } catch (cause) {
+      if (cause instanceof WorldStateOwnershipError) {
+        throw new ReplayError("Replay rebuild is blocked by World State ownership", "replay_ownership_conflict", cause);
+      }
+      throw cause;
+    }
+    db = openReplayDatabase(dbPath);
     assertReplaySchema(db);
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -154,7 +187,8 @@ export function rebuildReplay(dbPath) {
       throw error;
     }
   } finally {
-    db.close();
+    db?.close();
+    accessLease?.release();
   }
 }
 
