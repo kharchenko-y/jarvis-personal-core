@@ -25,8 +25,14 @@ export function createEmailSemanticReviewAuthorityEvent({
   recordedUnix,
 } = {}) {
   const decision = normalizeEmailSemanticReviewDecision(reviewDecision);
-  const provenance = normalizeEmailSemanticCandidateProvenanceRecord(candidateProvenance);
+  const provenance = normalizeCandidateProvenanceRecord(candidateProvenance);
   assertDecisionProvenanceBinding(decision, provenance);
+  if (provenance.candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY && provenance.sourceOriginVerified !== true) {
+    throw invalid(
+      "Teams mail trusted review authority requires live-verified origin provenance",
+      "teams_mail_origin_unproven",
+    );
+  }
   const when = requiredUnix(recordedUnix, "recordedUnix");
   const reviewDecisionHash = sha256(canonicalJson(decision));
   const binding = Object.freeze({
