@@ -332,6 +332,7 @@ function buildReviewCandidate({ contract, normalizedNotice, semantic }) {
     semanticObservationFingerprint,
     pathIndependentOriginFingerprint: null,
     crossPathOriginIdentityStatus: "unproven",
+    independentOriginCorroborationAuthorized: false,
     kind: semantic.kind,
     title: semantic.title,
     courseHint: semantic.courseHint,
