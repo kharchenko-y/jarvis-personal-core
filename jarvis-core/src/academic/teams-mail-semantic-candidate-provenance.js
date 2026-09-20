@@ -33,6 +33,7 @@ export function createTeamsMailSemanticCandidateProvenance({
     normalizerIdentity: canonicalCandidate.normalizerIdentity,
     originState: canonicalCandidate.originState,
     queryFamilyFingerprint: canonicalCandidate.queryFamilyFingerprint,
+    semanticOriginFingerprint: canonicalCandidate.semanticOriginFingerprint,
   });
   const provenanceEventKey = `teams-mail-candidate-provenance:${sha256(canonicalJson(binding)).slice(0, 48)}`;
   return Object.freeze({
@@ -75,6 +76,7 @@ export function normalizeTeamsMailSemanticCandidateProvenance(value) {
     normalizerIdentity: requiredText(value.normalizerIdentity, 200, "normalizerIdentity"),
     originState: requiredEnum(value.originState, ORIGIN_STATES, "originState"),
     queryFamilyFingerprint: requiredHash(value.queryFamilyFingerprint, "queryFamilyFingerprint"),
+    semanticOriginFingerprint: requiredHash(value.semanticOriginFingerprint, "semanticOriginFingerprint"),
   });
   const expectedKey = `teams-mail-candidate-provenance:${sha256(canonicalJson(binding)).slice(0, 48)}`;
   if (value.provenanceEventKey !== expectedKey) {
