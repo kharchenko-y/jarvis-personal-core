@@ -13,6 +13,11 @@ export const EMAIL_REVIEW_AUTHORITY_EVENT_VERSION = "email-semantic-review-autho
 export const EMAIL_REVIEW_AUTHORITY_ORIGIN = "local_operator_gate_v2";
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const LEGACY_TRUSTED_CANDIDATE_FAMILIES = new Set([
+  "email_notice",
+  "teams_missed_activity_email",
+  "academic_email_commitment",
+]);
 
 export function createEmailSemanticReviewAuthorityEvent({
   reviewDecision,
@@ -71,6 +76,18 @@ export function normalizeEmailSemanticReviewAuthorityEvent(value) {
   const reviewDecisionKey = requiredText(value.reviewDecisionKey, 600, "reviewDecisionKey");
   const reviewDecisionHash = requiredHash(value.reviewDecisionHash, "reviewDecisionHash");
   const candidateFamily = requiredText(value.candidateFamily, 80, "candidateFamily");
+  if (candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY) {
+    throw invalid(
+      "Trusted Teams mail review authority is unavailable in TEAMS-1M-A",
+      "teams_mail_trusted_authority_unavailable",
+    );
+  }
+  if (!LEGACY_TRUSTED_CANDIDATE_FAMILIES.has(candidateFamily)) {
+    throw invalid(
+      "Email semantic review authority candidate family is unsupported",
+      "invalid_email_semantic_review_authority_family",
+    );
+  }
   const candidateKeyHash = requiredHash(value.candidateKeyHash, "candidateKeyHash");
   const candidateFingerprint = requiredHash(value.candidateFingerprint, "candidateFingerprint");
   const candidateProvenanceEventKey = requiredText(value.candidateProvenanceEventKey, 200, "candidateProvenanceEventKey");
