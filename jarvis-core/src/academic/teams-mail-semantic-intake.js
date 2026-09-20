@@ -228,7 +228,6 @@ export function evaluateTeamsMailSemanticIntake({
     });
   }
 
-  const originStatus = "unproven";
   const semanticInput = normalizeSemanticInput(semantic);
   let normalizedNotice;
   try {
@@ -277,15 +276,14 @@ export function evaluateTeamsMailSemanticIntake({
     normalizedNotice,
     semantic: semanticInput,
   });
-  const status = originStatus === "verified_microsoft_origin" ? "review_required" : "origin_unproven";
-  return outcome(normalizedContract, status, {
+  return outcome(normalizedContract, "origin_unproven", {
     candidateMessages: envelopes.length,
     selectedMessages: 1,
     discardedUnrelatedCount,
     normalizedNotice,
     reviewCandidate,
     canonicalProvenanceEligible: true,
-    trustedReviewAuthorityEligible: originStatus === "verified_microsoft_origin",
+    trustedReviewAuthorityEligible: false,
   });
 }
 
