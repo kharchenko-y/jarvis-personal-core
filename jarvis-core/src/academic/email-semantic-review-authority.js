@@ -4,6 +4,12 @@ import {
   normalizeEmailSemanticCandidateProvenanceRecord,
 } from "./email-semantic-candidate-provenance.js";
 import {
+  TEAMS_MAIL_CANDIDATE_FAMILY,
+  TEAMS_MAIL_CANDIDATE_PROVENANCE_VERSION,
+  findTeamsMailSemanticCandidateProvenance,
+  normalizeTeamsMailSemanticCandidateProvenanceRecord,
+} from "./teams-mail-semantic-candidate-provenance.js";
+import {
   normalizeEmailSemanticReviewDecision,
   resolveEmailSemanticReview,
 } from "./email-semantic-review.js";
@@ -207,7 +213,7 @@ export function resolveTrustedEmailSemanticReview({
     });
   }
 
-  const provenance = findEmailSemanticCandidateProvenance({
+  const provenance = findCandidateProvenance({
     provenanceReadModel: candidateProvenanceReadModel,
     candidateFamily: decision.candidateFamily,
     candidateKey: decision.candidateKey,
@@ -290,6 +296,20 @@ function trustedResolution(base, {
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
   });
+}
+
+function normalizeCandidateProvenanceRecord(value) {
+  if (value?.version === TEAMS_MAIL_CANDIDATE_PROVENANCE_VERSION) {
+    return normalizeTeamsMailSemanticCandidateProvenanceRecord(value);
+  }
+  return normalizeEmailSemanticCandidateProvenanceRecord(value);
+}
+
+function findCandidateProvenance(args) {
+  if (args.candidateFamily === TEAMS_MAIL_CANDIDATE_FAMILY) {
+    return findTeamsMailSemanticCandidateProvenance(args);
+  }
+  return findEmailSemanticCandidateProvenance(args);
 }
 
 function assertDecisionProvenanceBinding(decision, provenance) {
