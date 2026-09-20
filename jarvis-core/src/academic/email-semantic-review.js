@@ -294,6 +294,7 @@ function describeCandidate(candidate) {
         publishedUnix: optionalUnix(candidate.publishedUnix),
         originState: candidate.originState,
         queryFamilyFingerprint: hashOrNull(candidate.queryFamilyFingerprint),
+        semanticOriginFingerprint: hashOrNull(candidate.semanticOriginFingerprint),
         kind: textOrNull(candidate.kind),
         title: textOrNull(candidate.title),
         courseHint: textOrNull(candidate.courseHint),
