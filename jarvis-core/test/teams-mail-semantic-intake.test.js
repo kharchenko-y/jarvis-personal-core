@@ -25,6 +25,7 @@ import {
 } from "../src/academic/email-semantic-review.js";
 import {
   createEmailSemanticReviewAuthorityEvent,
+  normalizeEmailSemanticReviewAuthorityEvent,
   resolveTrustedEmailSemanticReview,
 } from "../src/academic/email-semantic-review-authority.js";
 import { normalizeAcademicEmailCommitment } from "../src/academic/email-commitments.js";
@@ -1067,4 +1068,26 @@ test("different forwarding wrapper cannot inherit an old Teams review", () => {
   });
   assert.equal(resolution.academicCorrelationAuthorized, false);
   assert.notEqual(resolution.state, "approved_for_correlation");
+});
+
+
+test("authority-event normalization cannot manufacture Teams or unknown-family trust", () => {
+  const base = {
+    version: "email-semantic-review-authority-event-v2",
+    authorityOrigin: "local_operator_gate_v2",
+  };
+  assert.throws(
+    () => normalizeEmailSemanticReviewAuthorityEvent({
+      ...base,
+      candidateFamily: "teams_mail_semantic_candidate",
+    }),
+    (error) => error.code === "teams_mail_trusted_authority_unavailable",
+  );
+  assert.throws(
+    () => normalizeEmailSemanticReviewAuthorityEvent({
+      ...base,
+      candidateFamily: "future_email_family",
+    }),
+    (error) => error.code === "invalid_email_semantic_review_authority_family",
+  );
 });
