@@ -23,7 +23,7 @@ import {
 
 test("publication barrier denies new true readers and expanded direct Gmail readers", async (t) => {
   const fixture = createFixture(t, "deny-readers");
-  const owner = own(fixture, 100);
+  const owner = await own(fixture, 100);
   const barrier = await readyBarrier(fixture, owner);
 
   assert.throws(() => openReadOnlyStore(fixture.dbPath), { code: "database_read_failed" });
@@ -38,20 +38,18 @@ test("publication barrier denies new true readers and expanded direct Gmail read
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     publicationBarrierId: barrier.barrierId,
-    inspectGeneration: replayInspector,
   });
   await releaseWorldStateOwnership({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
 });
 
 test("existing reader prevents publication until deterministic bounded refusal without force-close or deletion", async (t) => {
   const fixture = createFixture(t, "bounded-quiescence");
-  const owner = own(fixture, 200);
+  const owner = await own(fixture, 200);
   const reader = openReadOnlyStore(fixture.dbPath);
 
   const accessDir = `${fixture.dbPath}.acq-access`;
@@ -67,8 +65,7 @@ test("existing reader prevents publication until deterministic bounded refusal w
     establishWorldStatePublicationBarrier({
       dbPath: fixture.dbPath,
       ownerProof: owner.ownerProof,
-      inspectGeneration: replayInspector,
-      maxWaitMs: 5_000,
+        maxWaitMs: 5_000,
       nowMs: () => clock,
       wait: async (milliseconds) => { clock += milliseconds; },
     }),
@@ -84,14 +81,13 @@ test("existing reader prevents publication until deterministic bounded refusal w
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
 });
 
 test("verified publication advances owned generation before barrier release", async (t) => {
   const fixture = createFixture(t, "generation");
-  const owner = own(fixture, 300);
+  const owner = await own(fixture, 300);
   const barrier = await readyBarrier(fixture, owner);
 
   const completed = await completeWorldStatePublication({
@@ -99,7 +95,6 @@ test("verified publication advances owned generation before barrier release", as
     ownerProof: owner.ownerProof,
     publicationBarrierId: barrier.barrierId,
     nextReplayDigest: fixture.digest,
-    inspectGeneration: replayInspector,
   });
   assert.equal(completed.generation, 1);
 
@@ -112,14 +107,13 @@ test("verified publication advances owned generation before barrier release", as
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
 });
 
 test("generation mismatch under a barrier remains fail-closed recovery_required", async (t) => {
   const fixture = createFixture(t, "generation-mismatch");
-  const owner = own(fixture, 400);
+  const owner = await own(fixture, 400);
   const otherDigest = "f".repeat(64) === fixture.digest ? "e".repeat(64) : "f".repeat(64);
 
   await assert.rejects(
@@ -139,7 +133,7 @@ test("generation mismatch under a barrier remains fail-closed recovery_required"
 
 test("Calendar and Gmail promotion cannot bypass an active owner without exact proof and ready barrier", async (t) => {
   const fixture = createFixture(t, "promotion-proof");
-  const owner = own(fixture, 500);
+  const owner = await own(fixture, 500);
   const calendarManifest = createCalendarManifest(fixture);
   const gmailManifest = createGmailManifest(fixture);
 
@@ -171,7 +165,6 @@ test("Calendar and Gmail promotion cannot bypass an active owner without exact p
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
 });
@@ -207,13 +200,8 @@ async function readyBarrier(fixture, owner) {
   return establishWorldStatePublicationBarrier({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
-}
-
-function replayInspector({ dbPath, ownerProof, publicationBarrierId }) {
-  return verifyReplay(dbPath, { ownerProof, publicationBarrierId });
 }
 
 function createFixture(t, label) {
@@ -227,7 +215,7 @@ function createFixture(t, label) {
   return { dir, dbPath, digest: replay.actualDigest };
 }
 
-function own(fixture, nowUnix) {
+async function own(fixture, nowUnix) {
   return acquireWorldStateOwnership({
     dbPath: fixture.dbPath,
     initialReplayDigest: fixture.digest,
