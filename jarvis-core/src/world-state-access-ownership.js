@@ -99,32 +99,61 @@ export function acquireWorldStateOwnership({
   });
 }
 
-export function releaseWorldStateOwnership({
+export async function releaseWorldStateOwnership({
   dbPath,
   ownerProof,
   finalReplayDigest,
+  inspectGeneration,
+  maxWaitMs = WORLD_STATE_PUBLICATION_MAX_WAIT_MS,
 } = {}) {
   const target = canonicalDatabaseIdentity(dbPath, { mustExist: true });
   requireDigest(finalReplayDigest, "finalReplayDigest");
+  if (typeof inspectGeneration !== "function") {
+    throw new WorldStateOwnershipError(
+      "Ownership release requires a generation inspector",
+      "release_generation_inspector_required",
+    );
+  }
   const paths = ensureAccessArea(target.canonicalPath);
   const owner = requireExactOwner(paths, target, ownerProof);
   if (fs.existsSync(paths.barrierPath)) {
     throw recoveryRequired("Publication barrier must be resolved before ownership release");
   }
-  const leases = readLeases(paths);
-  if (leases.some((lease) => lease.kind === "write")) {
-    throw new WorldStateOwnershipError("Write-capable handles remain open", "ownership_busy");
-  }
   if (owner.expectedReplayDigest !== finalReplayDigest) {
     throw recoveryRequired("Final production generation does not match owned generation");
   }
-  removeExactOwner(paths.ownerPath, owner.ownerId);
+
+  // Reuse the quiescence barrier for the final release check. This prevents
+  // a new repository-controlled handle from racing between replay inspection
+  // and removal of durable owner evidence.
+  const barrier = await establishWorldStatePublicationBarrier({
+    dbPath: target.canonicalPath,
+    ownerProof,
+    inspectGeneration,
+    maxWaitMs,
+  });
+
+  const releaseOwner = requireExactOwner(paths, target, ownerProof);
+  requireBarrier(paths, target, releaseOwner, barrier.barrierId, "ready");
+  requireZeroAccessLeases(paths);
+  if (countActiveIngestionLocks(target.canonicalPath) !== 0) {
+    throw recoveryRequired("Ingestion lock state changed during ownership release");
+  }
+  if (releaseOwner.expectedReplayDigest !== finalReplayDigest) {
+    throw recoveryRequired("Owned generation changed during ownership release");
+  }
+
+  // Remove owner first while the barrier is still present. A crash between
+  // these removals leaves a barrier-without-owner residue, which fails closed.
+  removeExactOwner(paths.ownerPath, releaseOwner.ownerId);
+  removeExactBarrier(paths.barrierPath, barrier.barrierId);
   cleanupAccessArea(paths);
   return Object.freeze({
     released: true,
-    ownerId: owner.ownerId,
-    generation: owner.generation,
+    ownerId: releaseOwner.ownerId,
+    generation: releaseOwner.generation,
     finalReplayDigest,
+    generationVerified: true,
   });
 }
 
