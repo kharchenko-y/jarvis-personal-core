@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createVerifiedSnapshot } from "../backup.js";
 import { verifyReplay } from "../replay.js";
+import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
 import { durableNonGmailDigest } from "./gmail-readonly-stage-digest.js";
 import { verifyGmailReadonlyWorldState } from "./gmail-readonly-world-state-verifier.js";
 
@@ -91,6 +92,7 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
   if (sourceReplay.matched !== true) {
     throw new GmailReadonlyStageError("Source World State replay mismatch", "source_replay_mismatch");
   }
+  const sourceDurableFingerprint = computeWorldStateDurableFingerprint(paths.sourcePath);
   const sourceNonGmailDigest = durableNonGmailDigest(paths.sourcePath);
 
   const snapshot = await createVerifiedSnapshot({
@@ -105,6 +107,9 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
   if (!sameReplayDigest(sourceReplay, stageReplay)) {
     throw new GmailReadonlyStageError("Source and stage replay digests differ", "stage_replay_digest_mismatch");
   }
+  if (computeWorldStateDurableFingerprint(paths.stagePath) !== sourceDurableFingerprint) {
+    throw new GmailReadonlyStageError("Prepared stage does not match the complete durable source base", "stage_durable_base_mismatch");
+  }
   if (durableNonGmailDigest(paths.stagePath) !== sourceNonGmailDigest) {
     throw new GmailReadonlyStageError("Prepared stage changed non-Gmail durable state", "non_gmail_state_changed");
   }
@@ -116,6 +121,7 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
     stagePath: paths.stagePath,
     sourceExpectedDigest: sourceReplay.expectedDigest,
     sourceActualDigest: sourceReplay.actualDigest,
+    sourceDurableFingerprint,
     stageExpectedDigest: stageReplay.expectedDigest,
     stageActualDigest: stageReplay.actualDigest,
     nonGmailDigest: sourceNonGmailDigest,
@@ -181,6 +187,10 @@ export function verifyGmailReadonlyStagePreExecution({ stagePath, manifestPath =
   if (sourceReplay.expectedDigest !== manifest.sourceExpectedDigest || sourceReplay.actualDigest !== manifest.sourceActualDigest) {
     throw new GmailReadonlyStageError("Source World State changed after stage preparation", "source_changed_after_preflight");
   }
+  if (computeWorldStateDurableFingerprint(manifest.sourcePath) !== manifest.sourceDurableFingerprint
+    || computeWorldStateDurableFingerprint(paths.stagePath) !== manifest.sourceDurableFingerprint) {
+    throw new GmailReadonlyStageError("Complete durable source base changed after stage preparation", "source_durable_base_changed");
+  }
   if (durableNonGmailDigest(manifest.sourcePath) !== manifest.nonGmailDigest
     || durableNonGmailDigest(paths.stagePath) !== manifest.nonGmailDigest) {
     throw new GmailReadonlyStageError("Non-Gmail durable state changed after stage preparation", "non_gmail_state_changed");
@@ -203,6 +213,9 @@ export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath
     && sourceReplay.actualDigest === manifest.sourceActualDigest;
   if (!sourceUnchanged) {
     throw new GmailReadonlyStageError("Production source changed during Gmail stage execution", "source_world_state_changed");
+  }
+  if (computeWorldStateDurableFingerprint(manifest.sourcePath) !== manifest.sourceDurableFingerprint) {
+    throw new GmailReadonlyStageError("Production durable base changed during Gmail stage execution", "source_durable_base_changed");
   }
 
   const stageReplay = verifyReplay(paths.stagePath);
@@ -352,6 +365,7 @@ function readManifest(manifestPath) {
   if (!value || value.version !== GMAIL_READONLY_STAGE_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
     || typeof value.sourcePath !== "string" || typeof value.stagePath !== "string"
     || !SHA256.test(value.sourceExpectedDigest) || !SHA256.test(value.sourceActualDigest)
+    || !SHA256.test(value.sourceDurableFingerprint)
     || !SHA256.test(value.stageExpectedDigest) || !SHA256.test(value.stageActualDigest)
     || !SHA256.test(value.nonGmailDigest)) {
     throw new GmailReadonlyStageError("Gmail stage manifest contract is invalid", "stage_manifest_invalid");
