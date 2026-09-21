@@ -54,7 +54,7 @@ A poll receives `pollStartedUnix` from the caller. The planner creates one deter
 Example query-family roles, not semantic classifications:
 
 - `vu_academic`: known VU sender/domain/address hints;
-- `teams_missed_activity`: known Teams missed-activity sender/subject hints once real forwarding examples are proven;
+- `teams_missed_activity`: sender-routed Teams notification candidates using the live-observed `no-reply@teams.mail.microsoft` sender; missed-activity semantics remain downstream;
 - `academic_admin`: conservative university/admin sender and high-value subject hints.
 
 A query match is only an acquisition routing hint. Semantic recognition happens after acquisition. Matching a `teams_missed_activity` query does not make the message a Teams fact.

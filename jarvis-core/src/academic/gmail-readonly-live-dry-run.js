@@ -1,8 +1,11 @@
 import { recognizeTeamsMissedActivityEmail } from "./teams-missed-activity-email.js";
 
+export const OBSERVED_TEAMS_MAIL_SENDER = "no-reply@teams.mail.microsoft";
+
 export const DEFAULT_GMAIL_LIVE_QUERY_FAMILIES = Object.freeze([
   Object.freeze({ id: "vu_academic", query: "from:vu.lt" }),
-  Object.freeze({ id: "teams_missed_activity", query: "subject:(Microsoft Teams)" }),
+  // Routing only: semantic missed-activity recognition remains downstream and independent.
+  Object.freeze({ id: "teams_missed_activity", query: `from:${OBSERVED_TEAMS_MAIL_SENDER}` }),
 ]);
 
 export function summarizeGmailReadonlyLiveDryRun({ poll, health, connectionId = "default" } = {}) {

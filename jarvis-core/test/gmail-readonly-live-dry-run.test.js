@@ -5,6 +5,7 @@ import { normalizeGmailMessageEnvelope } from "../src/academic/gmail-readonly-ac
 import { buildGmailAcquisitionHeartbeat } from "../src/academic/gmail-readonly-health.js";
 import {
   DEFAULT_GMAIL_LIVE_QUERY_FAMILIES,
+  OBSERVED_TEAMS_MAIL_SENDER,
   summarizeGmailReadonlyLiveDryRun,
 } from "../src/academic/gmail-readonly-live-dry-run.js";
 
@@ -12,13 +13,78 @@ const fixture = JSON.parse(await readFile(new URL("./fixtures/gmail-readonly-hos
 const POLL_UNIX = 1_788_552_522;
 
 test("live dry-run uses only bounded academic routing hints", () => {
+  assert.equal(OBSERVED_TEAMS_MAIL_SENDER, "no-reply@teams.mail.microsoft");
   assert.deepEqual(DEFAULT_GMAIL_LIVE_QUERY_FAMILIES, [
     { id: "vu_academic", query: "from:vu.lt" },
-    { id: "teams_missed_activity", query: "subject:(Microsoft Teams)" },
+    { id: "teams_missed_activity", query: "from:no-reply@teams.mail.microsoft" },
   ]);
   for (const family of DEFAULT_GMAIL_LIVE_QUERY_FAMILIES) {
     assert.equal(/\b(?:after|before):/i.test(family.query), false);
   }
+  assert.equal(DEFAULT_GMAIL_LIVE_QUERY_FAMILIES[1].query.includes("subject:(Microsoft Teams)"), false);
+});
+
+
+test("Teams sender routing does not make a non-missed notification semantically recognized", () => {
+  const envelope = Object.freeze({
+    version: "transient-email-envelope-v1",
+    provider: "gmail",
+    durability: "transient_only",
+    providerMessageId: "mention-1",
+    id: "mention-1",
+    threadId: "mention-thread-1",
+    internetMessageId: "<mention-1@example.test>",
+    receivedUnix: POLL_UNIX,
+    subject: "Teacher mentioned Course Name",
+    from: "Teacher in Teams <no-reply@teams.mail.microsoft>",
+    bodyText: "Microsoft Teams\\nTeacher mentioned Course Name in General.\\nReply in Teams",
+    bodyHtml: null,
+    bodyCoverage: "complete",
+    inlineBodyBytes: 96,
+    providerSizeEstimate: 512,
+    attachmentHints: Object.freeze([]),
+    matchedQueryFamilyIds: Object.freeze(["teams_missed_activity"]),
+    deliveryIdentity: "mention-delivery",
+    contentTrust: "untrusted",
+    instructionAuthority: "none",
+    externalWriteAuthorized: false,
+    recognitionAuthority: "none",
+  });
+  const poll = Object.freeze({
+    version: "gmail-readonly-poll-v1",
+    pollSucceeded: true,
+    scopeComplete: true,
+    zeroMatchingMessages: false,
+    paginationTruncated: false,
+    responseTruncated: false,
+    bodyCoverageLimited: false,
+    pollStartedUnix: POLL_UNIX,
+    previousCheckpointUnix: null,
+    nextCheckpointUnix: POLL_UNIX,
+    checkpointAdvanced: true,
+    queryPlanFingerprint: "safe-plan-fingerprint",
+    queryFamilyIds: Object.freeze(["teams_missed_activity"]),
+    matchedMessages: 1,
+    acquiredMessages: 1,
+    duplicateProviderIds: 0,
+    familyStats: Object.freeze([
+      Object.freeze({ id: "teams_missed_activity", pagesRead: 1, listedMessages: 1 }),
+    ]),
+    envelopes: Object.freeze([envelope]),
+    errorCode: null,
+  });
+  const health = buildGmailAcquisitionHeartbeat({
+    checkedAtUnix: POLL_UNIX + 1,
+    credentialsState: "present",
+    forwardingState: "verified",
+    poll,
+  });
+  const summary = summarizeGmailReadonlyLiveDryRun({ poll, health });
+
+  assert.equal(summary.teamsQueryMatchedMessages, 1);
+  assert.equal(summary.teamsRecognizedMessages, 0);
+  assert.equal(summary.teamsAbsenceClaimAllowed, false);
+  assert.equal(summary.externalWriteAuthorized, false);
 });
 
 test("live dry-run summary reports counts only and never leaks hostile provider content", () => {
