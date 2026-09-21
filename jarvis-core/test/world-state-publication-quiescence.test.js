@@ -17,6 +17,7 @@ import {
   acquireWorldStateOwnership,
   completeWorldStatePublication,
   establishWorldStatePublicationBarrier,
+  assertWorldStatePublicationReady,
   inspectWorldStateAccess,
   releaseWorldStateOwnership,
 } from "../src/world-state-access-ownership.js";
@@ -197,6 +198,92 @@ test("Calendar and Gmail promotion cannot bypass an active owner without exact p
     finalReplayDigest: fixture.digest,
     maxWaitMs: 0,
   });
+});
+
+test("release crash residue with barrier but no owner blocks reacquisition fail-closed", async (t) => {
+  const fixture = createFixture(t, "release-crash-residue");
+  const owner = await own(fixture, 525);
+  await readyBarrier(fixture, owner);
+
+  const ownerPath = `${fixture.dbPath}.acq-access/owner.json`;
+  fs.unlinkSync(ownerPath);
+
+  const residue = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(residue.owner, null);
+  assert.ok(residue.publication);
+
+  await assert.rejects(
+    acquireWorldStateOwnership({
+      dbPath: fixture.dbPath,
+      initialReplayDigest: fixture.digest,
+      nowUnix: 526,
+    }),
+    { code: "recovery_required" },
+  );
+  assert.throws(() => openReadOnlyStore(fixture.dbPath), { code: "database_read_failed" });
+});
+
+test("owner generation update with an old ready barrier remains recovery_required", async (t) => {
+  const fixture = createFixture(t, "owner-barrier-generation-residue");
+  const owner = await own(fixture, 550);
+  const barrier = await readyBarrier(fixture, owner);
+
+  const ownerPath = `${fixture.dbPath}.acq-access/owner.json`;
+  const ownerRecord = JSON.parse(fs.readFileSync(ownerPath, "utf8"));
+  ownerRecord.generation += 1;
+  fs.writeFileSync(ownerPath, `${JSON.stringify(ownerRecord)}\n`);
+
+  assert.throws(
+    () => assertWorldStatePublicationReady({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+    }),
+    { code: "recovery_required" },
+  );
+  assert.throws(
+    () => openStore(fixture.dbPath, { ownerProof: owner.ownerProof }),
+    { code: "publication_barrier_active" },
+  );
+});
+
+test("generation-advance barrier residue cannot be reused as publication complete or abort authority", async (t) => {
+  const fixture = createFixture(t, "purpose-residue");
+  const owner = await own(fixture, 575);
+  const barrier = await readyBarrier(fixture, owner);
+  const barrierPath = `${fixture.dbPath}.acq-access/publication.json`;
+  const record = JSON.parse(fs.readFileSync(barrierPath, "utf8"));
+  const successor = fixture.digest === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64);
+  record.purpose = "owned_generation_advance";
+  record.targetReplayDigest = successor;
+  record.verifiedReplayDigest = successor;
+  fs.writeFileSync(barrierPath, `${JSON.stringify(record)}\n`);
+
+  assert.throws(
+    () => assertWorldStatePublicationReady({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+    }),
+    { code: "recovery_required" },
+  );
+  await assert.rejects(
+    completeWorldStatePublication({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+      nextReplayDigest: successor,
+    }),
+    { code: "recovery_required" },
+  );
+  await assert.rejects(
+    abortWorldStatePublication({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+    }),
+    { code: "recovery_required" },
+  );
 });
 
 test("MCP remains directly free of ownership, acquisition and provider imports", () => {
