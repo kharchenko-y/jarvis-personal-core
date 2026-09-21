@@ -34,10 +34,12 @@ if (process.env.ACQ1A_HOLD_OWNER_CHILD === "true") {
   });
   process.stdout.write("owner_ready\n");
   await waitForChildRelease();
-  releaseWorldStateOwnership({
+  await releaseWorldStateOwnership({
     dbPath: process.env.ACQ1A_DB_PATH,
     ownerProof: owner.ownerProof,
     finalReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
   });
   process.exit(0);
 }
@@ -50,7 +52,7 @@ if (process.env.ACQ1A_HOLD_READER_CHILD === "true") {
   process.exit(0);
 }
 
-test("only one owner is admitted and raw owner proof is never persisted", (t) => {
+test("only one owner is admitted and raw owner proof is never persisted", async (t) => {
   const fixture = createFixture(t, "owner");
   const owner = acquireWorldStateOwnership({
     dbPath: fixture.dbPath,
@@ -71,11 +73,7 @@ test("only one owner is admitted and raw owner proof is never persisted", (t) =>
   const persisted = fs.readFileSync(`${fixture.dbPath}.acq-access/owner.json`, "utf8");
   assert.equal(persisted.includes(owner.ownerProof.secret), false);
 
-  releaseWorldStateOwnership({
-    dbPath: fixture.dbPath,
-    ownerProof: owner.ownerProof,
-    finalReplayDigest: fixture.digest,
-  });
+  await releaseOwned(fixture, owner);
 });
 
 test("foreign writable store, replay rebuild and backup are blocked under ownership", async (t) => {
@@ -100,14 +98,10 @@ test("foreign writable store, replay rebuild and backup are blocked under owners
   assert.equal(ownedStore.getStatus().integrity, "ok");
   ownedStore.close();
 
-  releaseWorldStateOwnership({
-    dbPath: fixture.dbPath,
-    ownerProof: owner.ownerProof,
-    finalReplayDigest: fixture.digest,
-  });
+  await releaseOwned(fixture, owner);
 });
 
-test("legacy manual ingestion process cannot mutate an owned production store", (t) => {
+test("legacy manual ingestion process cannot mutate an owned production store", async (t) => {
   const fixture = createFixture(t, "legacy-ingest");
   const owner = own(fixture, 300);
   const before = verifyReplay(fixture.dbPath);
@@ -133,11 +127,7 @@ test("legacy manual ingestion process cannot mutate an owned production store", 
   assert.equal(after.actualDigest, before.actualDigest);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).leases.length, 0);
 
-  releaseWorldStateOwnership({
-    dbPath: fixture.dbPath,
-    ownerProof: owner.ownerProof,
-    finalReplayDigest: fixture.digest,
-  });
+  await releaseOwned(fixture, owner);
 });
 
 test("real-process duplicate ownership admits exactly one live owner", async (t) => {
@@ -215,14 +205,10 @@ test("real-process read lease blocks publication without force-close", async (t)
   assert.equal(code, 0);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).leases.length, 0);
 
-  releaseWorldStateOwnership({
-    dbPath: fixture.dbPath,
-    ownerProof: owner.ownerProof,
-    finalReplayDigest: fixture.digest,
-  });
+  await releaseOwned(fixture, owner);
 });
 
-test("true read-only handles remain admitted during ordinary ownership", (t) => {
+test("true read-only handles remain admitted during ordinary ownership", async (t) => {
   const fixture = createFixture(t, "reader");
   const owner = own(fixture, 400);
 
@@ -235,11 +221,63 @@ test("true read-only handles remain admitted during ordinary ownership", (t) => 
   reader.close();
   assert.equal(inspectWorldStateAccess(fixture.dbPath).leases.length, 0);
 
-  releaseWorldStateOwnership({
-    dbPath: fixture.dbPath,
-    ownerProof: owner.ownerProof,
-    finalReplayDigest: fixture.digest,
-  });
+  await releaseOwned(fixture, owner);
+});
+
+test("owner-authorized in-place mutation cannot release ownership against the stale generation", async (t) => {
+  const fixture = createFixture(t, "owned-mutation-release");
+  const owner = own(fixture, 500);
+  const observedAt = new Date(1_800_000_000 * 1000).toISOString();
+  const runId = "owned-mutation-run";
+
+  const store = openStore(fixture.dbPath, { ownerProof: owner.ownerProof });
+  try {
+    store.startRun({
+      id: runId,
+      triggerName: "acq1a-owned-mutation-test",
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      operationMode: "read_only",
+      startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId,
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      observedAt,
+      cursor: { complete: true },
+      events: [],
+    });
+    store.finishRun({
+      id: runId,
+      status: "verified",
+      finishedAt: observedAt,
+      stats: { fixture: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const changed = verifyReplay(fixture.dbPath);
+  assert.equal(changed.matched, true);
+  assert.notEqual(changed.actualDigest, fixture.digest);
+
+  await assert.rejects(
+    releaseWorldStateOwnership({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      finalReplayDigest: fixture.digest,
+      inspectGeneration: replayInspector,
+      maxWaitMs: 0,
+    }),
+    { code: "recovery_required" },
+  );
+
+  const state = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(state.owner.ownerId, owner.ownerId);
+  assert.ok(state.publication, "generation mismatch must leave fail-closed recovery residue");
 });
 
 test("abrupt owner death remains recovery_required even after arbitrary age", (t) => {
@@ -303,6 +341,20 @@ async function waitForChildToken(child, token) {
   } finally {
     clearTimeout(deadline);
   }
+}
+
+function replayInspector({ dbPath, ownerProof, publicationBarrierId }) {
+  return verifyReplay(dbPath, { ownerProof, publicationBarrierId });
+}
+
+async function releaseOwned(fixture, owner) {
+  return releaseWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
+  });
 }
 
 function createFixture(t, label) {
