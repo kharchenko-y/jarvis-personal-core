@@ -112,7 +112,11 @@ function snapshotTable(db, tableName) {
   ).all().map((row) => Object.fromEntries(
     columns.map((column) => [column.name, normalizeSqliteValue(row[column.name])])
   ));
-  rows.sort((left, right) => canonicalJson(left).localeCompare(canonicalJson(right)));
+  rows.sort((left, right) => {
+    const leftKey = canonicalJson(left);
+    const rightKey = canonicalJson(right);
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  });
 
   return {
     name: tableName,
