@@ -106,12 +106,23 @@ function snapshotTable(db, tableName) {
     );
   }
 
-  const selectList = columns.map((column) => quoteIdentifier(column.name)).join(", ");
+  const semanticHiddenColumns = tableName === "automation_run"
+    ? [{ sql: "rowid", key: "__jarvis_semantic_rowid" }]
+    : [];
+  const selectList = [
+    ...semanticHiddenColumns.map((column) => `${column.sql} AS ${quoteIdentifier(column.key)}`),
+    ...columns.map((column) => quoteIdentifier(column.name)),
+  ].join(", ");
   const rows = db.prepare(
     `SELECT ${selectList} FROM ${quoteIdentifier(tableName)}`
-  ).all().map((row) => Object.fromEntries(
-    columns.map((column) => [column.name, normalizeSqliteValue(row[column.name])])
-  ));
+  ).all().map((row) => ({
+    ...Object.fromEntries(
+      semanticHiddenColumns.map((column) => [column.key, normalizeSqliteValue(row[column.key])]),
+    ),
+    ...Object.fromEntries(
+      columns.map((column) => [column.name, normalizeSqliteValue(row[column.name])]),
+    ),
+  }));
   rows.sort((left, right) => {
     const leftKey = canonicalJson(left);
     const rightKey = canonicalJson(right);
