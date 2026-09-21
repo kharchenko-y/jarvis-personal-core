@@ -1,6 +1,6 @@
 # Jarvis Teams Reliability Plan
 
-Status: design target before Windows/live proof.
+Status: partial live transport proof complete; missed-activity semantic proof and local redundancy paths remain pending.
 
 ## Goal
 
@@ -8,7 +8,7 @@ Do not rely on a single Teams integration path for high-stakes academic changes.
 
 ## Constraints
 
-- Direct Microsoft Graph channel-message reads are tenant/admin gated for the VU account.
+- Direct Microsoft Graph channel-message reads and custom app registration are blocked by VU tenant policy for this use case.
 - Direct Outlook access is also tenant/admin gated.
 - Existing VU Outlook -> Gmail forwarding is available and should be reused rather than adding another Microsoft dependency.
 - External writes remain unauthorized.
@@ -18,7 +18,7 @@ Do not rely on a single Teams integration path for high-stakes academic changes.
 ### 1. Teams missed-activity email -> VU Outlook -> Gmail
 
 - Configure Teams missed-activity emails at the shortest available interval.
-- Existing VU Outlook forwarding delivers those messages into Gmail.
+- Existing VU Outlook forwarding is live-proven to deliver genuine Teams notification mail into Gmail.
 - Jarvis Gmail ingestion polls the personal/bridge Gmail account and extracts structured Teams notices.
 - This path is durable while the laptop is off, but it is not exhaustive because Teams only emails activity that Microsoft classifies as missed.
 
@@ -100,9 +100,11 @@ Delivery is a separate layer. A critical-change candidate may become eligible fo
 
 1. Windows/offline verify current 98-commit package.
 2. Configure Teams channel notifications + hourly missed-activity emails.
-3. Prove VU Outlook -> Gmail forwarding carries a real Teams missed-activity email.
-4. Add Gmail read-only ingestion with source heartbeat and Teams-mail normalizer.
-5. Add Windows notification listener with explicit local permission and heartbeat.
-6. Add optional Teams UI shadow reader only as tertiary redundancy.
-7. Add cross-source critical-change conflict detection and Teams coverage health to Morning Shadow.
-8. Run a real shadow observation before enabling any delivery automation.
+3. **Transport proof complete:** genuine Teams notification mail was observed across Microsoft Teams -> VU Outlook -> Gmail with DKIM/DMARC/ARC/SPF authentication evidence preserved. The observed template was a mention notification, not a missed-activity template.
+4. **Offline foundation complete:** TEAMS-1M-A semantic intake/provenance foundation is integrated, with verified origin and trusted Teams authority deliberately unavailable until a later live proof.
+5. Prove one genuine missed-activity template through the bounded Gmail read-only path without widening authority.
+6. Add/activate any production semantic Teams-mail path only under a new explicit gate.
+7. Add Windows notification listener with explicit local permission and heartbeat.
+8. Add optional Teams UI shadow reader only as tertiary redundancy.
+9. Add cross-source critical-change conflict detection and Teams coverage health to Morning Shadow.
+10. Run a real shadow observation before enabling any delivery automation.
