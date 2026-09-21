@@ -10,6 +10,7 @@ import { createVerifiedSnapshot } from "../src/backup.js";
 import { openReadOnlyStore } from "../src/read-only-store.js";
 import { rebuildReplay, verifyReplay } from "../src/replay.js";
 import { openStore } from "../src/store.js";
+import { computeWorldStateDurableFingerprint } from "../src/world-state-durable-fingerprint.js";
 import {
   acquireWorldStateOwnership,
   advanceWorldStateOwnedGeneration,
@@ -475,6 +476,36 @@ test("owned generation advance rejects stale base and guessed successor without 
   assert.equal(residue.publication.state, "acquiring");
 });
 
+test("durable fingerprint distinguishes semantic automation_run rowid ordering", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-acq1a-rowid-fingerprint-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = path.join(dir, "first.sqlite");
+  const second = path.join(dir, "second.sqlite");
+  seedRunOrdering(first, ["verified-run", "failed-run"]);
+  seedRunOrdering(second, ["failed-run", "verified-run"]);
+
+  const firstReader = openReadOnlyStore(first);
+  const secondReader = openReadOnlyStore(second);
+  try {
+    const query = {
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+    };
+    assert.equal(firstReader.getLatestRunForScope(query).id, "failed-run");
+    assert.equal(secondReader.getLatestRunForScope(query).id, "verified-run");
+  } finally {
+    firstReader.close();
+    secondReader.close();
+  }
+
+  assert.notEqual(
+    computeWorldStateDurableFingerprint(first),
+    computeWorldStateDurableFingerprint(second),
+    "fingerprint must bind hidden rowid ordering when Jarvis read semantics use it",
+  );
+});
+
 test("abrupt owner death remains recovery_required even after arbitrary age", async (t) => {
   const fixture = createFixture(t, "crash");
   const child = spawnSync(process.execPath, [import.meta.filename], {
@@ -505,6 +536,33 @@ test("abrupt owner death remains recovery_required even after arbitrary age", as
   );
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, crashed.ownerId);
 });
+
+function seedRunOrdering(dbPath, order) {
+  const store = openStore(dbPath);
+  try {
+    const startedAt = "2026-09-21T12:00:00.000Z";
+    for (const id of order) {
+      store.startRun({
+        id,
+        triggerName: "rowid_semantic_order_test",
+        sourceType: "vu_moodle",
+        sourceAccount: "emokymai.vu.lt",
+        scope: "active_courses",
+        operationMode: "read_only",
+        startedAt,
+      });
+      store.finishRun({
+        id,
+        status: id === "verified-run" ? "verified" : "failed",
+        finishedAt: startedAt,
+        errorCode: id === "failed-run" ? "synthetic_failure" : null,
+        stats: { semanticOrderFixture: true },
+      });
+    }
+  } finally {
+    store.close();
+  }
+}
 
 async function waitForChildRelease() {
   process.stdin.setEncoding("utf8");
