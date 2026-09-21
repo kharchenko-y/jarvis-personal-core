@@ -9,6 +9,9 @@ export const WORLD_STATE_ACCESS_LEASE_VERSION = "world-state-access-lease-v1";
 export const WORLD_STATE_PUBLICATION_BARRIER_VERSION = "world-state-publication-barrier-v1";
 export const WORLD_STATE_PUBLICATION_MAX_WAIT_MS = 5_000;
 
+const PUBLICATION_BARRIER_PURPOSE = "publication";
+const OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE = "owned_generation_advance";
+
 const ACCESS_SUFFIX = ".acq-access";
 const OWNER_FILE = "owner.json";
 const BARRIER_FILE = "publication.json";
@@ -210,6 +213,7 @@ export async function establishWorldStatePublicationBarrier({
   const barrierId = randomUUID();
   const acquiring = {
     version: WORLD_STATE_PUBLICATION_BARRIER_VERSION,
+    purpose: PUBLICATION_BARRIER_PURPOSE,
     databasePathHash: target.pathHash,
     barrierId,
     ownerId: owner.ownerId,
@@ -335,6 +339,159 @@ export async function completeWorldStatePublication({
   });
 }
 
+export async function advanceWorldStateOwnedGeneration({
+  dbPath,
+  ownerProof,
+  previousReplayDigest,
+  nextReplayDigest,
+  inspectGeneration,
+  maxWaitMs = WORLD_STATE_PUBLICATION_MAX_WAIT_MS,
+  nowMs = Date.now,
+  wait = defaultWait,
+} = {}) {
+  requireDigest(previousReplayDigest, "previousReplayDigest");
+  requireDigest(nextReplayDigest, "nextReplayDigest");
+  if (previousReplayDigest === nextReplayDigest) {
+    throw new WorldStateOwnershipError(
+      "Owned generation advance requires a distinct successor digest",
+      "invalid_generation_advance",
+    );
+  }
+  if (typeof inspectGeneration !== "function") {
+    throw new WorldStateOwnershipError(
+      "Owned generation advance requires a generation inspector",
+      "publication_inspector_required",
+    );
+  }
+  if (!Number.isInteger(maxWaitMs) || maxWaitMs < 0 || maxWaitMs > WORLD_STATE_PUBLICATION_MAX_WAIT_MS) {
+    throw new WorldStateOwnershipError(
+      "Owned generation quiescence wait is out of bounds",
+      "invalid_publication_wait",
+    );
+  }
+  if (typeof nowMs !== "function" || typeof wait !== "function") {
+    throw new WorldStateOwnershipError(
+      "Owned generation clock/wait contract is invalid",
+      "invalid_publication_wait",
+    );
+  }
+
+  const target = canonicalDatabaseIdentity(dbPath, { mustExist: true });
+  const paths = ensureAccessArea(target.canonicalPath);
+  const owner = requireExactOwner(paths, target, ownerProof);
+  if (owner.expectedReplayDigest !== previousReplayDigest) {
+    throw recoveryRequired("Owned generation advance does not start from the current owned generation");
+  }
+  if (fs.existsSync(paths.barrierPath)) {
+    throw recoveryRequired("A World State quiescence barrier already exists");
+  }
+
+  const barrierId = randomUUID();
+  const acquiring = {
+    version: WORLD_STATE_PUBLICATION_BARRIER_VERSION,
+    purpose: OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE,
+    databasePathHash: target.pathHash,
+    barrierId,
+    ownerId: owner.ownerId,
+    ownerGeneration: owner.generation,
+    expectedReplayDigest: owner.expectedReplayDigest,
+    targetReplayDigest: nextReplayDigest,
+    state: "acquiring",
+    createdAtUnix: Math.floor(Number(nowMs()) / 1_000),
+  };
+  try {
+    writeExclusiveJson(paths.barrierPath, acquiring);
+  } catch (cause) {
+    if (cause?.code === "EEXIST") throw recoveryRequired("A World State quiescence barrier already exists", cause);
+    throw new WorldStateOwnershipError(
+      "Could not establish owned generation quiescence barrier",
+      "publication_barrier_failed",
+      cause,
+    );
+  }
+
+  const startedAt = finiteNow(nowMs);
+  while (true) {
+    const leases = readLeases(paths);
+    if (leases.length === 0) break;
+    const elapsed = Math.max(0, finiteNow(nowMs) - startedAt);
+    if (elapsed >= maxWaitMs) {
+      removeExactBarrier(paths.barrierPath, barrierId);
+      cleanupAccessArea(paths);
+      throw new WorldStateOwnershipError(
+        "Production handles did not quiesce within the bounded owned-generation window",
+        "publication_quiescence_unavailable",
+      );
+    }
+    const remaining = maxWaitMs - elapsed;
+    await wait(Math.min(25, Math.max(1, remaining)));
+  }
+
+  if (countActiveIngestionLocks(target.canonicalPath) !== 0) {
+    throw recoveryRequired("Ingestion lock state is not safe for owned generation advancement");
+  }
+
+  let generation;
+  try {
+    generation = await inspectGeneration(Object.freeze({
+      dbPath: target.canonicalPath,
+      ownerProof,
+      publicationBarrierId: barrierId,
+      expectedReplayDigest: nextReplayDigest,
+      barrierPurpose: OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE,
+    }));
+  } catch (cause) {
+    throw recoveryRequired("Owned successor generation could not be verified", cause);
+  }
+  requireGenerationEvidence(generation);
+  if (generation.actualDigest !== nextReplayDigest) {
+    throw recoveryRequired("Owned successor generation does not match the requested successor");
+  }
+
+  const ready = {
+    ...acquiring,
+    state: "ready",
+    verifiedReplayDigest: generation.actualDigest,
+    readyAtUnix: Math.floor(finiteNow(nowMs) / 1_000),
+  };
+  replaceJson(paths.barrierPath, ready);
+
+  const currentOwner = requireExactOwner(paths, target, ownerProof);
+  requireBarrier(
+    paths,
+    target,
+    currentOwner,
+    barrierId,
+    "ready",
+    OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE,
+  );
+  requireZeroAccessLeases(paths);
+  if (countActiveIngestionLocks(target.canonicalPath) !== 0) {
+    throw recoveryRequired("Ingestion lock state changed during owned generation advancement");
+  }
+  if (currentOwner.generation !== owner.generation
+    || currentOwner.expectedReplayDigest !== previousReplayDigest) {
+    throw recoveryRequired("Owned generation changed during successor verification");
+  }
+
+  const updatedOwner = {
+    ...currentOwner,
+    generation: currentOwner.generation + 1,
+    expectedReplayDigest: nextReplayDigest,
+  };
+  replaceJson(paths.ownerPath, updatedOwner);
+  removeExactBarrier(paths.barrierPath, barrierId);
+
+  return Object.freeze({
+    advanced: true,
+    ownerId: currentOwner.ownerId,
+    previousGeneration: currentOwner.generation,
+    generation: updatedOwner.generation,
+    previousReplayDigest,
+    expectedReplayDigest: nextReplayDigest,
+  });
+}
+
 export async function abortWorldStatePublication({
   dbPath,
   ownerProof,
@@ -405,13 +562,14 @@ export function assertWorldStatePublicationInspection({
   const target = canonicalDatabaseIdentity(dbPath, { mustExist: true });
   const paths = ensureAccessArea(target.canonicalPath);
   const owner = requireExactOwner(paths, target, ownerProof);
-  const barrier = requireBarrier(paths, target, owner, publicationBarrierId, null);
+  const barrier = requireBarrier(paths, target, owner, publicationBarrierId, null, null);
   return Object.freeze({
     database: target,
     ownerId: owner.ownerId,
     generation: owner.generation,
     barrierId: barrier.barrierId,
     barrierState: barrier.state,
+    barrierPurpose: barrier.purpose,
     expectedReplayDigest: barrier.expectedReplayDigest,
   });
 }
@@ -473,6 +631,7 @@ export function inspectWorldStateAccess(dbPath) {
       ownerId: barrier.ownerId,
       ownerGeneration: barrier.ownerGeneration,
       expectedReplayDigest: barrier.expectedReplayDigest,
+      purpose: barrier.purpose,
       state: barrier.state,
     }) : null,
     leases: Object.freeze(leases),
@@ -652,6 +811,7 @@ function readOwner(filePath, target) {
 function readBarrier(filePath, target) {
   const value = readBoundedJson(filePath, "publication_barrier_invalid");
   if (!value || value.version !== WORLD_STATE_PUBLICATION_BARRIER_VERSION
+    || ![PUBLICATION_BARRIER_PURPOSE, OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE].includes(value.purpose)
     || value.databasePathHash !== target.pathHash
     || !OWNER_ID.test(value.barrierId || "")
     || !OWNER_ID.test(value.ownerId || "")
@@ -690,7 +850,7 @@ function verifyOwnerProof(owner, target, ownerProof) {
   }
 }
 
-function requireBarrier(paths, target, owner, barrierId, requiredState) {
+function requireBarrier(paths, target, owner, barrierId, requiredState, requiredPurpose = PUBLICATION_BARRIER_PURPOSE) {
   if (!fs.existsSync(paths.barrierPath)) {
     throw new WorldStateOwnershipError("Publication barrier is not established", "publication_barrier_required");
   }
@@ -698,7 +858,8 @@ function requireBarrier(paths, target, owner, barrierId, requiredState) {
   if (barrier.ownerId !== owner.ownerId || barrier.ownerGeneration !== owner.generation
     || barrier.expectedReplayDigest !== owner.expectedReplayDigest
     || barrier.barrierId !== barrierId
-    || (requiredState !== null && barrier.state !== requiredState)) {
+    || (requiredState !== null && barrier.state !== requiredState)
+    || (requiredPurpose !== null && barrier.purpose !== requiredPurpose)) {
     throw recoveryRequired("Publication barrier does not match current ownership generation");
   }
   return barrier;
