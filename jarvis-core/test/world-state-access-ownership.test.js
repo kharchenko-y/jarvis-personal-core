@@ -250,8 +250,6 @@ test("real-process read lease blocks publication without force-close", async (t)
       establishWorldStatePublicationBarrier({
         dbPath: fixture.dbPath,
         ownerProof: owner.ownerProof,
-        inspectGeneration: ({ dbPath, ownerProof, publicationBarrierId }) =>
-          verifyReplay(dbPath, { ownerProof, publicationBarrierId }),
         maxWaitMs: 0,
       })),
     { code: "publication_quiescence_unavailable" },
