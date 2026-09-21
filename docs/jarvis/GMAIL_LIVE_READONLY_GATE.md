@@ -94,9 +94,9 @@ A separate 7-day live acquisition dry-run has now been executed successfully on 
 Conservative routing hints remain:
 
 - `vu_academic` -> `from:vu.lt`;
-- `teams_missed_activity` -> `subject:(Microsoft Teams)`.
+- `teams_missed_activity` -> `from:no-reply@teams.mail.microsoft`.
 
-These are acquisition hints only, never semantic classifications.
+These are acquisition hints only, never semantic classifications. The Teams sender route was tightened after a live forwarded Teams notification was observed from `no-reply@teams.mail.microsoft`; downstream missed-activity recognition remains independent, so mention/meeting/other Teams notifications do not become missed-activity facts merely because the sender query matched.
 
 Verified result:
 
