@@ -221,7 +221,7 @@ test("Gmail promotion rejects same-source audit-only drift that leaves replay-cu
       triggerName: "gmail_audit_only_drift",
       sourceType: "gmail",
       sourceAccount: "default",
-      scope: "academic_mail_receipts",
+      scope: "audit_only_scope",
       operationMode: "read_only",
       startedAt,
     });
