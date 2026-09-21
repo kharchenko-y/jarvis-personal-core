@@ -485,11 +485,7 @@ export async function abortWorldStatePublication({
   dbPath,
   ownerProof,
   publicationBarrierId,
-  inspectGeneration,
 } = {}) {
-  if (typeof inspectGeneration !== "function") {
-    throw new WorldStateOwnershipError("Publication generation inspector is required", "publication_inspector_required");
-  }
   const target = canonicalDatabaseIdentity(dbPath, { mustExist: true });
   const paths = ensureAccessArea(target.canonicalPath);
   const owner = requireExactOwner(paths, target, ownerProof);
@@ -501,12 +497,11 @@ export async function abortWorldStatePublication({
 
   let generation;
   try {
-    generation = await inspectGeneration(Object.freeze({
+    generation = await inspectCanonicalReplayGeneration({
       dbPath: target.canonicalPath,
       ownerProof,
       publicationBarrierId: barrier.barrierId,
-      expectedReplayDigest: barrier.expectedReplayDigest,
-    }));
+    });
   } catch (cause) {
     throw recoveryRequired("Original production generation could not be verified", cause);
   }
