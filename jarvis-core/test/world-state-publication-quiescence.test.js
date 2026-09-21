@@ -111,16 +111,46 @@ test("verified publication advances owned generation before barrier release", as
   });
 });
 
-test("generation mismatch under a barrier remains fail-closed recovery_required", async (t) => {
+test("generation mismatch ignores caller-supplied fake inspector and remains fail-closed", async (t) => {
   const fixture = createFixture(t, "generation-mismatch");
   const owner = await own(fixture, 400);
-  const otherDigest = "f".repeat(64) === fixture.digest ? "e".repeat(64) : "f".repeat(64);
+  const observedAt = new Date(1_800_000_300 * 1000).toISOString();
+  const store = openStore(fixture.dbPath, { ownerProof: owner.ownerProof });
+  try {
+    store.startRun({
+      id: "publication-mismatch-run",
+      triggerName: "publication-mismatch",
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      operationMode: "read_only",
+      startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId: "publication-mismatch-run",
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      observedAt,
+      cursor: { changed: true },
+      events: [],
+    });
+    store.finishRun({
+      id: "publication-mismatch-run",
+      status: "verified",
+      finishedAt: observedAt,
+    });
+  } finally {
+    store.close();
+  }
+  const changed = verifyReplay(fixture.dbPath);
+  assert.notEqual(changed.actualDigest, fixture.digest);
 
   await assert.rejects(
     establishWorldStatePublicationBarrier({
       dbPath: fixture.dbPath,
       ownerProof: owner.ownerProof,
-      inspectGeneration: async () => ({ matched: true, actualDigest: otherDigest }),
+      inspectGeneration: async () => ({ matched: true, actualDigest: fixture.digest }),
       maxWaitMs: 0,
     }),
     { code: "recovery_required" },
@@ -240,6 +270,7 @@ function createCalendarManifest(fixture) {
     failedCandidatePath: paths.failed,
     sourceExpectedDigest: digest,
     sourceActualDigest: digest,
+    sourceDurableFingerprint: digest,
     stageExpectedDigest: digest,
     stageActualDigest: digest,
     backupExpectedDigest: digest,
@@ -269,6 +300,7 @@ function createGmailManifest(fixture) {
     failedCandidatePath: paths.failed,
     sourceExpectedDigest: digest,
     sourceActualDigest: digest,
+    sourceDurableFingerprint: digest,
     stageExpectedDigest: digest,
     stageActualDigest: digest,
     backupExpectedDigest: digest,
