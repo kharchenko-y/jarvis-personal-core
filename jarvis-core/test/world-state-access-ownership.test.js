@@ -13,14 +13,13 @@ import { openStore } from "../src/store.js";
 import {
   acquireWorldStateOwnership,
   advanceWorldStateOwnedGeneration,
-  assertWorldStatePublicationReady,
   inspectWorldStateAccess,
   releaseWorldStateOwnership,
   WorldStateOwnershipError,
 } from "../src/world-state-access-ownership.js";
 
 if (process.env.ACQ1A_CRASH_CHILD === "true") {
-  acquireWorldStateOwnership({
+  await acquireWorldStateOwnership({
     dbPath: process.env.ACQ1A_DB_PATH,
     initialReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
     nowUnix: 600,
@@ -29,7 +28,7 @@ if (process.env.ACQ1A_CRASH_CHILD === "true") {
 }
 
 if (process.env.ACQ1A_HOLD_OWNER_CHILD === "true") {
-  const owner = acquireWorldStateOwnership({
+  const owner = await acquireWorldStateOwnership({
     dbPath: process.env.ACQ1A_DB_PATH,
     initialReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
     nowUnix: 700,
@@ -40,9 +39,17 @@ if (process.env.ACQ1A_HOLD_OWNER_CHILD === "true") {
     dbPath: process.env.ACQ1A_DB_PATH,
     ownerProof: owner.ownerProof,
     finalReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
+  process.exit(0);
+}
+
+if (process.env.ACQ1A_HOLD_WRITER_CHILD === "true") {
+  const ownerProof = JSON.parse(process.env.ACQ1A_OWNER_PROOF_JSON);
+  const store = openStore(process.env.ACQ1A_DB_PATH, { ownerProof });
+  process.stdout.write("writer_ready\n");
+  await waitForChildRelease();
+  store.close();
   process.exit(0);
 }
 
@@ -56,15 +63,15 @@ if (process.env.ACQ1A_HOLD_READER_CHILD === "true") {
 
 test("only one owner is admitted and raw owner proof is never persisted", async (t) => {
   const fixture = createFixture(t, "owner");
-  const owner = acquireWorldStateOwnership({
+  const owner = await acquireWorldStateOwnership({
     dbPath: fixture.dbPath,
     initialReplayDigest: fixture.digest,
     nowUnix: 100,
   });
 
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, owner.ownerId);
-  assert.throws(
-    () => acquireWorldStateOwnership({
+  await assert.rejects(
+    acquireWorldStateOwnership({
       dbPath: fixture.dbPath,
       initialReplayDigest: fixture.digest,
       nowUnix: 101,
@@ -80,7 +87,7 @@ test("only one owner is admitted and raw owner proof is never persisted", async 
 
 test("foreign writable store, replay rebuild and backup are blocked under ownership", async (t) => {
   const fixture = createFixture(t, "foreign-writes");
-  const owner = own(fixture, 200);
+  const owner = await own(fixture, 200);
 
   assert.throws(
     () => openStore(fixture.dbPath),
@@ -105,7 +112,7 @@ test("foreign writable store, replay rebuild and backup are blocked under owners
 
 test("legacy manual ingestion process cannot mutate an owned production store", async (t) => {
   const fixture = createFixture(t, "legacy-ingest");
-  const owner = own(fixture, 300);
+  const owner = await own(fixture, 300);
   const before = verifyReplay(fixture.dbPath);
 
   const input = path.join(fixture.dir, "manual.json");
@@ -171,9 +178,59 @@ test("real-process duplicate ownership admits exactly one live owner", async (t)
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
+test("ownership acquisition rejects a fabricated initial generation before write authority escapes", async (t) => {
+  const fixture = createFixture(t, "fabricated-initial-generation");
+  const fakeDigest = fixture.digest === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64);
+
+  await assert.rejects(
+    acquireWorldStateOwnership({
+      dbPath: fixture.dbPath,
+      initialReplayDigest: fakeDigest,
+      nowUnix: 750,
+    }),
+    { code: "recovery_required" },
+  );
+
+  const residue = inspectWorldStateAccess(fixture.dbPath);
+  assert.ok(residue.owner, "failed canonical generation-zero binding must remain fail-closed");
+  assert.equal(residue.owner.expectedReplayDigest, fakeDigest);
+});
+
+test("real-process exact-proof second writer is denied until the writer slot is released", async (t) => {
+  const fixture = createFixture(t, "real-process-writer-slot");
+  const owner = await own(fixture, 775);
+  const writer = spawn(process.execPath, [import.meta.filename], {
+    cwd: path.join(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      ACQ1A_HOLD_WRITER_CHILD: "true",
+      ACQ1A_DB_PATH: fixture.dbPath,
+      ACQ1A_OWNER_PROOF_JSON: JSON.stringify(owner.ownerProof),
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  t.after(() => { if (!writer.killed) writer.kill(); });
+  await waitForChildToken(writer, "writer_ready");
+
+  assert.throws(
+    () => openStore(fixture.dbPath, { ownerProof: owner.ownerProof }),
+    { code: "write_lease_busy" },
+  );
+
+  writer.stdin.write("release\n");
+  const [code, signal] = await once(writer, "exit");
+  assert.equal(signal, null);
+  assert.equal(code, 0);
+
+  const second = openStore(fixture.dbPath, { ownerProof: owner.ownerProof });
+  second.close();
+  await releaseOwned(fixture, owner);
+});
+
 test("real-process read lease blocks publication without force-close", async (t) => {
   const fixture = createFixture(t, "real-process-reader");
-  const owner = own(fixture, 800);
+  const owner = await own(fixture, 800);
   const reader = spawn(process.execPath, [import.meta.filename], {
     cwd: path.join(import.meta.dirname, ".."),
     env: {
@@ -212,7 +269,7 @@ test("real-process read lease blocks publication without force-close", async (t)
 
 test("true read-only handles remain admitted during ordinary ownership", async (t) => {
   const fixture = createFixture(t, "reader");
-  const owner = own(fixture, 400);
+  const owner = await own(fixture, 400);
 
   const reader = openReadOnlyStore(fixture.dbPath);
   assert.equal(reader.getStatus().integrity, "ok");
@@ -228,7 +285,7 @@ test("true read-only handles remain admitted during ordinary ownership", async (
 
 test("owner-authorized in-place mutation cannot release ownership against the stale generation", async (t) => {
   const fixture = createFixture(t, "owned-mutation-release");
-  const owner = own(fixture, 500);
+  const owner = await own(fixture, 500);
   const observedAt = new Date(1_800_000_000 * 1000).toISOString();
   const runId = "owned-mutation-run";
 
@@ -271,8 +328,7 @@ test("owner-authorized in-place mutation cannot release ownership against the st
       dbPath: fixture.dbPath,
       ownerProof: owner.ownerProof,
       finalReplayDigest: fixture.digest,
-      inspectGeneration: replayInspector,
-      maxWaitMs: 0,
+        maxWaitMs: 0,
     }),
     { code: "recovery_required" },
   );
@@ -284,7 +340,7 @@ test("owner-authorized in-place mutation cannot release ownership against the st
 
 test("owner-authorized in-place mutation can advance only through a purpose-bound verified successor generation", async (t) => {
   const fixture = createFixture(t, "owned-generation-advance");
-  const owner = own(fixture, 550);
+  const owner = await own(fixture, 550);
   const observedAt = new Date(1_800_000_100 * 1000).toISOString();
   const runId = "owned-generation-advance-run";
 
@@ -327,18 +383,6 @@ test("owner-authorized in-place mutation can advance only through a purpose-boun
     ownerProof: owner.ownerProof,
     previousReplayDigest: fixture.digest,
     nextReplayDigest: changed.actualDigest,
-    inspectGeneration: (inspection) => {
-      assert.throws(
-        () => assertWorldStatePublicationReady({
-          dbPath: inspection.dbPath,
-          ownerProof: inspection.ownerProof,
-          publicationBarrierId: inspection.publicationBarrierId,
-        }),
-        { code: "recovery_required" },
-        "owned-generation barrier must not be reusable as publication authority",
-      );
-      return replayInspector(inspection);
-    },
     maxWaitMs: 0,
   });
 
@@ -357,7 +401,6 @@ test("owner-authorized in-place mutation can advance only through a purpose-boun
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: changed.actualDigest,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
@@ -365,7 +408,7 @@ test("owner-authorized in-place mutation can advance only through a purpose-boun
 
 test("owned generation advance rejects stale base and guessed successor without inventing authority", async (t) => {
   const fixture = createFixture(t, "owned-generation-reject");
-  const owner = own(fixture, 575);
+  const owner = await own(fixture, 575);
   const fakeDigest = fixture.digest === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64);
 
   await assert.rejects(
@@ -374,8 +417,7 @@ test("owned generation advance rejects stale base and guessed successor without 
       ownerProof: owner.ownerProof,
       previousReplayDigest: fakeDigest,
       nextReplayDigest: fixture.digest,
-      inspectGeneration: replayInspector,
-      maxWaitMs: 0,
+        maxWaitMs: 0,
     }),
     { code: "recovery_required" },
   );
@@ -423,8 +465,7 @@ test("owned generation advance rejects stale base and guessed successor without 
       ownerProof: owner.ownerProof,
       previousReplayDigest: fixture.digest,
       nextReplayDigest: fakeDigest,
-      inspectGeneration: replayInspector,
-      maxWaitMs: 0,
+        maxWaitMs: 0,
     }),
     { code: "recovery_required" },
   );
@@ -436,7 +477,7 @@ test("owned generation advance rejects stale base and guessed successor without 
   assert.equal(residue.publication.state, "acquiring");
 });
 
-test("abrupt owner death remains recovery_required even after arbitrary age", (t) => {
+test("abrupt owner death remains recovery_required even after arbitrary age", async (t) => {
   const fixture = createFixture(t, "crash");
   const child = spawnSync(process.execPath, [import.meta.filename], {
     cwd: path.join(import.meta.dirname, ".."),
@@ -456,8 +497,8 @@ test("abrupt owner death remains recovery_required even after arbitrary age", (t
   assert.ok(crashed);
   assert.equal(crashed.acquiredAtUnix, 600);
 
-  assert.throws(
-    () => acquireWorldStateOwnership({
+  await assert.rejects(
+    acquireWorldStateOwnership({
       dbPath: fixture.dbPath,
       initialReplayDigest: fixture.digest,
       nowUnix: 9_999_999_999,
@@ -499,16 +540,11 @@ async function waitForChildToken(child, token) {
   }
 }
 
-function replayInspector({ dbPath, ownerProof, publicationBarrierId }) {
-  return verifyReplay(dbPath, { ownerProof, publicationBarrierId });
-}
-
 async function releaseOwned(fixture, owner) {
   return releaseWorldStateOwnership({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
-    inspectGeneration: replayInspector,
     maxWaitMs: 0,
   });
 }
@@ -524,7 +560,7 @@ function createFixture(t, label) {
   return { dir, dbPath, digest: replay.actualDigest };
 }
 
-function own(fixture, nowUnix) {
+async function own(fixture, nowUnix) {
   return acquireWorldStateOwnership({
     dbPath: fixture.dbPath,
     initialReplayDigest: fixture.digest,
