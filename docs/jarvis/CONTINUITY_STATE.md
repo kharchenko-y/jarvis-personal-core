@@ -2,15 +2,15 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-18
+updated_at: 2026-09-21
 phase: Phase 3 academic shadow / maximum-context expansion
-status: academic_refresh_mcp_integrated_local_windows_autostart_verified
+status: teams_mail_transport_and_sender_routing_integrated_acq1a_in_review
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
   exact_head_policy: live_sync_before_substantial_work
-  latest_integrated_runtime_process_baseline: 5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6
+  latest_integrated_runtime_process_baseline: 0601c234042901a0b11a74bcb77d266190ed8150
   note: docs-only merges may advance main; do not recursively churn continuity to pin their SHA.
 
 verification:
@@ -37,6 +37,7 @@ verification:
       mcp_tool_call: pass
       world_state_hash_unchanged: true
       autostart_task: running
+      clean_logon_autostart_proof: verified
       proof: docs/jarvis/proofs/ACADEMIC_REFRESH_MCP_LOCAL_AUTOSTART_PROOF_2026-09-18.md
   rds3_pr67:
     integration_head: 97d5b2b321320e26998ad40b933bf4e441b7b20b
@@ -258,9 +259,30 @@ email_semantics:
   live_semantic_read_requires_separate_gate: true
 
 teams:
-  direct_graph_constraint: tenant_or_admin_policy_may_block
+  direct_graph_constraint: blocked_by_vu_tenant_policy
+  graph_or_custom_app_registration_allowed: false
   signal_contracts: verified
   coverage_contracts: verified
+  teams_1m_a:
+    pr: 88
+    merge_commit: ee3dbf6c56b711fd66a1e6d1193c29aa9c885ac6
+    status: integrated_offline_foundation
+    verified_microsoft_origin_available: false
+    trusted_teams_authority_available: false
+  mail_transport_live_proof:
+    pr: 89
+    merge_commit: 287fe9484607669fd7afc528ed5eacf71645192e
+    route: teams_to_vu_outlook_to_gmail
+    observed_notification_kind: mention
+    observed_sender: no-reply@teams.mail.microsoft
+    receiver_authentication: dkim_dmarc_arc_spf_pass
+    missed_activity_template_proven: false
+  gmail_sender_routing:
+    pr: 90
+    merge_commit: 0601c234042901a0b11a74bcb77d266190ed8150
+    query_hint: from:no-reply@teams.mail.microsoft
+    semantic_recognition_still_downstream: true
+    query_match_grants_semantic_authority: false
   missed_activity_mail_bridge: integrated_offline
   authoritative_complete_live_ingestion: not_established
   complete_absence_claim_allowed: false
@@ -275,7 +297,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: academic_refresh_mcp_complete_local_autostart_verified_next_freshness_orchestration
+    state: acq1a_world_state_ownership_quiescence_pr87_pending_independent_review
     final_merge_order_authority: true
   rds3:
     integration_pr: 67
@@ -312,14 +334,18 @@ pending_independent_work:
   - Academic_Refresh_Orchestration_Coverage_v1_issue_73
   - source_availability_RnD_issue_65_as_basis
   - manual_commitment_local_apply
+  - ACQ_1A_PR87_independent_reliability_review
+  - Teams_missed_activity_one_message_live_semantic_proof
   - Teams_M365_coverage_expansion
   - branch_protection_issue_23_negative_test_evidence
   - future_bounded_semantic_email_live_gate_not_yet_authorized
 
 next_sequence:
-  - use_main_5b85acf_as_canonical_Academic_Refresh_MCP_baseline
+  - live_sync_current_main_before_substantial_work
+  - independently_review_ACQ_1A_PR87_exact_head_before_merge
+  - merge_ACQ_1A_only_after_reliability_acceptance
+  - implement_ACQ_1B_supervised_bounded_acquisition_and_two_cycle_proof
   - preserve_local_read_side_autostart_without_provider_credentials
-  - design_and_authorize_bounded_freshness_provider_acquisition_separately
   - preserve_issue_65_source_availability_semantics
   - do_not_expand_provider_OAuth_World_State_write_semantic_Gmail_or_LLM_authority_without_explicit_gate
 
