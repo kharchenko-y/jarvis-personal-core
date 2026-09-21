@@ -119,6 +119,23 @@ After registration:
 - Scheduled Task state: `Running`
 - `LastTaskResult=267009` (`0x41301`), the Windows Task Scheduler status for a task that is currently running
 
+## Clean logon autostart proof
+
+A later clean **Sign out -> Sign in** test closed the remaining Windows-logon uncertainty.
+
+Observed after the fresh interactive logon:
+
+- Windows Task Scheduler Operational event **119** recorded the task launch from the logon trigger;
+- event **129** recorded the PowerShell launcher process;
+- the launcher started the Node Academic Refresh MCP server in the new session;
+- loopback port `8765` was listening;
+- `/healthz` returned `ok=true`;
+- Scheduled Task state was `Running`;
+- `LastTaskResult=267009` (`0x41301`), meaning the task was currently running.
+
+The earlier task-end event observed during sign-out is expected for the `InteractiveToken` logon model and is not an autostart failure.
+
+This proves the read-side launcher survives the intended Windows user-session lifecycle and starts automatically on a real subsequent logon.
 ## Credential boundary
 
 Existing credential files were confirmed present without printing contents:
