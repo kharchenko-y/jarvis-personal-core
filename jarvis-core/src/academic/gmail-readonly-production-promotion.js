@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createVerifiedSnapshot } from "../backup.js";
 import { canonicalJson, sha256 } from "../canonical.js";
 import { verifyReplay } from "../replay.js";
+import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
 import {
   acquireWorldStateReadLease,
   assertWorldStateOwnerProofOrUnowned,
@@ -70,6 +71,13 @@ export async function prepareGmailReadonlyProductionPromotion({
 
   const sourceReplay = requireMatchedReplay(paths.sourcePath, "source_replay_mismatch");
   requireManifestReplay(sourceReplay, stageBinding.sourceExpectedDigest, stageBinding.sourceActualDigest, "source_changed_after_stage_preflight");
+  const sourceDurableFingerprint = computeWorldStateDurableFingerprint(paths.sourcePath);
+  if (sourceDurableFingerprint !== stageBinding.sourceDurableFingerprint) {
+    throw new GmailReadonlyPromotionError(
+      "Production durable base changed after Gmail stage creation",
+      "source_durable_base_changed",
+    );
+  }
 
   const stageVerification = verifyGmailReadonlyStageAfterExecution({
     stagePath: paths.stagePath,
@@ -112,6 +120,12 @@ export async function prepareGmailReadonlyProductionPromotion({
   const backupReplay = requireMatchedReplay(paths.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(paths.candidatePath, "candidate_replay_mismatch");
   requireReplayEqual(sourceReplay, backupReplay, "backup_source_digest_mismatch");
+  if (computeWorldStateDurableFingerprint(paths.backupPath) !== sourceDurableFingerprint) {
+    throw new GmailReadonlyPromotionError(
+      "Production backup does not match the complete durable source base",
+      "backup_durable_base_mismatch",
+    );
+  }
   requireReplayEqual(stageReplay, candidateReplay, "candidate_stage_digest_mismatch");
 
   if (durableNonGmailDigest(paths.backupPath) !== sourceNonGmailDigest || durableNonGmailDigest(paths.candidatePath) !== sourceNonGmailDigest) {
@@ -140,6 +154,7 @@ export async function prepareGmailReadonlyProductionPromotion({
     failedCandidatePath: paths.failedCandidatePath,
     sourceExpectedDigest: sourceReplay.expectedDigest,
     sourceActualDigest: sourceReplay.actualDigest,
+    sourceDurableFingerprint,
     stageExpectedDigest: stageReplay.expectedDigest,
     stageActualDigest: stageReplay.actualDigest,
     backupExpectedDigest: backupReplay.expectedDigest,
@@ -218,6 +233,12 @@ export function executeGmailReadonlyProductionPromotion({
   const backupReplay = requireMatchedReplay(manifest.backupPath, "backup_replay_mismatch");
   const candidateReplay = requireMatchedReplay(manifest.candidatePath, "candidate_replay_mismatch");
   requireManifestReplay(sourceReplay, manifest.sourceExpectedDigest, manifest.sourceActualDigest, "source_changed_after_promotion_preflight");
+  if (computeWorldStateDurableFingerprint(manifest.sourcePath, sourceAccess) !== manifest.sourceDurableFingerprint) {
+    throw new GmailReadonlyPromotionError(
+      "Production durable base changed after Gmail promotion preflight",
+      "source_durable_base_changed",
+    );
+  }
   requireManifestReplay(stageReplay, manifest.stageExpectedDigest, manifest.stageActualDigest, "stage_changed_after_promotion_preflight");
   requireManifestReplay(backupReplay, manifest.backupExpectedDigest, manifest.backupActualDigest, "backup_changed_after_promotion_preflight");
   requireManifestReplay(candidateReplay, manifest.candidateExpectedDigest, manifest.candidateActualDigest, "candidate_changed_after_promotion_preflight");
@@ -477,7 +498,8 @@ function normalizePreparationPaths({ sourcePath, stagePath, stageManifestPath, b
 function readStageBindingManifest(manifestPath) {
   const value = readJsonFile(manifestPath, "stage_manifest_invalid");
   if (!value || value.version !== GMAIL_READONLY_STAGE_VERSION || typeof value.sourcePath !== "string" || typeof value.stagePath !== "string"
-    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest) || !isSha(value.nonGmailDigest)) {
+    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
+    || !isSha(value.sourceDurableFingerprint) || !isSha(value.nonGmailDigest)) {
     throw new GmailReadonlyPromotionError("Gmail stage manifest is invalid", "stage_manifest_invalid");
   }
   return value;
@@ -486,7 +508,9 @@ function readStageBindingManifest(manifestPath) {
 function readPromotionManifest(manifestPath) {
   const value = readJsonFile(manifestPath, "promotion_manifest_invalid");
   if (!value || value.version !== GMAIL_READONLY_PROMOTION_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION || !ACCOUNT.test(value.account || "")
-    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest) || !isSha(value.stageExpectedDigest) || !isSha(value.stageActualDigest)
+    || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
+    || !isSha(value.sourceDurableFingerprint)
+    || !isSha(value.stageExpectedDigest) || !isSha(value.stageActualDigest)
     || !isSha(value.backupExpectedDigest) || !isSha(value.backupActualDigest) || !isSha(value.candidateExpectedDigest) || !isSha(value.candidateActualDigest)
     || !isSha(value.nonGmailDigest) || !isSha(value.gmailEvidenceDigest) || !Number.isInteger(value.entityCount) || value.entityCount < 0
     || !Number.isInteger(value.receiptCount) || value.receiptCount < 0 || !Number.isInteger(value.healthCount) || value.healthCount < 0
