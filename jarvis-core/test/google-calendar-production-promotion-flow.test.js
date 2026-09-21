@@ -98,7 +98,7 @@ test("Calendar promotion rejects same-source audit-only drift that leaves replay
       triggerName: "calendar_audit_only_drift",
       sourceType: "google_calendar",
       sourceAccount: "default",
-      scope: "calendar_registry",
+      scope: "audit_only_scope",
       operationMode: "read_only",
       startedAt,
     });
