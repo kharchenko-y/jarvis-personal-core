@@ -649,7 +649,7 @@ function acquireLease(dbPath, {
   const paths = ensureAccessArea(target.canonicalPath);
 
   if (fs.existsSync(paths.barrierPath)) {
-    throw new WorldStateOwnershipError("World State publication is in progress", "publication_barrier_active");
+    throw new WorldStateOwnershipError("World State quiescence barrier is active", "publication_barrier_active");
   }
 
   let owner = fs.existsSync(paths.ownerPath) ? readOwner(paths.ownerPath, target) : null;
@@ -675,7 +675,7 @@ function acquireLease(dbPath, {
     if (fs.existsSync(paths.barrierPath)) {
       removeExactLease(leasePath, leaseId);
       cleanupAccessArea(paths);
-      throw new WorldStateOwnershipError("World State publication is in progress", "publication_barrier_active");
+      throw new WorldStateOwnershipError("World State quiescence barrier is active", "publication_barrier_active");
     }
     const ownerAfter = fs.existsSync(paths.ownerPath) ? readOwner(paths.ownerPath, target) : null;
     if (requireOwnerProofWhenOwned && ownerAfter) verifyOwnerProof(ownerAfter, target, ownerProof);
@@ -821,8 +821,23 @@ function readBarrier(filePath, target) {
     || !Number.isInteger(value.createdAtUnix) || value.createdAtUnix < 0) {
     throw recoveryRequired("World State publication barrier is invalid");
   }
-  if (value.state === "ready" && !SHA256.test(value.verifiedReplayDigest || "")) {
-    throw recoveryRequired("Ready publication barrier lacks verified generation evidence");
+  if (value.purpose === PUBLICATION_BARRIER_PURPOSE && value.targetReplayDigest !== undefined) {
+    throw recoveryRequired("Publication barrier unexpectedly contains a successor-generation target");
+  }
+  if (value.purpose === OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE
+    && !SHA256.test(value.targetReplayDigest || "")) {
+    throw recoveryRequired("Owned generation barrier lacks a valid successor-generation target");
+  }
+  if (value.state === "ready") {
+    if (!SHA256.test(value.verifiedReplayDigest || "")) {
+      throw recoveryRequired("Ready publication barrier lacks verified generation evidence");
+    }
+    const expectedVerifiedDigest = value.purpose === PUBLICATION_BARRIER_PURPOSE
+      ? value.expectedReplayDigest
+      : value.targetReplayDigest;
+    if (value.verifiedReplayDigest !== expectedVerifiedDigest) {
+      throw recoveryRequired("Ready quiescence barrier verification does not match its purpose-bound generation");
+    }
   }
   return value;
 }
