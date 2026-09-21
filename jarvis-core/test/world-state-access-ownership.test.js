@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,30 @@ if (process.env.ACQ1A_CRASH_CHILD === "true") {
     initialReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
     nowUnix: 600,
   });
+  process.exit(0);
+}
+
+if (process.env.ACQ1A_HOLD_OWNER_CHILD === "true") {
+  const owner = acquireWorldStateOwnership({
+    dbPath: process.env.ACQ1A_DB_PATH,
+    initialReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
+    nowUnix: 700,
+  });
+  process.stdout.write("owner_ready\n");
+  await waitForChildRelease();
+  releaseWorldStateOwnership({
+    dbPath: process.env.ACQ1A_DB_PATH,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: process.env.ACQ1A_REPLAY_DIGEST,
+  });
+  process.exit(0);
+}
+
+if (process.env.ACQ1A_HOLD_READER_CHILD === "true") {
+  const reader = openReadOnlyStore(process.env.ACQ1A_DB_PATH);
+  process.stdout.write("reader_ready\n");
+  await waitForChildRelease();
+  reader.close();
   process.exit(0);
 }
 
@@ -115,6 +140,88 @@ test("legacy manual ingestion process cannot mutate an owned production store", 
   });
 });
 
+test("real-process duplicate ownership admits exactly one live owner", async (t) => {
+  const fixture = createFixture(t, "real-process-owner");
+  const holder = spawn(process.execPath, [import.meta.filename], {
+    cwd: path.join(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      ACQ1A_HOLD_OWNER_CHILD: "true",
+      ACQ1A_DB_PATH: fixture.dbPath,
+      ACQ1A_REPLAY_DIGEST: fixture.digest,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  t.after(() => { if (!holder.killed) holder.kill(); });
+  await waitForChildToken(holder, "owner_ready");
+
+  const contender = spawnSync(process.execPath, [import.meta.filename], {
+    cwd: path.join(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      ACQ1A_CRASH_CHILD: "true",
+      ACQ1A_DB_PATH: fixture.dbPath,
+      ACQ1A_REPLAY_DIGEST: fixture.digest,
+    },
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  assert.notEqual(contender.status, 0);
+  assert.match(contender.stderr, /recovery_required|ownership/i);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner !== null, true);
+
+  holder.stdin.write("release\n");
+  const [code, signal] = await once(holder, "exit");
+  assert.equal(signal, null);
+  assert.equal(code, 0);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+});
+
+test("real-process read lease blocks publication without force-close", async (t) => {
+  const fixture = createFixture(t, "real-process-reader");
+  const owner = own(fixture, 800);
+  const reader = spawn(process.execPath, [import.meta.filename], {
+    cwd: path.join(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      ACQ1A_HOLD_READER_CHILD: "true",
+      ACQ1A_DB_PATH: fixture.dbPath,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  t.after(() => { if (!reader.killed) reader.kill(); });
+  await waitForChildToken(reader, "reader_ready");
+  assert.deepEqual(inspectWorldStateAccess(fixture.dbPath).leases.map((lease) => lease.kind), ["read"]);
+
+  await assert.rejects(
+    import("../src/world-state-access-ownership.js").then(({ establishWorldStatePublicationBarrier }) =>
+      establishWorldStatePublicationBarrier({
+        dbPath: fixture.dbPath,
+        ownerProof: owner.ownerProof,
+        inspectGeneration: ({ dbPath, ownerProof, publicationBarrierId }) =>
+          verifyReplay(dbPath, { ownerProof, publicationBarrierId }),
+        maxWaitMs: 0,
+      })),
+    { code: "publication_quiescence_unavailable" },
+  );
+  assert.equal(reader.exitCode, null, "reader process must remain alive after publication refusal");
+
+  reader.stdin.write("release\n");
+  const [code, signal] = await once(reader, "exit");
+  assert.equal(signal, null);
+  assert.equal(code, 0);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).leases.length, 0);
+
+  releaseWorldStateOwnership({
+    dbPath: fixture.dbPath,
+    ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest,
+  });
+});
+
 test("true read-only handles remain admitted during ordinary ownership", (t) => {
   const fixture = createFixture(t, "reader");
   const owner = own(fixture, 400);
@@ -165,6 +272,38 @@ test("abrupt owner death remains recovery_required even after arbitrary age", (t
   );
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, crashed.ownerId);
 });
+
+async function waitForChildRelease() {
+  process.stdin.setEncoding("utf8");
+  const chunk = await new Promise((resolve) => process.stdin.once("data", resolve));
+  if (String(chunk).trim() !== "release") process.exit(3);
+}
+
+async function waitForChildToken(child, token) {
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+
+  const deadline = setTimeout(() => {
+    child.kill();
+  }, 10_000);
+  try {
+    while (!stdout.includes(token)) {
+      const winner = await Promise.race([
+        once(child.stdout, "data").then(() => "data"),
+        once(child, "exit").then(() => "exit"),
+      ]);
+      if (winner === "exit") {
+        throw new Error(`ACQ-1A child exited before ${token}: ${stderr}`);
+      }
+    }
+  } finally {
+    clearTimeout(deadline);
+  }
+}
 
 function createFixture(t, label) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jarvis-acq1a-${label}-`));
