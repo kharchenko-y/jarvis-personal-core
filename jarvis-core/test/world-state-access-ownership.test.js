@@ -363,6 +363,79 @@ test("owner-authorized in-place mutation can advance only through a purpose-boun
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
+test("owned generation advance rejects stale base and guessed successor without inventing authority", async (t) => {
+  const fixture = createFixture(t, "owned-generation-reject");
+  const owner = own(fixture, 575);
+  const fakeDigest = fixture.digest === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64);
+
+  await assert.rejects(
+    advanceWorldStateOwnedGeneration({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      previousReplayDigest: fakeDigest,
+      nextReplayDigest: fixture.digest,
+      inspectGeneration: replayInspector,
+      maxWaitMs: 0,
+    }),
+    { code: "recovery_required" },
+  );
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+
+  const observedAt = new Date(1_800_000_200 * 1000).toISOString();
+  const runId = "owned-generation-reject-run";
+  const store = openStore(fixture.dbPath, { ownerProof: owner.ownerProof });
+  try {
+    store.startRun({
+      id: runId,
+      triggerName: "acq1a-owned-generation-reject-test",
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      operationMode: "read_only",
+      startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId,
+      sourceType: "vu_moodle",
+      sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses",
+      observedAt,
+      cursor: { complete: true, generation: 2 },
+      events: [],
+    });
+    store.finishRun({
+      id: runId,
+      status: "verified",
+      finishedAt: observedAt,
+      stats: { fixture: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const changed = verifyReplay(fixture.dbPath);
+  assert.notEqual(changed.actualDigest, fixture.digest);
+  assert.notEqual(changed.actualDigest, fakeDigest);
+
+  await assert.rejects(
+    advanceWorldStateOwnedGeneration({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      previousReplayDigest: fixture.digest,
+      nextReplayDigest: fakeDigest,
+      inspectGeneration: replayInspector,
+      maxWaitMs: 0,
+    }),
+    { code: "recovery_required" },
+  );
+
+  const residue = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(residue.owner.expectedReplayDigest, fixture.digest);
+  assert.equal(residue.owner.generation, 0);
+  assert.equal(residue.publication.purpose, "owned_generation_advance");
+  assert.equal(residue.publication.state, "acquiring");
+});
+
 test("abrupt owner death remains recovery_required even after arbitrary age", (t) => {
   const fixture = createFixture(t, "crash");
   const child = spawnSync(process.execPath, [import.meta.filename], {
