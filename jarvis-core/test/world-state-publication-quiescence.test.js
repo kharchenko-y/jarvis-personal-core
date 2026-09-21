@@ -40,10 +40,12 @@ test("publication barrier denies new true readers and expanded direct Gmail read
     publicationBarrierId: barrier.barrierId,
     inspectGeneration: replayInspector,
   });
-  releaseWorldStateOwnership({
+  await releaseWorldStateOwnership({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
   });
 });
 
@@ -78,10 +80,12 @@ test("existing reader prevents publication until deterministic bounded refusal w
   assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
   reader.close();
 
-  releaseWorldStateOwnership({
+  await releaseWorldStateOwnership({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
   });
 });
 
@@ -104,10 +108,12 @@ test("verified publication advances owned generation before barrier release", as
   assert.equal(state.owner.expectedReplayDigest, fixture.digest);
   assert.equal(state.publication, null);
 
-  releaseWorldStateOwnership({
+  await releaseWorldStateOwnership({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
   });
 });
 
@@ -131,7 +137,7 @@ test("generation mismatch under a barrier remains fail-closed recovery_required"
   assert.equal(state.publication.state, "acquiring");
 });
 
-test("Calendar and Gmail promotion cannot bypass an active owner without exact proof and ready barrier", (t) => {
+test("Calendar and Gmail promotion cannot bypass an active owner without exact proof and ready barrier", async (t) => {
   const fixture = createFixture(t, "promotion-proof");
   const owner = own(fixture, 500);
   const calendarManifest = createCalendarManifest(fixture);
@@ -161,10 +167,12 @@ test("Calendar and Gmail promotion cannot bypass an active owner without exact p
     { code: "publication_barrier_required" },
   );
 
-  releaseWorldStateOwnership({
+  await releaseWorldStateOwnership({
     dbPath: fixture.dbPath,
     ownerProof: owner.ownerProof,
     finalReplayDigest: fixture.digest,
+    inspectGeneration: replayInspector,
+    maxWaitMs: 0,
   });
 });
 
