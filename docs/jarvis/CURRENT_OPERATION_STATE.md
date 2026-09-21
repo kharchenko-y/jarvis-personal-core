@@ -1,6 +1,6 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-09-17**
+Updated: **2026-09-21**
 
 This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work; do not recursively edit continuity merely to pin a docs-only merge SHA.
 
@@ -8,7 +8,7 @@ This is the highest-precedence compact operational handoff. Always live-sync Git
 
 The current canonical substantive integration baseline is:
 
-`8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`
+`0601c234042901a0b11a74bcb77d266190ed8150`
 
 It contains:
 
@@ -17,6 +17,10 @@ It contains:
 - **Source Health Diagnostics v1** integrated through PR #35 as a standalone deterministic interpretation layer over already-authoritative source metadata;
 - **Morning Brief Context Assembly v1** integrated through PR #42 as a deterministic, bounded, offline, read-only composition layer over already-materialized Morning Shadow/read-model state;
 - **RDS #3 bounded Morning materialization + Morning Brief Reasoning Projection v1** integrated through PR #67, including Package A/B/C and the accepted Watchtower corrections from Issues #68 and #69;
+- **Academic Refresh MCP Adapter v1** integrated through PR #85 and locally deployed on Windows;
+- **TEAMS-1M-A offline Teams-mail semantic foundation** integrated through PR #88 with verified Microsoft origin and trusted Teams authority deliberately unavailable;
+- **Teams mail transport proof** integrated through PR #89, proving a genuine Teams notification traversed Teams -> VU Outlook -> Gmail with receiver-side authentication evidence;
+- **Teams sender-routed Gmail candidate acquisition hint** integrated through PR #90 using the live-observed `no-reply@teams.mail.microsoft` sender while keeping missed-activity recognition downstream;
 - active repository ruleset **`main-protection`** requiring PR integration, resolved review threads, strict Ubuntu + Windows required checks, normal `merge` method, and no configured bypass actor.
 
 RDS #3 verification evidence:
@@ -95,6 +99,53 @@ Integrated work includes:
 
 RDS #3 preserves the existing authority boundaries. It did **not** add provider/network calls, broaden OAuth, authorize World State writes, add provider/external writes, authorize LLM/model execution, create live prompt authority, or elevate trust/coverage/absence/conflict authority. The reasoning projection is a bounded deterministic projection, not an autonomous truth or action engine.
 
+## Academic Refresh MCP Adapter v1 — integrated and locally deployed
+
+Academic Refresh MCP Adapter v1 is integrated through PR #85 on merge commit `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`.
+
+The accepted implementation preserves a provider-free, read-only boundary:
+
+- exactly one Jarvis-owned tool: `jarvis_academic_refresh`;
+- HTTP/MCP admission -> bounded Worker -> read-only World State -> bounded Morning Shadow materialization -> Academic Refresh v1 -> closed public wire object;
+- no provider/OAuth credential loading in the MCP process;
+- no live provider refresh;
+- no World State mutation;
+- no provider/external writes;
+- no LLM/model execution;
+- Gmail remains health-only;
+- omitted evidence is not converted into absence.
+
+Production Node metadata now requires `>=22.23.2 <23`, while hosted compatibility/adversarial CI retains the Node 22.16 lanes.
+
+### Trusted local Windows deployment proof — 2026-09-18
+
+Local runtime proof is recorded in:
+
+`docs/jarvis/proofs/ACADEMIC_REFRESH_MCP_LOCAL_AUTOSTART_PROOF_2026-09-18.md`
+
+Verified locally:
+
+- Node `v22.23.2`, npm `10.9.8`;
+- full repository verification: Moodle **88/88**, Jarvis Core **1000/1000**, zero failures/skips/todo;
+- canonical `data/smoke-fallback.sqlite`: schema 3, integrity `ok`, replay matched, locks 0;
+- real `/healthz`, MCP `initialize`, `tools/list`, and `jarvis_academic_refresh` all succeeded;
+- the World State hash was unchanged by the real MCP read;
+- represented bindings: Moodle `emokymai.vu.lt`, Calendar `default`, Gmail `gmail.8bd6868c905077d10772a7d9`;
+- source health at deployment time was truthfully `stale_verified / expired` for Moodle, Calendar and Gmail;
+- coverage was partial and no source was represented as fresh;
+- Gmail semantic mode remained `health_only`.
+
+Windows autostart is installed for the read-side only:
+
+- Scheduled Task: `Jarvis Academic Refresh MCP`;
+- trigger: interactive user logon;
+- launcher: `%LOCALAPPDATA%\Jarvis\start-academic-refresh.ps1`;
+- persistent bearer key: `%LOCALAPPDATA%\Jarvis\academic-refresh.key`;
+- endpoint: `127.0.0.1:8765`;
+- task state after installation: running; health endpoint returned `ok=true`.
+
+This autostart does **not** grant or schedule Moodle/Calendar/Gmail acquisition. Freshness/provider acquisition remains a separate authorization and design boundary.
+
 ## Production source state
 
 ### Google Calendar
@@ -113,7 +164,19 @@ Established read-only state remains: 26 allowlisted functions, 7 active courses 
 
 ### Teams / Microsoft 365
 
-Signal/coverage and missed-activity mail contracts exist, but complete authoritative Teams live ingestion is not established. Partial/forwarded-mail evidence cannot prove complete Teams absence.
+Current Teams state is deliberately partial but materially stronger:
+
+- VU IT has explicitly confirmed that Microsoft Graph access or custom app registration is not allowed in the VU tenant for this use case; direct Graph is therefore `blocked_by_vu_tenant_policy`;
+- TEAMS-1M-A offline semantic intake/provenance foundation is integrated through PR #88;
+- verified Microsoft-origin construction and trusted Teams review authority remain unavailable in that offline foundation;
+- one genuine Teams **mention** notification was observed through Teams -> VU Outlook -> Gmail;
+- Gmail-side authentication evidence showed DKIM/DMARC/ARC/SPF passing for the Microsoft/VU forwarding route and sender `no-reply@teams.mail.microsoft`;
+- PR #90 narrows the Teams Gmail routing hint to that observed sender;
+- sender/query match is routing only and does not establish missed-activity semantics;
+- no genuine missed-activity template has yet been live-proven;
+- complete authoritative Teams ingestion and Teams absence claims remain forbidden.
+
+Proof: `docs/jarvis/TEAMS_MAIL_TRANSPORT_LIVE_PROOF_2026-09-21.md`.
 
 ## Email semantic authority security
 
@@ -142,13 +205,13 @@ Issue #23 remains open because its acceptance criteria also request practical ne
 
 GitHub is persistent project memory; chats are disposable workspaces.
 
-- `primary-development` / Main HQ — RDS #3 integration complete; final architecture, integration and merge-order authority remains with HQ;
+- `primary-development` / Main HQ — Academic Refresh MCP and TEAMS-1M-A are integrated; ACQ-1A World State ownership/quiescence is the active integration candidate in PR #87; final architecture, integration and merge-order authority remains with HQ;
 - RDS #3 Package A/B/C and Watchtower corrections #68/#69 are completed and no longer preparatory workstreams;
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection remain non-merge authority.
 
 ## Next substantive work
 
-**RDS #3 is COMPLETE. The next product-facing work is Academic Refresh Orchestration / Coverage v1.**
+**Academic Refresh MCP Adapter v1 is COMPLETE and its local Windows read-side is deployed. ACQ-1A World State Ownership & Quiescence v1 is the active prerequisite for supervised bounded provider acquisition. PR #87 remains unmerged pending independent Reliability review against its exact current HEAD.**
 
 The source-availability R&D basis is Issue #65, which distinguishes connector installation/authentication/exposure/current-conversation permission/action permission/provider success and requires one-source failure not to erase successful evidence from other sources. The current implementation dispatch is Issue #73.
 
