@@ -1,0 +1,473 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { createVerifiedSnapshot } from "../src/backup.js";
+import { verifyReplay } from "../src/replay.js";
+import { openStore } from "../src/store.js";
+import {
+  createSupervisedAcquisitionAuthority,
+  buildSupervisedAcademicAcquisitionPlan,
+  runSupervisedAcademicAcquisitionCycle,
+} from "../src/academic/supervised-acquisition-cycle.js";
+import { inspectWorldStateAccess } from "../src/world-state-access-ownership.js";
+
+const NOW = 1_800_100_000;
+
+test("plan admits only current eight Moodle sources and groups Calendar as one publication unit", () => {
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: [
+      "courseUpdates",
+      "capabilities",
+      "assignments",
+      "announcements",
+      "courses",
+      "submissions",
+      "quizzes",
+      "activityCompletion",
+    ],
+    calendarOccurrencesDue: true,
+    gmailDue: true,
+  });
+
+  assert.deepEqual(plan.sourceOrder, ["moodle", "calendar", "gmail"]);
+  assert.deepEqual(plan.sources[0].sourceKeys, [
+    "courses",
+    "assignments",
+    "submissions",
+    "quizzes",
+    "capabilities",
+    "activityCompletion",
+    "announcements",
+    "courseUpdates",
+  ]);
+  assert.deepEqual(plan.sources[0].scopes, [
+    "active_courses",
+    "active_assignments",
+    "assignment_submission_states",
+    "active_quizzes",
+    "source_capabilities",
+    "activity_completion_states",
+    "recent_announcements",
+    "recent_course_updates",
+  ]);
+  assert.deepEqual(plan.sources[1].scopes, ["calendar_registry", "calendar_occurrences"]);
+  assert.deepEqual(plan.sources[2].scopes, ["academic_mail_receipts"]);
+
+  assert.throws(
+    () => buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["grades"] }),
+    { code: "invalid_acquisition_plan" },
+  );
+  assert.throws(
+    () => buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses", "courses"] }),
+    { code: "invalid_acquisition_plan" },
+  );
+});
+
+test("invocation-local authority cannot be reconstructed or reused", async (t) => {
+  const fixture = createFixture(t, "authority");
+  const plan = buildSupervisedAcademicAcquisitionPlan({});
+  const authority = createSupervisedAcquisitionAuthority({ approved: true });
+
+  const first = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "authority-cycle",
+    executionAuthority: authority,
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {},
+    nowUnix: NOW,
+  });
+  assert.equal(first.status, "no_op");
+  assert.equal(first.ownershipAcquired, false);
+
+  await assert.rejects(
+    runSupervisedAcademicAcquisitionCycle({
+      dbPath: fixture.dbPath,
+      cycleId: "authority-reuse",
+      executionAuthority: authority,
+      initialReplayDigest: fixture.digest,
+      plan,
+      operations: {},
+      nowUnix: NOW + 1,
+    }),
+    { code: "acquisition_authority_reused" },
+  );
+
+  await assert.rejects(
+    runSupervisedAcademicAcquisitionCycle({
+      dbPath: fixture.dbPath,
+      cycleId: "authority-forged",
+      executionAuthority: { ...createSupervisedAcquisitionAuthority({ approved: true }) },
+      initialReplayDigest: fixture.digest,
+      plan,
+      operations: {},
+      nowUnix: NOW + 2,
+    }),
+    { code: "invalid_acquisition_authority" },
+  );
+});
+
+test("successful cycle is strictly Moodle then Calendar then Gmail and publishes each verified successor", async (t) => {
+  const fixture = createFixture(t, "ordered-success");
+  const calls = [];
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: ["courses", "assignments"],
+    calendarRegistryDue: true,
+    gmailDue: true,
+  });
+  const operations = {
+    moodle: async ({ dbPath, ownerProof, refreshSources }) => {
+      calls.push("moodle");
+      assert.deepEqual(refreshSources, ["courses", "assignments"]);
+      const next = mutateScope(dbPath, {
+        ownerProof,
+        sourceType: "vu_moodle",
+        sourceAccount: "emokymai.vu.lt",
+        scope: "active_courses",
+        runId: "moodle-cycle-run",
+        observedAt: "2027-01-15T08:00:00.000Z",
+      });
+      return { status: "verified_in_place", nextReplayDigest: next };
+    },
+    calendar: publicationOperation({
+      t,
+      calls,
+      name: "calendar",
+      sourceType: "google_calendar",
+      sourceAccount: "default",
+      scope: "calendar_registry",
+      runId: "calendar-cycle-run",
+    }),
+    gmail: publicationOperation({
+      t,
+      calls,
+      name: "gmail",
+      sourceType: "gmail",
+      sourceAccount: "default",
+      scope: "academic_mail_receipts",
+      runId: "gmail-cycle-run",
+    }),
+  };
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "ordered-success-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.deepEqual(calls, ["moodle", "calendar:prepare", "calendar:apply", "gmail:prepare", "gmail:apply"]);
+  assert.equal(result.status, "completed");
+  assert.equal(result.recoveryRequired, false);
+  assert.deepEqual(result.outcomes.map((item) => [item.source, item.status, item.phase]), [
+    ["moodle", "verified", "generation_advance"],
+    ["calendar", "verified", "publication_complete"],
+    ["gmail", "verified", "publication_complete"],
+  ]);
+  assert.deepEqual(result.outcomes.map((item) => [item.generationBefore, item.generationAfter]), [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+  ]);
+  assert.equal(result.initialOwnerGeneration, 0);
+  assert.equal(result.finalOwnerGeneration, 3);
+  assert.equal(result.finalReplayDigest, verifyReplay(fixture.dbPath).actualDigest);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  assert.equal(result.coordinatorRetryCount, 0);
+  assert.equal(result.externalWriteAuthorized, false);
+  assert.equal(result.providerWriteAuthorized, false);
+  assert.equal(result.schedulerAuthorized, false);
+  assert.equal(result.modelExecutionPerformed, false);
+});
+
+test("ordinary source failure stops later sources and releases ownership without retry", async (t) => {
+  const fixture = createFixture(t, "ordinary-failure");
+  const calls = [];
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: ["courses"],
+    calendarRegistryDue: true,
+    gmailDue: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "ordinary-failure-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      moodle: async () => {
+        calls.push("moodle");
+        return { status: "failed", errorCode: "provider_unavailable" };
+      },
+      calendar: {
+        prepare: async () => { calls.push("calendar"); throw new Error("must not run"); },
+        apply: async () => { throw new Error("must not run"); },
+      },
+      gmail: {
+        prepare: async () => { calls.push("gmail"); throw new Error("must not run"); },
+        apply: async () => { throw new Error("must not run"); },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.deepEqual(calls, ["moodle"]);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.stopReason, "moodle_failed");
+  assert.equal(result.recoveryRequired, false);
+  assert.equal(result.outcomes[0].errorCode, "provider_unavailable");
+  assert.equal(result.outcomes[0].retryCount, 0);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+});
+
+test("publication apply failure remains terminal recovery residue and blocks the next cycle", async (t) => {
+  const fixture = createFixture(t, "publication-failure");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ calendarOccurrencesDue: true });
+  const operation = publicationOperation({
+    t,
+    calls: [],
+    name: "calendar",
+    sourceType: "google_calendar",
+    sourceAccount: "default",
+    scope: "calendar_registry",
+    runId: "calendar-failed-apply",
+    applyFailure: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "publication-failure-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: { calendar: operation },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.stopReason, "recovery_required");
+  assert.equal(result.outcomes[1].source, "calendar");
+  assert.equal(result.outcomes[1].phase, "publication_apply");
+  const residue = inspectWorldStateAccess(fixture.dbPath);
+  assert.ok(residue.owner);
+  assert.ok(residue.publication);
+  assert.equal(residue.publication.state, "ready");
+
+  await assert.rejects(
+    runSupervisedAcademicAcquisitionCycle({
+      dbPath: fixture.dbPath,
+      cycleId: "publication-failure-next-cycle",
+      executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+      initialReplayDigest: fixture.digest,
+      plan,
+      operations: { calendar: operation },
+      nowUnix: NOW + 1,
+      publicationMaxWaitMs: 0,
+    }),
+    { code: "recovery_required" },
+  );
+});
+
+test("stale Moodle successor digest fails closed and does not run Calendar", async (t) => {
+  const fixture = createFixture(t, "stale-successor");
+  const calls = [];
+  const fakeDigest = "f".repeat(64) === fixture.digest ? "e".repeat(64) : "f".repeat(64);
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: ["courses"],
+    calendarRegistryDue: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "stale-successor-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      moodle: async ({ dbPath, ownerProof }) => {
+        calls.push("moodle");
+        mutateScope(dbPath, {
+          ownerProof,
+          sourceType: "vu_moodle",
+          sourceAccount: "emokymai.vu.lt",
+          scope: "active_courses",
+          runId: "stale-successor-run",
+          observedAt: "2027-01-15T08:10:00.000Z",
+        });
+        return { status: "verified_in_place", nextReplayDigest: fakeDigest };
+      },
+      calendar: {
+        prepare: async () => { calls.push("calendar"); throw new Error("must not run"); },
+        apply: async () => { throw new Error("must not run"); },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.deepEqual(calls, ["moodle"]);
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.outcomes[0].phase, "generation_advance");
+  assert.ok(inspectWorldStateAccess(fixture.dbPath).owner);
+  assert.ok(inspectWorldStateAccess(fixture.dbPath).publication);
+});
+
+test("two successive cycles bind N+1 to the exact verified final digest of N with fresh authority and artifacts", async (t) => {
+  const fixture = createFixture(t, "two-cycle");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ calendarRegistryDue: true });
+  const tokens = [];
+
+  const cycle = async (cycleId, initialReplayDigest, suffix, nowUnix) => {
+    const operation = publicationOperation({
+      t,
+      calls: [],
+      name: "calendar",
+      sourceType: "google_calendar",
+      sourceAccount: "default",
+      scope: "calendar_registry",
+      runId: `calendar-${suffix}`,
+      tokenObserver: (token) => tokens.push(token.candidatePath),
+    });
+    return runSupervisedAcademicAcquisitionCycle({
+      dbPath: fixture.dbPath,
+      cycleId,
+      executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+      initialReplayDigest,
+      plan,
+      operations: { calendar: operation },
+      nowUnix,
+      publicationMaxWaitMs: 0,
+    });
+  };
+
+  const first = await cycle("two-cycle-n", fixture.digest, "n", NOW);
+  assert.equal(first.status, "completed");
+  assert.equal(first.finalReplayDigest, verifyReplay(fixture.dbPath).actualDigest);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+
+  const second = await cycle("two-cycle-n1", first.finalReplayDigest, "n1", NOW + 10);
+  assert.equal(second.status, "completed");
+  assert.equal(second.initialReplayDigest, first.finalReplayDigest);
+  assert.notEqual(second.finalReplayDigest, first.finalReplayDigest);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  assert.equal(new Set(tokens).size, 2, "successive cycles must not reuse staged publication artifacts");
+});
+
+function createFixture(t, label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jarvis-acq1b-${label}-`));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, "world-state.sqlite");
+  const store = openStore(dbPath);
+  store.close();
+  const replay = verifyReplay(dbPath);
+  assert.equal(replay.matched, true);
+  return { dir, dbPath, digest: replay.actualDigest };
+}
+
+function mutateScope(dbPath, {
+  ownerProof = null,
+  sourceType,
+  sourceAccount,
+  scope,
+  runId,
+  observedAt,
+}) {
+  const store = openStore(dbPath, ownerProof ? { ownerProof } : {});
+  try {
+    store.startRun({
+      id: runId,
+      triggerName: "acq1b_fixture",
+      sourceType,
+      sourceAccount,
+      scope,
+      operationMode: "read_only",
+      startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId,
+      sourceType,
+      sourceAccount,
+      scope,
+      observedAt,
+      cursor: { fixture: runId },
+      events: [],
+    });
+    store.finishRun({
+      id: runId,
+      status: "verified",
+      finishedAt: observedAt,
+      stats: { fixture: true },
+    });
+  } finally {
+    store.close();
+  }
+  const replay = verifyReplay(dbPath);
+  assert.equal(replay.matched, true);
+  return replay.actualDigest;
+}
+
+function publicationOperation({
+  t,
+  calls,
+  name,
+  sourceType,
+  sourceAccount,
+  scope,
+  runId,
+  applyFailure = false,
+  tokenObserver = null,
+}) {
+  let sequence = 0;
+  return {
+    prepare: async ({ dbPath, cycleId }) => {
+      calls.push(`${name}:prepare`);
+      sequence += 1;
+      const candidatePath = path.join(
+        path.dirname(dbPath),
+        `${name}-${cycleId}-${sequence}.candidate.sqlite`,
+      );
+      const archivePath = path.join(
+        path.dirname(dbPath),
+        `${name}-${cycleId}-${sequence}.archive.sqlite`,
+      );
+      await createVerifiedSnapshot({ sourcePath: dbPath, targetPath: candidatePath, replace: false });
+      const nextReplayDigest = mutateScope(candidatePath, {
+        sourceType,
+        sourceAccount,
+        scope,
+        runId: `${runId}-${sequence}`,
+        observedAt: `2027-01-15T09:0${sequence}:00.000Z`,
+      });
+      const publicationToken = Object.freeze({ candidatePath, archivePath });
+      tokenObserver?.(publicationToken);
+      return {
+        status: "prepared_publication",
+        nextReplayDigest,
+        publicationToken,
+      };
+    },
+    apply: async ({ dbPath, publicationToken }) => {
+      calls.push(`${name}:apply`);
+      if (applyFailure) {
+        const error = new Error("synthetic apply failure");
+        error.code = "synthetic_publication_apply_failure";
+        throw error;
+      }
+      fs.renameSync(dbPath, publicationToken.archivePath);
+      fs.renameSync(publicationToken.candidatePath, dbPath);
+      return { status: "publication_applied" };
+    },
+  };
+}
