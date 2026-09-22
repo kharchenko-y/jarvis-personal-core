@@ -172,7 +172,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
       cycleId,
       nowUnix,
       initialReplayDigest,
-      finalReplayDigest: initialReplayDigest,
+      finalReplayDigest: null,
       initialOwnerGeneration: null,
       finalOwnerGeneration: null,
       ownershipAcquired: false,
@@ -182,7 +182,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
       outcomes: blockedOutcomes(plan.sources, {
         phase: "ownership_acquire",
         errorCode,
-        replayDigest: initialReplayDigest,
+        replayDigest: null,
         generation: null,
       }),
       terminalErrorCode: errorCode,
@@ -266,7 +266,11 @@ export async function runSupervisedAcademicAcquisitionCycle({
         status: result.recoveryRequired ? "recovery_required" : "stopped",
         stopReason: result.stopReason,
         recoveryRequired: result.recoveryRequired,
-        outcomes,
+        outcomes: completeStoppedOutcomes(plan.sources, outcomes, {
+          errorCode: result.stopReason,
+          replayDigest: result.recoveryRequired ? null : result.finalReplayDigest,
+          generation: result.finalGeneration,
+        }),
       });
     }
     currentReplayDigest = result.finalReplayDigest;
@@ -536,9 +540,22 @@ async function executePublicationStep({
       maxWaitMs: publicationMaxWaitMs,
     });
   } catch (cause) {
+    const errorCode = safeErrorCode(cause, `${step.source}_publication_barrier_failed`);
+    if (errorCode === "publication_quiescence_unavailable") {
+      return stopAfterOrdinaryFailure({
+        databasePath,
+        step,
+        owner,
+        currentReplayDigest,
+        currentGeneration,
+        errorCode,
+        phase: "publication_barrier",
+        publicationMaxWaitMs,
+      });
+    }
     return recoveryStop(step, {
       phase: "publication_barrier",
-      errorCode: safeErrorCode(cause, `${step.source}_publication_barrier_failed`),
+      errorCode,
       currentReplayDigest,
       currentGeneration,
     });
@@ -672,14 +689,14 @@ function recoveryStop(step, {
     continueCycle: false,
     recoveryRequired: true,
     stopReason: "recovery_required",
-    finalReplayDigest: currentReplayDigest,
+    finalReplayDigest: null,
     finalGeneration: currentGeneration,
     outcome: freezeOutcome(step, {
       status: "failed",
       phase,
       errorCode,
       previousReplayDigest: currentReplayDigest,
-      nextReplayDigest: currentReplayDigest,
+      nextReplayDigest: null,
       generationBefore: currentGeneration,
       generationAfter: currentGeneration,
     }),
