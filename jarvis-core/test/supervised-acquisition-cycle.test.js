@@ -6,13 +6,17 @@ import test from "node:test";
 
 import { createVerifiedSnapshot } from "../src/backup.js";
 import { verifyReplay } from "../src/replay.js";
+import { computeWorldStateDurableFingerprint } from "../src/world-state-durable-fingerprint.js";
 import { openStore } from "../src/store.js";
 import {
   createSupervisedAcquisitionAuthority,
   buildSupervisedAcademicAcquisitionPlan,
   runSupervisedAcademicAcquisitionCycle,
 } from "../src/academic/supervised-acquisition-cycle.js";
-import { inspectWorldStateAccess } from "../src/world-state-access-ownership.js";
+import {
+  assertWorldStatePublicationReady,
+  inspectWorldStateAccess,
+} from "../src/world-state-access-ownership.js";
 
 const NOW = 1_800_100_000;
 
@@ -107,6 +111,33 @@ test("forged plans cannot widen source order or admitted scopes", async (t) => {
       { code: "invalid_acquisition_plan" },
     );
   }
+});
+
+test("no-op stale initial digest returns a bounded stopped envelope", async (t) => {
+  const fixture = createFixture(t, "noop-stale-initial");
+  const plan = buildSupervisedAcademicAcquisitionPlan({});
+  const stale = fixture.digest === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64);
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "noop-stale-initial-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: stale,
+    plan,
+    operations: {},
+    nowUnix: NOW,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.equal(result.stopReason, "initial_generation_mismatch");
+  assert.equal(result.recoveryRequired, false);
+  assert.equal(result.finalReplayDigest, null);
+  assert.equal(result.ownershipAcquired, false);
+  assert.deepEqual(result.outcomes.map((item) => [item.source, item.status]), [
+    ["moodle", "skipped"],
+    ["calendar", "skipped"],
+    ["gmail", "skipped"],
+  ]);
 });
 
 test("invocation-local authority cannot be reconstructed or reused", async (t) => {
@@ -310,6 +341,64 @@ test("provider error details are never echoed into the bounded cycle envelope", 
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
+test("publication success claim cannot fake an audit-only durable successor with unchanged replay digest", async (t) => {
+  const fixture = createFixture(t, "publication-durable-proof");
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    calendarRegistryDue: true,
+    gmailDue: true,
+  });
+  let candidatePath;
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "publication-durable-proof-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      calendar: {
+        prepare: async ({ dbPath, ownerProof }) => {
+          candidatePath = path.join(fixture.dir, "audit-only-successor.sqlite");
+          await createVerifiedSnapshot({
+            sourcePath: dbPath,
+            targetPath: candidatePath,
+            replace: false,
+            ownerProof,
+          });
+          appendAuditOnlyRun(candidatePath, "audit-only-successor-run");
+          const replay = verifyReplay(candidatePath);
+          assert.equal(replay.actualDigest, fixture.digest, "audit-only successor must remain replay-identical");
+          return {
+            status: "prepared_publication",
+            nextReplayDigest: replay.actualDigest,
+            nextDurableFingerprint: computeWorldStateDurableFingerprint(candidatePath),
+            publicationToken: Object.freeze({ candidatePath }),
+          };
+        },
+        apply: async () => ({ status: "publication_applied" }),
+      },
+      gmail: {
+        prepare: async () => { throw new Error("must not run"); },
+        apply: async () => { throw new Error("must not run"); },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.finalReplayDigest, null);
+  assert.equal(result.outcomes[1].source, "calendar");
+  assert.equal(result.outcomes[1].phase, "publication_verify");
+  assert.equal(result.outcomes[1].errorCode, "calendar_publication_durable_mismatch");
+  assert.equal(result.outcomes[2].status, "blocked");
+  const residue = inspectWorldStateAccess(fixture.dbPath);
+  assert.ok(residue.owner);
+  assert.ok(residue.publication);
+  assert.equal(residue.publication.state, "ready");
+  assert.equal(fs.existsSync(candidatePath), true);
+});
+
 test("publication apply failure remains terminal recovery residue and blocks the next cycle", async (t) => {
   const fixture = createFixture(t, "publication-failure");
   const plan = buildSupervisedAcademicAcquisitionPlan({ calendarOccurrencesDue: true });
@@ -482,8 +571,13 @@ test("two successive cycles bind N+1 to the exact verified final digest of N wit
   const fixture = createFixture(t, "two-cycle");
   const plan = buildSupervisedAcademicAcquisitionPlan({ calendarRegistryDue: true });
   const tokens = [];
+  const ownerProofs = [];
+  const barrierIds = [];
 
-  const cycle = async (cycleId, initialReplayDigest, suffix, nowUnix) => {
+  const cycle = async (cycleId, initialReplayDigest, suffix, nowUnix, {
+    staleOwnerProof = null,
+    staleBarrierId = null,
+  } = {}) => {
     const operation = publicationOperation({
       t,
       calls: [],
@@ -493,6 +587,10 @@ test("two successive cycles bind N+1 to the exact verified final digest of N wit
       scope: "calendar_registry",
       runId: `calendar-${suffix}`,
       tokenObserver: (token) => tokens.push(token.candidatePath),
+      ownerProofObserver: (proof) => ownerProofs.push(proof),
+      barrierObserver: (barrierId) => barrierIds.push(barrierId),
+      staleOwnerProof,
+      staleBarrierId,
     });
     return runSupervisedAcademicAcquisitionCycle({
       dbPath: fixture.dbPath,
@@ -511,13 +609,23 @@ test("two successive cycles bind N+1 to the exact verified final digest of N wit
   assert.equal(first.finalReplayDigest, verifyReplay(fixture.dbPath).actualDigest);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 
-  const second = await cycle("two-cycle-n1", first.finalReplayDigest, "n1", NOW + 10);
+  assert.equal(ownerProofs.length, 1);
+  assert.equal(barrierIds.length, 1);
+
+  const second = await cycle("two-cycle-n1", first.finalReplayDigest, "n1", NOW + 10, {
+    staleOwnerProof: ownerProofs[0],
+    staleBarrierId: barrierIds[0],
+  });
   assert.equal(second.status, "completed");
   assert.equal(second.initialReplayDigest, first.finalReplayDigest);
   assert.notEqual(second.finalReplayDigest, first.finalReplayDigest);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
   assert.equal(new Set(tokens).size, 2, "successive cycles must not reuse staged publication artifacts");
+  assert.equal(new Set(barrierIds).size, 2, "successive cycles must not reuse publication barriers");
+  assert.equal(ownerProofs.length, 2);
+  assert.notEqual(ownerProofs[0].ownerId, ownerProofs[1].ownerId);
+  assert.notEqual(ownerProofs[0].secret, ownerProofs[1].secret);
 });
 
 function createFixture(t, label) {
@@ -573,6 +681,31 @@ function mutateScope(dbPath, {
   return replay.actualDigest;
 }
 
+function appendAuditOnlyRun(dbPath, runId) {
+  const store = openStore(dbPath);
+  try {
+    const startedAt = "2027-01-15T08:30:00.000Z";
+    store.startRun({
+      id: runId,
+      triggerName: "acq1b_audit_only_fixture",
+      sourceType: "google_calendar",
+      sourceAccount: "default",
+      scope: "audit_only_scope",
+      operationMode: "read_only",
+      startedAt,
+    });
+    store.finishRun({
+      id: runId,
+      status: "failed",
+      finishedAt: startedAt,
+      errorCode: "synthetic_audit_only",
+      stats: { fixture: true },
+    });
+  } finally {
+    store.close();
+  }
+}
+
 function publicationOperation({
   t,
   calls,
@@ -583,11 +716,22 @@ function publicationOperation({
   runId,
   applyFailure = false,
   tokenObserver = null,
+  ownerProofObserver = null,
+  barrierObserver = null,
+  staleOwnerProof = null,
+  staleBarrierId = null,
 }) {
   let sequence = 0;
   return {
     prepare: async ({ dbPath, ownerProof, cycleId }) => {
       calls.push(`${name}:prepare`);
+      if (staleOwnerProof !== null) {
+        assert.throws(
+          () => openStore(dbPath, { ownerProof: staleOwnerProof }),
+          { code: "owner_proof_invalid" },
+        );
+      }
+      ownerProofObserver?.(ownerProof);
       sequence += 1;
       const candidatePath = path.join(
         path.dirname(dbPath),
@@ -610,11 +754,23 @@ function publicationOperation({
       return {
         status: "prepared_publication",
         nextReplayDigest,
+        nextDurableFingerprint: computeWorldStateDurableFingerprint(candidatePath),
         publicationToken,
       };
     },
-    apply: async ({ dbPath, publicationToken }) => {
+    apply: async ({ dbPath, ownerProof, publicationBarrierId, publicationToken }) => {
       calls.push(`${name}:apply`);
+      if (staleBarrierId !== null) {
+        assert.throws(
+          () => assertWorldStatePublicationReady({
+            dbPath,
+            ownerProof,
+            publicationBarrierId: staleBarrierId,
+          }),
+          { code: "recovery_required" },
+        );
+      }
+      barrierObserver?.(publicationBarrierId);
       if (applyFailure) {
         const error = new Error("synthetic apply failure");
         error.code = "synthetic_publication_apply_failure";

@@ -177,11 +177,25 @@ export async function runSupervisedAcademicAcquisitionCycle({
         recoveryRequired: false,
       });
     }
-    if (replay.matched !== true || replay.actualDigest !== initialReplayDigest) {
-      throw new SupervisedAcquisitionCycleError(
-        "No-op cycle initial generation is not canonical",
-        "initial_generation_mismatch",
-      );
+    if (replay.matched !== true) {
+      return noOpAccessFailureEnvelope({
+        plan,
+        cycleId,
+        nowUnix,
+        initialReplayDigest,
+        errorCode: "recovery_required",
+        recoveryRequired: true,
+      });
+    }
+    if (replay.actualDigest !== initialReplayDigest) {
+      return noOpAccessFailureEnvelope({
+        plan,
+        cycleId,
+        nowUnix,
+        initialReplayDigest,
+        errorCode: "initial_generation_mismatch",
+        recoveryRequired: false,
+      });
     }
     return cycleEnvelope({
       cycleId,
@@ -549,6 +563,7 @@ async function executePublicationStep({
   }
   if (prepared?.status !== "prepared_publication"
     || !SHA256.test(prepared.nextReplayDigest || "")
+    || !SHA256.test(prepared.nextDurableFingerprint || "")
     || prepared.publicationToken === undefined) {
     if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
       return recoveryStop(step, {
@@ -635,6 +650,29 @@ async function executePublicationStep({
       errorCode: applied?.status === "failed"
         ? `${step.source}_publication_apply_failed`
         : `invalid_${step.source}_apply_result`,
+      currentReplayDigest,
+      currentGeneration,
+    });
+  }
+
+  let installedDurableFingerprint;
+  try {
+    installedDurableFingerprint = computeWorldStateDurableFingerprint(databasePath, {
+      ownerProof: owner.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+    });
+  } catch {
+    return recoveryStop(step, {
+      phase: "publication_verify",
+      errorCode: `${step.source}_publication_durable_unverifiable`,
+      currentReplayDigest,
+      currentGeneration,
+    });
+  }
+  if (installedDurableFingerprint !== prepared.nextDurableFingerprint) {
+    return recoveryStop(step, {
+      phase: "publication_verify",
+      errorCode: `${step.source}_publication_durable_mismatch`,
       currentReplayDigest,
       currentGeneration,
     });
