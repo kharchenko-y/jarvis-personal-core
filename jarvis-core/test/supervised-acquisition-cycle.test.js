@@ -66,6 +66,49 @@ test("plan admits only current eight Moodle sources and groups Calendar as one p
   );
 });
 
+test("forged plans cannot widen source order or admitted scopes", async (t) => {
+  const fixture = createFixture(t, "forged-plan");
+  const base = buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: ["courses"],
+    calendarRegistryDue: true,
+    gmailDue: true,
+  });
+  const variants = [];
+
+  const wrongOrder = JSON.parse(JSON.stringify(base));
+  wrongOrder.sourceOrder = ["calendar", "moodle", "gmail"];
+  variants.push(["wrong-source-order", wrongOrder]);
+
+  const wrongMoodleScope = JSON.parse(JSON.stringify(base));
+  wrongMoodleScope.sources[0].scopes = ["active_assignments"];
+  variants.push(["wrong-moodle-scope", wrongMoodleScope]);
+
+  const partialCalendar = JSON.parse(JSON.stringify(base));
+  partialCalendar.sources[1].sourceKeys = ["registry"];
+  partialCalendar.sources[1].scopes = ["calendar_registry"];
+  variants.push(["partial-calendar-unit", partialCalendar]);
+
+  const semanticGmail = JSON.parse(JSON.stringify(base));
+  semanticGmail.sources[2].sourceKeys = ["semantic_messages"];
+  semanticGmail.sources[2].scopes = ["semantic_messages"];
+  variants.push(["semantic-gmail", semanticGmail]);
+
+  for (const [suffix, plan] of variants) {
+    await assert.rejects(
+      runSupervisedAcademicAcquisitionCycle({
+        dbPath: fixture.dbPath,
+        cycleId: `forged-${suffix}`,
+        executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+        initialReplayDigest: fixture.digest,
+        plan,
+        operations: {},
+        nowUnix: NOW,
+      }),
+      { code: "invalid_acquisition_plan" },
+    );
+  }
+});
+
 test("invocation-local authority cannot be reconstructed or reused", async (t) => {
   const fixture = createFixture(t, "authority");
   const plan = buildSupervisedAcademicAcquisitionPlan({});
@@ -227,6 +270,13 @@ test("ordinary source failure stops later sources and releases ownership without
   assert.equal(result.recoveryRequired, false);
   assert.equal(result.outcomes[0].errorCode, "provider_unavailable");
   assert.equal(result.outcomes[0].retryCount, 0);
+  assert.deepEqual(result.outcomes.map((item) => [item.source, item.status, item.phase]), [
+    ["moodle", "failed", "execute"],
+    ["calendar", "blocked", "not_run"],
+    ["gmail", "blocked", "not_run"],
+  ]);
+  assert.equal(result.outcomes[1].errorCode, "blocked_after_moodle_failed");
+  assert.equal(result.outcomes[2].errorCode, "blocked_after_moodle_failed");
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
@@ -264,19 +314,88 @@ test("publication apply failure remains terminal recovery residue and blocks the
   assert.ok(residue.publication);
   assert.equal(residue.publication.state, "ready");
 
-  await assert.rejects(
-    runSupervisedAcademicAcquisitionCycle({
-      dbPath: fixture.dbPath,
-      cycleId: "publication-failure-next-cycle",
-      executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
-      initialReplayDigest: fixture.digest,
-      plan,
-      operations: { calendar: operation },
-      nowUnix: NOW + 1,
-      publicationMaxWaitMs: 0,
-    }),
-    { code: "recovery_required" },
-  );
+  const next = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "publication-failure-next-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: { calendar: operation },
+    nowUnix: NOW + 1,
+    publicationMaxWaitMs: 0,
+  });
+  assert.equal(next.status, "recovery_required");
+  assert.equal(next.recoveryRequired, true);
+  assert.equal(next.ownershipAcquired, false);
+  assert.equal(next.finalReplayDigest, null);
+  assert.equal(next.terminalErrorCode, "recovery_required");
+  assert.deepEqual(next.outcomes.map((item) => [item.source, item.status, item.phase]), [
+    ["moodle", "skipped", "plan"],
+    ["calendar", "blocked", "ownership_acquire"],
+    ["gmail", "skipped", "plan"],
+  ]);
+});
+
+test("publication preparation that mutates production fails closed before barrier and blocks later sources", async (t) => {
+  const fixture = createFixture(t, "prepare-mutation");
+  const calls = [];
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    calendarRegistryDue: true,
+    gmailDue: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "prepare-mutation-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      calendar: {
+        prepare: async ({ dbPath, ownerProof }) => {
+          calls.push("calendar:prepare");
+          mutateScope(dbPath, {
+            ownerProof,
+            sourceType: "google_calendar",
+            sourceAccount: "default",
+            scope: "calendar_registry",
+            runId: "illegal-prepare-production-mutation",
+            observedAt: "2027-01-15T08:05:00.000Z",
+          });
+          const error = new Error("prepare mutated production then failed");
+          error.code = "synthetic_prepare_failure";
+          throw error;
+        },
+        apply: async () => {
+          calls.push("calendar:apply");
+          throw new Error("must not run");
+        },
+      },
+      gmail: {
+        prepare: async () => {
+          calls.push("gmail:prepare");
+          throw new Error("must not run");
+        },
+        apply: async () => { throw new Error("must not run"); },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.deepEqual(calls, ["calendar:prepare"]);
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.recoveryRequired, true);
+  assert.equal(result.finalReplayDigest, null);
+  assert.deepEqual(result.outcomes.map((item) => [item.source, item.status, item.phase]), [
+    ["moodle", "skipped", "plan"],
+    ["calendar", "failed", "prepare"],
+    ["gmail", "blocked", "not_run"],
+  ]);
+  assert.equal(result.outcomes[1].errorCode, "calendar_prepare_mutated_production");
+  const residue = inspectWorldStateAccess(fixture.dbPath);
+  assert.ok(residue.owner);
+  assert.equal(residue.publication, null, "prepare mutation is detected before publication barrier creation");
 });
 
 test("stale Moodle successor digest fails closed and does not run Calendar", async (t) => {
@@ -318,7 +437,13 @@ test("stale Moodle successor digest fails closed and does not run Calendar", asy
 
   assert.deepEqual(calls, ["moodle"]);
   assert.equal(result.status, "recovery_required");
+  assert.equal(result.finalReplayDigest, null);
   assert.equal(result.outcomes[0].phase, "generation_advance");
+  assert.deepEqual(result.outcomes.map((item) => [item.source, item.status, item.phase]), [
+    ["moodle", "failed", "generation_advance"],
+    ["calendar", "blocked", "not_run"],
+    ["gmail", "skipped", "plan"],
+  ]);
   assert.ok(inspectWorldStateAccess(fixture.dbPath).owner);
   assert.ok(inspectWorldStateAccess(fixture.dbPath).publication);
 });
