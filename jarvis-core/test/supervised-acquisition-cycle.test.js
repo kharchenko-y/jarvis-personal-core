@@ -431,7 +431,7 @@ function publicationOperation({
 }) {
   let sequence = 0;
   return {
-    prepare: async ({ dbPath, cycleId }) => {
+    prepare: async ({ dbPath, ownerProof, cycleId }) => {
       calls.push(`${name}:prepare`);
       sequence += 1;
       const candidatePath = path.join(
@@ -442,7 +442,7 @@ function publicationOperation({
         path.dirname(dbPath),
         `${name}-${cycleId}-${sequence}.archive.sqlite`,
       );
-      await createVerifiedSnapshot({ sourcePath: dbPath, targetPath: candidatePath, replace: false });
+      await createVerifiedSnapshot({ sourcePath: dbPath, targetPath: candidatePath, replace: false, ownerProof });
       const nextReplayDigest = mutateScope(candidatePath, {
         sourceType,
         sourceAccount,
