@@ -6,6 +6,7 @@ import {
   advanceWorldStateOwnedGeneration,
   completeWorldStatePublication,
   establishWorldStatePublicationBarrier,
+  inspectWorldStateAccess,
   releaseWorldStateOwnership,
 } from "../world-state-access-ownership.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
@@ -129,7 +130,53 @@ export async function runSupervisedAcademicAcquisitionCycle({
 
   const anyRefresh = plan.sources.some((entry) => entry.decision === "refresh");
   if (!anyRefresh) {
-    const replay = verifyReplay(databasePath);
+    let access;
+    try {
+      access = inspectWorldStateAccess(databasePath);
+    } catch (cause) {
+      return noOpAccessFailureEnvelope({
+        plan,
+        cycleId,
+        nowUnix,
+        initialReplayDigest,
+        errorCode: safeErrorCode(cause, "recovery_required"),
+        recoveryRequired: true,
+      });
+    }
+    if (access.owner !== null || access.publication !== null) {
+      return noOpAccessFailureEnvelope({
+        plan,
+        cycleId,
+        nowUnix,
+        initialReplayDigest,
+        errorCode: "recovery_required",
+        recoveryRequired: true,
+      });
+    }
+    if (access.leases.some((lease) => lease.kind === "write")) {
+      return noOpAccessFailureEnvelope({
+        plan,
+        cycleId,
+        nowUnix,
+        initialReplayDigest,
+        errorCode: "world_state_busy",
+        recoveryRequired: false,
+      });
+    }
+
+    let replay;
+    try {
+      replay = verifyReplay(databasePath);
+    } catch (cause) {
+      return noOpAccessFailureEnvelope({
+        plan,
+        cycleId,
+        nowUnix,
+        initialReplayDigest,
+        errorCode: safeErrorCode(cause, "world_state_read_unavailable"),
+        recoveryRequired: false,
+      });
+    }
     if (replay.matched !== true || replay.actualDigest !== initialReplayDigest) {
       throw new SupervisedAcquisitionCycleError(
         "No-op cycle initial generation is not canonical",
@@ -846,6 +893,38 @@ function freezeOutcome(step, {
     generationBefore,
     generationAfter,
     retryCount: 0,
+  });
+}
+
+function noOpAccessFailureEnvelope({
+  plan,
+  cycleId,
+  nowUnix,
+  initialReplayDigest,
+  errorCode,
+  recoveryRequired,
+}) {
+  return cycleEnvelope({
+    cycleId,
+    nowUnix,
+    initialReplayDigest,
+    finalReplayDigest: null,
+    initialOwnerGeneration: null,
+    finalOwnerGeneration: null,
+    ownershipAcquired: false,
+    status: recoveryRequired ? "recovery_required" : "stopped",
+    stopReason: errorCode,
+    recoveryRequired,
+    outcomes: plan.sources.map((step) => freezeOutcome(step, {
+      status: "skipped",
+      phase: "plan",
+      errorCode: null,
+      previousReplayDigest: null,
+      nextReplayDigest: null,
+      generationBefore: null,
+      generationAfter: null,
+    })),
+    terminalErrorCode: errorCode,
   });
 }
 
