@@ -4,9 +4,11 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { createVerifiedSnapshot } from "../src/backup.js";
+import { canonicalJson, sha256 } from "../src/canonical.js";
 import { openReadOnlyStore } from "../src/read-only-store.js";
 import { rebuildReplay, verifyReplay } from "../src/replay.js";
 import { openStore } from "../src/store.js";
@@ -476,11 +478,26 @@ test("owned generation advance rejects stale base and guessed successor without 
   assert.equal(residue.publication.state, "acquiring");
 });
 
-test("durable fingerprint distinguishes semantic automation_run rowid ordering", (t) => {
+test("durable fingerprint distinguishes only semantic automation_run rowid ordering", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-acq1a-rowid-fingerprint-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const template = path.join(dir, "template.sqlite");
   const first = path.join(dir, "first.sqlite");
   const second = path.join(dir, "second.sqlite");
+
+  // Migrate exactly once, then clone the identical durable template so
+  // schema_migration.applied_at and every other pre-existing durable field
+  // are byte-for-byte identical before the row-order witness is constructed.
+  const templateStore = openStore(template);
+  templateStore.close();
+  fs.copyFileSync(template, first);
+  fs.copyFileSync(template, second);
+  assert.equal(
+    fs.readFileSync(first).equals(fs.readFileSync(second)),
+    true,
+    "rowid witness must begin from identical migrated database bytes",
+  );
+
   seedRunOrdering(first, ["verified-run", "failed-run"]);
   seedRunOrdering(second, ["failed-run", "verified-run"]);
 
@@ -499,10 +516,18 @@ test("durable fingerprint distinguishes semantic automation_run rowid ordering",
     secondReader.close();
   }
 
+  const firstBlind = rowidBlindDurableFingerprint(first);
+  const secondBlind = rowidBlindDurableFingerprint(second);
+  assert.equal(
+    firstBlind,
+    secondBlind,
+    "declared durable state must remain identical when semantic rowid is intentionally ignored",
+  );
+
   assert.notEqual(
     computeWorldStateDurableFingerprint(first),
     computeWorldStateDurableFingerprint(second),
-    "fingerprint must bind hidden rowid ordering when Jarvis read semantics use it",
+    "complete fingerprint must differ only because semantic automation_run rowid ordering differs",
   );
 });
 
@@ -536,6 +561,88 @@ test("abrupt owner death remains recovery_required even after arbitrary age", as
   );
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, crashed.ownerId);
 });
+
+function rowidBlindDurableFingerprint(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
+  try {
+    db.exec("PRAGMA query_only = ON; BEGIN");
+    const userVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
+    const applicationId = Number(db.prepare("PRAGMA application_id").get().application_id);
+    const schema = db.prepare(`
+      SELECT type, name, tbl_name, sql
+      FROM sqlite_master
+      WHERE name NOT LIKE 'sqlite_%'
+      ORDER BY type, name
+    `).all().map((row) => ({
+      type: row.type,
+      name: row.name,
+      tableName: row.tbl_name,
+      sql: row.sql,
+    }));
+    const tables = schema
+      .filter((entry) => entry.type === "table")
+      .map((entry) => rowidBlindTableSnapshot(db, entry.name));
+    const sequenceExists = db.prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+    ).get();
+    const sqliteSequence = sequenceExists
+      ? db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name").all().map((row) => ({
+          name: row.name,
+          seq: Number(row.seq),
+        }))
+      : [];
+    const snapshot = {
+      version: "test-rowid-blind-durable-fingerprint-v1",
+      userVersion,
+      applicationId,
+      schema,
+      sqliteSequence,
+      tables,
+    };
+    db.exec("COMMIT");
+    return sha256(canonicalJson(snapshot));
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+function rowidBlindTableSnapshot(db, tableName) {
+  const columns = db.prepare(`PRAGMA table_info(${quoteTestIdentifier(tableName)})`).all()
+    .map((row) => ({
+      cid: Number(row.cid),
+      name: row.name,
+      type: row.type,
+      notNull: Number(row.notnull),
+      defaultValue: row.dflt_value,
+      primaryKeyOrdinal: Number(row.pk),
+    }));
+  const selectList = columns.map((column) => quoteTestIdentifier(column.name)).join(", ");
+  const rows = db.prepare(
+    `SELECT ${selectList} FROM ${quoteTestIdentifier(tableName)}`
+  ).all().map((row) => Object.fromEntries(
+    columns.map((column) => [column.name, normalizeTestSqliteValue(row[column.name])])
+  ));
+  rows.sort((left, right) => {
+    const leftKey = canonicalJson(left);
+    const rightKey = canonicalJson(right);
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  });
+  return { name: tableName, columns, rows };
+}
+
+function normalizeTestSqliteValue(value) {
+  if (value === null || typeof value === "string" || typeof value === "number") return value;
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("base64");
+  throw new TypeError("unsupported test SQLite value");
+}
+
+function quoteTestIdentifier(value) {
+  return `"${String(value).replaceAll('"', '""')}"`;
+}
 
 function seedRunOrdering(dbPath, order) {
   const store = openStore(dbPath);
