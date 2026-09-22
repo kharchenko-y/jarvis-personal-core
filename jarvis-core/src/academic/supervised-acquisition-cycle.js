@@ -158,11 +158,36 @@ export async function runSupervisedAcademicAcquisitionCycle({
     });
   }
 
-  const owner = await acquireWorldStateOwnership({
-    dbPath: databasePath,
-    initialReplayDigest,
-    nowUnix,
-  });
+  let owner;
+  try {
+    owner = await acquireWorldStateOwnership({
+      dbPath: databasePath,
+      initialReplayDigest,
+      nowUnix,
+    });
+  } catch (cause) {
+    const errorCode = safeErrorCode(cause, "ownership_acquire_failed");
+    const recoveryRequired = errorCode === "recovery_required";
+    return cycleEnvelope({
+      cycleId,
+      nowUnix,
+      initialReplayDigest,
+      finalReplayDigest: initialReplayDigest,
+      initialOwnerGeneration: null,
+      finalOwnerGeneration: null,
+      ownershipAcquired: false,
+      status: recoveryRequired ? "recovery_required" : "stopped",
+      stopReason: errorCode,
+      recoveryRequired,
+      outcomes: blockedOutcomes(plan.sources, {
+        phase: "ownership_acquire",
+        errorCode,
+        replayDigest: initialReplayDigest,
+        generation: null,
+      }),
+      terminalErrorCode: errorCode,
+    });
+  }
   let currentReplayDigest = owner.expectedReplayDigest;
   let currentGeneration = owner.generation;
   const outcomes = [];
@@ -205,7 +230,11 @@ export async function runSupervisedAcademicAcquisitionCycle({
           status: result.recoveryRequired ? "recovery_required" : "stopped",
           stopReason: result.stopReason,
           recoveryRequired: result.recoveryRequired,
-          outcomes,
+          outcomes: completeStoppedOutcomes(plan.sources, outcomes, {
+            errorCode: result.stopReason,
+            replayDigest: result.finalReplayDigest,
+            generation: result.finalGeneration,
+          }),
         });
       }
       currentReplayDigest = result.finalReplayDigest;
@@ -427,6 +456,14 @@ async function executePublicationStep({
       scopes: step.scopes,
     }));
   } catch (cause) {
+    if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
+      return recoveryStop(step, {
+        phase: "prepare",
+        errorCode: `${step.source}_prepare_mutated_production`,
+        currentReplayDigest,
+        currentGeneration,
+      });
+    }
     return stopAfterOrdinaryFailure({
       databasePath,
       step,
@@ -440,6 +477,14 @@ async function executePublicationStep({
   }
 
   if (prepared?.status === "failed") {
+    if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
+      return recoveryStop(step, {
+        phase: "prepare",
+        errorCode: `${step.source}_prepare_mutated_production`,
+        currentReplayDigest,
+        currentGeneration,
+      });
+    }
     return stopAfterOrdinaryFailure({
       databasePath,
       step,
@@ -454,6 +499,14 @@ async function executePublicationStep({
   if (prepared?.status !== "prepared_publication"
     || !SHA256.test(prepared.nextReplayDigest || "")
     || prepared.publicationToken === undefined) {
+    if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
+      return recoveryStop(step, {
+        phase: "prepare",
+        errorCode: `${step.source}_prepare_mutated_production`,
+        currentReplayDigest,
+        currentGeneration,
+      });
+    }
     return stopAfterOrdinaryFailure({
       databasePath,
       step,
@@ -466,7 +519,7 @@ async function executePublicationStep({
     });
   }
 
-  if (computeWorldStateDurableFingerprint(databasePath) !== durableBefore) {
+  if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
     return recoveryStop(step, {
       phase: "prepare",
       errorCode: `${step.source}_prepare_mutated_production`,
@@ -651,6 +704,8 @@ function consumeAuthority(authority) {
 
 function requirePlan(plan) {
   if (!plan || plan.version !== SUPERVISED_ACQUISITION_PLAN_VERSION
+    || !Array.isArray(plan.sourceOrder)
+    || plan.sourceOrder.join("\0") !== SOURCE_ORDER.join("\0")
     || !Array.isArray(plan.sources) || plan.sources.length !== SOURCE_ORDER.length) {
     throw new SupervisedAcquisitionCycleError("Supervised acquisition plan is invalid", "invalid_acquisition_plan");
   }
@@ -671,16 +726,25 @@ function requirePlan(plan) {
   if (canonicalMoodle.join("\0") !== moodle.sourceKeys.join("\0")) {
     throw new SupervisedAcquisitionCycleError("Moodle acquisition source order is non-canonical", "invalid_acquisition_plan");
   }
-  if ((moodle.decision === "skip") !== (moodle.sourceKeys.length === 0)) {
-    throw new SupervisedAcquisitionCycleError("Moodle acquisition decision disagrees with selected sources", "invalid_acquisition_plan");
+  const expectedMoodleScopes = canonicalMoodle.map((source) => ACADEMIC_FRESHNESS_POLICY.sources[source].scope);
+  if ((moodle.decision === "skip") !== (moodle.sourceKeys.length === 0)
+    || moodle.scopes.join("\0") !== expectedMoodleScopes.join("\0")) {
+    throw new SupervisedAcquisitionCycleError("Moodle acquisition decision/scopes disagree with admitted sources", "invalid_acquisition_plan");
   }
   const calendar = plan.sources[1];
-  if (calendar.decision === "refresh"
-    && (calendar.scopes.join("\0") !== "calendar_registry\0calendar_occurrences")) {
+  const calendarRefreshValid = calendar.sourceKeys.join("\0") === "registry\0occurrences"
+    && calendar.scopes.join("\0") === "calendar_registry\0calendar_occurrences";
+  const calendarSkipValid = calendar.sourceKeys.length === 0 && calendar.scopes.length === 0;
+  if ((calendar.decision === "refresh" && !calendarRefreshValid)
+    || (calendar.decision === "skip" && !calendarSkipValid)) {
     throw new SupervisedAcquisitionCycleError("Calendar must publish registry and occurrences as one unit", "invalid_acquisition_plan");
   }
   const gmail = plan.sources[2];
-  if (gmail.decision === "refresh" && gmail.scopes.join("\0") !== "academic_mail_receipts") {
+  const gmailRefreshValid = gmail.sourceKeys.join("\0") === "health_receipts"
+    && gmail.scopes.join("\0") === "academic_mail_receipts";
+  const gmailSkipValid = gmail.sourceKeys.length === 0 && gmail.scopes.length === 0;
+  if ((gmail.decision === "refresh" && !gmailRefreshValid)
+    || (gmail.decision === "skip" && !gmailSkipValid)) {
     throw new SupervisedAcquisitionCycleError("Gmail acquisition is limited to health/receipt scope", "invalid_acquisition_plan");
   }
 }
@@ -766,6 +830,59 @@ function freezeOutcome(step, {
     generationAfter,
     retryCount: 0,
   });
+}
+
+function completeStoppedOutcomes(planSources, outcomes, {
+  errorCode,
+  replayDigest,
+  generation,
+}) {
+  const completed = [...outcomes];
+  const processed = new Set(completed.map((item) => item.source));
+  for (const step of planSources) {
+    if (processed.has(step.source)) continue;
+    completed.push(freezeOutcome(step, {
+      status: "blocked",
+      phase: "not_run",
+      errorCode: safeBlockingCode(errorCode),
+      previousReplayDigest: replayDigest,
+      nextReplayDigest: replayDigest,
+      generationBefore: generation,
+      generationAfter: generation,
+    }));
+  }
+  return completed;
+}
+
+function blockedOutcomes(planSources, {
+  phase,
+  errorCode,
+  replayDigest,
+  generation,
+}) {
+  return planSources.map((step) => freezeOutcome(step, {
+    status: "blocked",
+    phase,
+    errorCode: safeBlockingCode(errorCode),
+    previousReplayDigest: replayDigest,
+    nextReplayDigest: replayDigest,
+    generationBefore: generation,
+    generationAfter: generation,
+  }));
+}
+
+function safeBlockingCode(value) {
+  const suffix = typeof value === "string" && ERROR_CODE.test(value) ? value : "cycle_stopped";
+  const code = `blocked_after_${suffix}`;
+  return code.length <= 80 ? code : "blocked_after_cycle_stop";
+}
+
+function durableFingerprintStillMatches(dbPath, expected) {
+  try {
+    return computeWorldStateDurableFingerprint(dbPath) === expected;
+  } catch {
+    return false;
+  }
 }
 
 function requireResultErrorCode(value, fallback) {
