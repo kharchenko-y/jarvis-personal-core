@@ -859,9 +859,9 @@ function completeStoppedOutcomes(planSources, outcomes, {
   for (const step of planSources) {
     if (processed.has(step.source)) continue;
     completed.push(freezeOutcome(step, {
-      status: "blocked",
-      phase: "not_run",
-      errorCode: safeBlockingCode(errorCode),
+      status: step.decision === "skip" ? "skipped" : "blocked",
+      phase: step.decision === "skip" ? "plan" : "not_run",
+      errorCode: step.decision === "skip" ? null : safeBlockingCode(errorCode),
       previousReplayDigest: replayDigest,
       nextReplayDigest: replayDigest,
       generationBefore: generation,
@@ -878,9 +878,9 @@ function blockedOutcomes(planSources, {
   generation,
 }) {
   return planSources.map((step) => freezeOutcome(step, {
-    status: "blocked",
-    phase,
-    errorCode: safeBlockingCode(errorCode),
+    status: step.decision === "skip" ? "skipped" : "blocked",
+    phase: step.decision === "skip" ? "plan" : phase,
+    errorCode: step.decision === "skip" ? null : safeBlockingCode(errorCode),
     previousReplayDigest: replayDigest,
     nextReplayDigest: replayDigest,
     generationBefore: generation,
