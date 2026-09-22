@@ -345,7 +345,7 @@ async function executeMoodleStep({
       owner,
       currentReplayDigest,
       currentGeneration,
-      errorCode: safeErrorCode(cause, "moodle_source_failed"),
+      errorCode: "moodle_source_failed",
       phase: "execute",
       publicationMaxWaitMs,
     });
@@ -358,7 +358,7 @@ async function executeMoodleStep({
       owner,
       currentReplayDigest,
       currentGeneration,
-      errorCode: requireResultErrorCode(execution.errorCode, "moodle_source_failed"),
+      errorCode: "moodle_source_failed",
       phase: "execute",
       publicationMaxWaitMs,
     });
@@ -474,7 +474,7 @@ async function executePublicationStep({
       owner,
       currentReplayDigest,
       currentGeneration,
-      errorCode: safeErrorCode(cause, `${step.source}_prepare_failed`),
+      errorCode: `${step.source}_prepare_failed`,
       phase: "prepare",
       publicationMaxWaitMs,
     });
@@ -495,7 +495,7 @@ async function executePublicationStep({
       owner,
       currentReplayDigest,
       currentGeneration,
-      errorCode: requireResultErrorCode(prepared.errorCode, `${step.source}_prepare_failed`),
+      errorCode: `${step.source}_prepare_failed`,
       phase: "prepare",
       publicationMaxWaitMs,
     });
@@ -576,7 +576,7 @@ async function executePublicationStep({
   } catch (cause) {
     return recoveryStop(step, {
       phase: "publication_apply",
-      errorCode: safeErrorCode(cause, `${step.source}_publication_apply_failed`),
+      errorCode: `${step.source}_publication_apply_failed`,
       currentReplayDigest,
       currentGeneration,
     });
@@ -586,7 +586,7 @@ async function executePublicationStep({
     return recoveryStop(step, {
       phase: "publication_apply",
       errorCode: applied?.status === "failed"
-        ? requireResultErrorCode(applied.errorCode, `${step.source}_publication_apply_failed`)
+        ? `${step.source}_publication_apply_failed`
         : `invalid_${step.source}_apply_result`,
       currentReplayDigest,
       currentGeneration,
@@ -900,10 +900,6 @@ function durableFingerprintStillMatches(dbPath, expected) {
   } catch {
     return false;
   }
-}
-
-function requireResultErrorCode(value, fallback) {
-  return typeof value === "string" && ERROR_CODE.test(value) ? value : fallback;
 }
 
 function safeErrorCode(cause, fallback) {
