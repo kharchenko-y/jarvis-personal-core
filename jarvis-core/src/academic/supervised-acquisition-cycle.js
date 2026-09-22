@@ -23,6 +23,7 @@ const MOODLE_SOURCE_ORDER = Object.freeze(Object.keys(ACADEMIC_FRESHNESS_POLICY.
 const MOODLE_SOURCE_SET = new Set(MOODLE_SOURCE_ORDER);
 const authorityBrand = new WeakSet();
 const consumedAuthority = new WeakSet();
+const planBrand = new WeakSet();
 
 if (MOODLE_SOURCE_ORDER.length !== 8) {
   throw new Error("ACQ-1B requires exactly the current eight Moodle freshness-policy sources");
@@ -81,7 +82,7 @@ export function buildSupervisedAcademicAcquisitionPlan({
 
   const orderedMoodleSources = MOODLE_SOURCE_ORDER.filter((source) => unique.has(source));
   const calendarDue = calendarRegistryDue || calendarOccurrencesDue;
-  return Object.freeze({
+  const plan = Object.freeze({
     version: SUPERVISED_ACQUISITION_PLAN_VERSION,
     sourceOrder: SOURCE_ORDER,
     sources: Object.freeze([
@@ -105,6 +106,8 @@ export function buildSupervisedAcademicAcquisitionPlan({
       }),
     ]),
   });
+  planBrand.add(plan);
+  return plan;
 }
 
 export async function runSupervisedAcademicAcquisitionCycle({
@@ -120,8 +123,8 @@ export async function runSupervisedAcademicAcquisitionCycle({
   const databasePath = normalizeAbsolutePath(dbPath);
   requireIdentifier(cycleId, "cycleId");
   requireDigest(initialReplayDigest, "initialReplayDigest");
-  requirePlan(plan);
-  requireOperations(plan, operations);
+  plan = requirePlan(plan);
+  operations = admitOperations(plan, operations);
   requireUnix(nowUnix);
   if (!Number.isInteger(publicationMaxWaitMs) || publicationMaxWaitMs < 0 || publicationMaxWaitMs > 5_000) {
     throw new SupervisedAcquisitionCycleError("Publication wait is out of bounds", "invalid_publication_wait");
@@ -390,7 +393,7 @@ async function executeMoodleStep({
 }) {
   let execution;
   try {
-    execution = await operations.moodle(Object.freeze({
+    const rawExecution = await operations.moodle(Object.freeze({
       dbPath: databasePath,
       ownerProof: owner.ownerProof,
       previousReplayDigest: currentReplayDigest,
@@ -399,7 +402,8 @@ async function executeMoodleStep({
       cycleId,
       nowUnix,
     }));
-  } catch (cause) {
+    execution = normalizeMoodleSourceResult(rawExecution);
+  } catch {
     return stopAfterOrdinaryFailure({
       databasePath,
       step,
@@ -439,7 +443,17 @@ async function executeMoodleStep({
 
   const nextReplayDigest = execution.nextReplayDigest;
   if (nextReplayDigest === currentReplayDigest) {
-    const replay = verifyReplay(databasePath);
+    let replay;
+    try {
+      replay = verifyReplay(databasePath);
+    } catch {
+      return recoveryStop(step, {
+        phase: "generation_verify",
+        errorCode: "moodle_generation_unverifiable",
+        currentReplayDigest,
+        currentGeneration,
+      });
+    }
     if (replay.matched !== true || replay.actualDigest !== currentReplayDigest) {
       return recoveryStop(step, {
         phase: "generation_verify",
@@ -509,10 +523,21 @@ async function executePublicationStep({
   nowUnix,
   publicationMaxWaitMs,
 }) {
-  const durableBefore = computeWorldStateDurableFingerprint(databasePath);
+  let durableBefore;
+  try {
+    durableBefore = computeWorldStateDurableFingerprint(databasePath);
+  } catch {
+    return recoveryStop(step, {
+      phase: "publication_preflight",
+      errorCode: `${step.source}_publication_preflight_unverifiable`,
+      currentReplayDigest,
+      currentGeneration,
+    });
+  }
+
   let prepared;
   try {
-    prepared = await publication.prepare(Object.freeze({
+    const rawPrepared = await publication.prepare(Object.freeze({
       dbPath: databasePath,
       ownerProof: owner.ownerProof,
       previousReplayDigest: currentReplayDigest,
@@ -520,7 +545,8 @@ async function executePublicationStep({
       nowUnix,
       scopes: step.scopes,
     }));
-  } catch (cause) {
+    prepared = normalizePreparedPublicationResult(rawPrepared);
+  } catch {
     if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
       return recoveryStop(step, {
         phase: "prepare",
@@ -625,7 +651,7 @@ async function executePublicationStep({
 
   let applied;
   try {
-    applied = await publication.apply(Object.freeze({
+    const rawApplied = await publication.apply(Object.freeze({
       dbPath: databasePath,
       ownerProof: owner.ownerProof,
       publicationBarrierId: barrier.barrierId,
@@ -635,7 +661,8 @@ async function executePublicationStep({
       cycleId,
       nowUnix,
     }));
-  } catch (cause) {
+    applied = normalizePublicationApplyResult(rawApplied);
+  } catch {
     return recoveryStop(step, {
       phase: "publication_apply",
       errorCode: `${step.source}_publication_apply_failed`,
@@ -805,7 +832,10 @@ function consumeAuthority(authority) {
 }
 
 function requirePlan(plan) {
-  if (!plan || plan.version !== SUPERVISED_ACQUISITION_PLAN_VERSION
+  if (!plan || typeof plan !== "object" || !planBrand.has(plan)) {
+    throw new SupervisedAcquisitionCycleError("Supervised acquisition plan is not a canonical admitted plan", "invalid_acquisition_plan");
+  }
+  if (plan.version !== SUPERVISED_ACQUISITION_PLAN_VERSION
     || !Array.isArray(plan.sourceOrder)
     || plan.sourceOrder.join("\0") !== SOURCE_ORDER.join("\0")
     || !Array.isArray(plan.sources) || plan.sources.length !== SOURCE_ORDER.length) {
@@ -849,23 +879,73 @@ function requirePlan(plan) {
     || (gmail.decision === "skip" && !gmailSkipValid)) {
     throw new SupervisedAcquisitionCycleError("Gmail acquisition is limited to health/receipt scope", "invalid_acquisition_plan");
   }
+  return plan;
 }
 
-function requireOperations(plan, operations) {
-  if (!operations || typeof operations !== "object") {
+function admitOperations(plan, operations) {
+  if (!operations || (typeof operations !== "object" && typeof operations !== "function")) {
     throw new SupervisedAcquisitionCycleError("Source operations are required", "invalid_acquisition_operations");
   }
-  if (plan.sources[0].decision === "refresh" && typeof operations.moodle !== "function") {
-    throw new SupervisedAcquisitionCycleError("Moodle operation is required", "invalid_acquisition_operations");
-  }
-  for (const source of ["calendar", "gmail"]) {
-    const step = plan.sources.find((entry) => entry.source === source);
-    if (step.decision !== "refresh") continue;
-    const operation = operations[source];
-    if (!operation || typeof operation.prepare !== "function" || typeof operation.apply !== "function") {
-      throw new SupervisedAcquisitionCycleError(`${source} publication operations are required`, "invalid_acquisition_operations");
+  try {
+    const admitted = {};
+    if (plan.sources[0].decision === "refresh") {
+      const moodle = readOwnDataValue(operations, "moodle");
+      if (typeof moodle !== "function") {
+        throw new Error("invalid Moodle operation");
+      }
+      admitted.moodle = moodle;
     }
+    for (const source of ["calendar", "gmail"]) {
+      const step = plan.sources.find((entry) => entry.source === source);
+      if (step.decision !== "refresh") continue;
+      const operation = readOwnDataValue(operations, source);
+      if (!operation || (typeof operation !== "object" && typeof operation !== "function")) {
+        throw new Error("invalid publication operation");
+      }
+      const prepare = readOwnDataValue(operation, "prepare");
+      const apply = readOwnDataValue(operation, "apply");
+      if (typeof prepare !== "function" || typeof apply !== "function") {
+        throw new Error("invalid publication operation");
+      }
+      admitted[source] = Object.freeze({ prepare, apply });
+    }
+    return Object.freeze(admitted);
+  } catch {
+    throw new SupervisedAcquisitionCycleError("Source operations are invalid", "invalid_acquisition_operations");
   }
+}
+
+function normalizeMoodleSourceResult(value) {
+  return Object.freeze({
+    status: readOwnDataValue(value, "status"),
+    nextReplayDigest: readOwnDataValue(value, "nextReplayDigest"),
+  });
+}
+
+function normalizePreparedPublicationResult(value) {
+  return Object.freeze({
+    status: readOwnDataValue(value, "status"),
+    nextReplayDigest: readOwnDataValue(value, "nextReplayDigest"),
+    nextDurableFingerprint: readOwnDataValue(value, "nextDurableFingerprint"),
+    publicationToken: readOwnDataValue(value, "publicationToken"),
+  });
+}
+
+function normalizePublicationApplyResult(value) {
+  return Object.freeze({
+    status: readOwnDataValue(value, "status"),
+  });
+}
+
+function readOwnDataValue(value, key) {
+  if (!value || (typeof value !== "object" && typeof value !== "function")) {
+    return undefined;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) {
+    return undefined;
+  }
+  return descriptor.value;
 }
 
 function cycleEnvelope({

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { createVerifiedSnapshot } from "../src/backup.js";
@@ -113,6 +114,91 @@ test("forged plans cannot widen source order or admitted scopes", async (t) => {
   }
 });
 
+test("canonical plan is deeply frozen and cannot widen while ownership acquisition is in flight", async (t) => {
+  const fixture = createFixture(t, "plan-freeze");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses"] });
+  assert.equal(Object.isFrozen(plan), true);
+  assert.equal(Object.isFrozen(plan.sources), true);
+  assert.equal(Object.isFrozen(plan.sources[0]), true);
+  assert.equal(Object.isFrozen(plan.sources[0].sourceKeys), true);
+  assert.equal(Object.isFrozen(plan.sources[0].scopes), true);
+
+  let observedScopes = null;
+  let mutationError = null;
+  const running = runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "plan-freeze-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      moodle: async ({ refreshScopes }) => {
+        observedScopes = [...refreshScopes];
+        return { status: "failed" };
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  queueMicrotask(() => {
+    try {
+      plan.sources[0].scopes[0] = "semantic_messages";
+    } catch (error) {
+      mutationError = error;
+    }
+  });
+
+  const result = await running;
+  assert.ok(mutationError instanceof TypeError);
+  assert.deepEqual(observedScopes, ["active_courses"]);
+  assert.equal(result.status, "stopped");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+});
+
+test("unbranded mutable clones and getter proxies never enter plan admission", async (t) => {
+  const fixture = createFixture(t, "plan-brand");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses"] });
+  const clone = JSON.parse(JSON.stringify(plan));
+  clone.sources[0].scopes[0] = "semantic_messages";
+
+  await assert.rejects(
+    runSupervisedAcademicAcquisitionCycle({
+      dbPath: fixture.dbPath,
+      cycleId: "plan-clone-rejected",
+      executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+      initialReplayDigest: fixture.digest,
+      plan: clone,
+      operations: {},
+      nowUnix: NOW,
+    }),
+    { code: "invalid_acquisition_plan" },
+  );
+
+  const secret = "Bearer PLAN_PROXY_SECRET";
+  let getterCalled = false;
+  const proxied = new Proxy(plan, {
+    get() {
+      getterCalled = true;
+      throw new Error(secret);
+    },
+  });
+  await assert.rejects(
+    runSupervisedAcademicAcquisitionCycle({
+      dbPath: fixture.dbPath,
+      cycleId: "plan-proxy-rejected",
+      executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+      initialReplayDigest: fixture.digest,
+      plan: proxied,
+      operations: {},
+      nowUnix: NOW,
+    }),
+    (error) => error?.code === "invalid_acquisition_plan" && !String(error).includes(secret),
+  );
+  assert.equal(getterCalled, false, "plan brand rejection must occur before property access");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+});
+
 test("no-op stale initial digest returns a bounded stopped envelope", async (t) => {
   const fixture = createFixture(t, "noop-stale-initial");
   const plan = buildSupervisedAcademicAcquisitionPlan({});
@@ -182,6 +268,38 @@ test("invocation-local authority cannot be reconstructed or reused", async (t) =
     }),
     { code: "invalid_acquisition_authority" },
   );
+});
+
+test("source operation references are snapshotted before ownership await", async (t) => {
+  const fixture = createFixture(t, "operation-snapshot");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses"] });
+  let called = "none";
+  const operations = {
+    moodle: async () => {
+      called = "admitted";
+      return { status: "failed" };
+    },
+  };
+
+  const running = runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "operation-snapshot-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+  operations.moodle = async () => {
+    called = "mutated";
+    return { status: "failed" };
+  };
+
+  const result = await running;
+  assert.equal(called, "admitted");
+  assert.equal(result.status, "stopped");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
 test("successful cycle is strictly Moodle then Calendar then Gmail and publishes each verified successor", async (t) => {
@@ -341,6 +459,37 @@ test("provider error details are never echoed into the bounded cycle envelope", 
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
+test("hostile source result property traps cannot leak secrets or escape the cycle envelope", async (t) => {
+  const fixture = createFixture(t, "result-getter-privacy");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses"] });
+  const secret = "Bearer RESULT_PROXY_SECRET raw-body-sentinel credential=xyz";
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "result-getter-privacy-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      moodle: async () => new Proxy({}, {
+        getOwnPropertyDescriptor() {
+          throw new Error(secret);
+        },
+      }),
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.equal(result.outcomes[0].errorCode, "moodle_source_failed");
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes("RESULT_PROXY_SECRET"), false);
+  assert.equal(serialized.includes("raw-body-sentinel"), false);
+  assert.equal(serialized.includes("credential=xyz"), false);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+});
+
 test("publication success claim cannot fake an audit-only durable successor with unchanged replay digest", async (t) => {
   const fixture = createFixture(t, "publication-durable-proof");
   const plan = buildSupervisedAcademicAcquisitionPlan({
@@ -455,6 +604,43 @@ test("publication apply failure remains terminal recovery residue and blocks the
   ]);
 });
 
+test("Moodle unchanged-generation verification failure returns bounded recovery envelope", async (t) => {
+  const fixture = createFixture(t, "moodle-verify-unavailable");
+  const movedPath = `${fixture.dbPath}.moved`;
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: ["courses"],
+    calendarRegistryDue: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "moodle-verify-unavailable-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      moodle: async ({ dbPath, previousReplayDigest }) => {
+        fs.renameSync(dbPath, movedPath);
+        return { status: "verified_in_place", nextReplayDigest: previousReplayDigest };
+      },
+      calendar: {
+        prepare: async () => { throw new Error("must not run"); },
+        apply: async () => { throw new Error("must not run"); },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.finalReplayDigest, null);
+  assert.equal(result.outcomes[0].phase, "generation_verify");
+  assert.equal(result.outcomes[0].errorCode, "moodle_generation_unverifiable");
+  assert.equal(result.outcomes[1].status, "blocked");
+  fs.renameSync(movedPath, fixture.dbPath);
+  assert.ok(inspectWorldStateAccess(fixture.dbPath).owner);
+});
+
 test("publication preparation that mutates production fails closed before barrier and blocks later sources", async (t) => {
   const fixture = createFixture(t, "prepare-mutation");
   const calls = [];
@@ -515,6 +701,43 @@ test("publication preparation that mutates production fails closed before barrie
   const residue = inspectWorldStateAccess(fixture.dbPath);
   assert.ok(residue.owner);
   assert.equal(residue.publication, null, "prepare mutation is detected before publication barrier creation");
+});
+
+test("publication durable preflight failure returns bounded recovery envelope", async (t) => {
+  const fixture = createFixture(t, "publication-preflight-unavailable");
+  const db = new DatabaseSync(fixture.dbPath);
+  try {
+    const longName = "x".repeat(257);
+    db.exec(`CREATE TABLE "${longName}" (value TEXT)`);
+  } finally {
+    db.close();
+  }
+  const replay = verifyReplay(fixture.dbPath);
+  assert.equal(replay.matched, true);
+  assert.equal(replay.actualDigest, fixture.digest);
+
+  const plan = buildSupervisedAcademicAcquisitionPlan({ calendarRegistryDue: true });
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "publication-preflight-unavailable-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      calendar: {
+        prepare: async () => { throw new Error("must not run"); },
+        apply: async () => { throw new Error("must not run"); },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "recovery_required");
+  assert.equal(result.finalReplayDigest, null);
+  assert.equal(result.outcomes[1].phase, "publication_preflight");
+  assert.equal(result.outcomes[1].errorCode, "calendar_publication_preflight_unverifiable");
+  assert.ok(inspectWorldStateAccess(fixture.dbPath).owner);
 });
 
 test("stale Moodle successor digest fails closed and does not run Calendar", async (t) => {
