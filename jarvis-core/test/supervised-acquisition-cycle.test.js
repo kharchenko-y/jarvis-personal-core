@@ -268,7 +268,7 @@ test("ordinary source failure stops later sources and releases ownership without
   assert.equal(result.status, "stopped");
   assert.equal(result.stopReason, "moodle_failed");
   assert.equal(result.recoveryRequired, false);
-  assert.equal(result.outcomes[0].errorCode, "provider_unavailable");
+  assert.equal(result.outcomes[0].errorCode, "moodle_source_failed");
   assert.equal(result.outcomes[0].retryCount, 0);
   assert.deepEqual(result.outcomes.map((item) => [item.source, item.status, item.phase]), [
     ["moodle", "failed", "execute"],
@@ -277,6 +277,36 @@ test("ordinary source failure stops later sources and releases ownership without
   ]);
   assert.equal(result.outcomes[1].errorCode, "blocked_after_moodle_failed");
   assert.equal(result.outcomes[2].errorCode, "blocked_after_moodle_failed");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+});
+
+test("provider error details are never echoed into the bounded cycle envelope", async (t) => {
+  const fixture = createFixture(t, "provider-error-privacy");
+  const plan = buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses"] });
+  const secret = "supersecrettokenvalue";
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "provider-error-privacy-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      moodle: async () => {
+        const error = new Error(`provider failed with token=${secret}`);
+        error.code = secret;
+        throw error;
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.equal(result.outcomes[0].errorCode, "moodle_source_failed");
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes(secret), false);
+  assert.equal(serialized.includes("provider failed"), false);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
