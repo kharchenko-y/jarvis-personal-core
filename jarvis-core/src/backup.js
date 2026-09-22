@@ -2,9 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import * as sqlite from "node:sqlite";
 
+import {
+  acquireWorldStateReadLease,
+  acquireWorldStateWriteLease,
+} from "./world-state-access-ownership.js";
+
 const { DatabaseSync } = sqlite;
 
-export async function createVerifiedSnapshot({ sourcePath, targetPath, replace = false }) {
+export async function createVerifiedSnapshot({
+  sourcePath,
+  targetPath,
+  replace = false,
+  ownerProof = null,
+} = {}) {
   if (typeof sqlite.backup !== "function") {
     throw new Error("Verified SQLite backup requires Node.js 22.16.0 or newer");
   }
@@ -16,9 +26,20 @@ export async function createVerifiedSnapshot({ sourcePath, targetPath, replace =
   if (fs.existsSync(target) && !replace) throw new Error(`Backup target already exists: ${target}`);
 
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  const sourceLease = acquireWorldStateReadLease(source, {
+    ownerProof,
+    requireOwnerProofWhenOwned: true,
+  });
+  let targetLease;
+  try {
+    targetLease = acquireWorldStateWriteLease(target, { ownerProof });
+  } catch (error) {
+    sourceLease.release();
+    throw error;
+  }
   if (replace && fs.existsSync(target)) fs.rmSync(target, { force: true });
 
-  const sourceDb = new DatabaseSync(source, { timeout: 5_000 });
+  const sourceDb = new DatabaseSync(source, { readOnly: true, timeout: 5_000 });
   try {
     sourceDb.exec("PRAGMA foreign_keys = ON;");
     const before = readJarvisSnapshotStatus(sourceDb);
@@ -50,7 +71,9 @@ export async function createVerifiedSnapshot({ sourcePath, targetPath, replace =
     if (fs.existsSync(target)) fs.rmSync(target, { force: true });
     throw error;
   } finally {
-    sourceDb.close();
+    try { sourceDb.close(); } finally {
+      try { targetLease.release(); } finally { sourceLease.release(); }
+    }
   }
 }
 

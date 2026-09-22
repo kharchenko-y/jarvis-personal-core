@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createVerifiedSnapshot } from "../backup.js";
 import { verifyReplay } from "../replay.js";
+import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
 
 export const GOOGLE_CALENDAR_STAGE_VERSION = "google-calendar-stage-v1";
 export const GOOGLE_CALENDAR_STAGE_MANIFEST_SUFFIX = ".calendar-stage.json";
@@ -77,12 +78,16 @@ export async function prepareGoogleCalendarStage({ sourcePath, stagePath, manife
 
   const sourceReplay = verifyReplay(paths.sourcePath);
   if (sourceReplay.matched !== true) throw new GoogleCalendarStageError("Source World State replay mismatch", "source_replay_mismatch");
+  const sourceDurableFingerprint = computeWorldStateDurableFingerprint(paths.sourcePath);
 
   const snapshot = await createVerifiedSnapshot({ sourcePath: paths.sourcePath, targetPath: paths.stagePath, replace: false });
   const stageReplay = verifyReplay(paths.stagePath);
   if (stageReplay.matched !== true) throw new GoogleCalendarStageError("Stage World State replay mismatch", "stage_replay_mismatch");
   if (!sameReplayDigest(sourceReplay, stageReplay)) {
     throw new GoogleCalendarStageError("Source and stage replay digests differ", "stage_replay_digest_mismatch");
+  }
+  if (computeWorldStateDurableFingerprint(paths.stagePath) !== sourceDurableFingerprint) {
+    throw new GoogleCalendarStageError("Prepared stage does not match the complete durable source base", "stage_durable_base_mismatch");
   }
 
   const manifest = Object.freeze({
@@ -92,6 +97,7 @@ export async function prepareGoogleCalendarStage({ sourcePath, stagePath, manife
     stagePath: paths.stagePath,
     sourceExpectedDigest: sourceReplay.expectedDigest,
     sourceActualDigest: sourceReplay.actualDigest,
+    sourceDurableFingerprint,
     stageExpectedDigest: stageReplay.expectedDigest,
     stageActualDigest: stageReplay.actualDigest,
     schemaVersion: snapshot.snapshot.schemaVersion,
@@ -145,6 +151,10 @@ export function verifyGoogleCalendarStagePreExecution({ stagePath, manifestPath 
   if (sourceReplay.expectedDigest !== manifest.sourceExpectedDigest || sourceReplay.actualDigest !== manifest.sourceActualDigest) {
     throw new GoogleCalendarStageError("Source World State changed after stage preparation", "source_changed_after_preflight");
   }
+  if (computeWorldStateDurableFingerprint(manifest.sourcePath) !== manifest.sourceDurableFingerprint
+    || computeWorldStateDurableFingerprint(paths.stagePath) !== manifest.sourceDurableFingerprint) {
+    throw new GoogleCalendarStageError("Complete durable source base changed after stage preparation", "source_durable_base_changed");
+  }
   return Object.freeze({ paths, manifest, stageReplay, sourceReplay });
 }
 
@@ -161,6 +171,9 @@ export function verifyGoogleCalendarStageAfterExecution({ stagePath, manifestPat
   const sourceUnchanged = sourceReplay.expectedDigest === manifest.sourceExpectedDigest
     && sourceReplay.actualDigest === manifest.sourceActualDigest;
   if (!sourceUnchanged) throw new GoogleCalendarStageError("Production source changed during staged execution", "source_world_state_changed");
+  if (computeWorldStateDurableFingerprint(manifest.sourcePath) !== manifest.sourceDurableFingerprint) {
+    throw new GoogleCalendarStageError("Production durable base changed during staged execution", "source_durable_base_changed");
+  }
 
   const stageReplay = verifyReplay(paths.stagePath);
   if (stageReplay.matched !== true) throw new GoogleCalendarStageError("Stage replay mismatch after provider execution", "stage_replay_mismatch");
@@ -252,6 +265,7 @@ function readManifest(manifestPath) {
   if (!value || value.version !== GOOGLE_CALENDAR_STAGE_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
     || typeof value.sourcePath !== "string" || typeof value.stagePath !== "string"
     || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
+    || !isSha(value.sourceDurableFingerprint)
     || !isSha(value.stageExpectedDigest) || !isSha(value.stageActualDigest)) {
     throw new GoogleCalendarStageError("Calendar stage manifest contract is invalid", "stage_manifest_invalid");
   }

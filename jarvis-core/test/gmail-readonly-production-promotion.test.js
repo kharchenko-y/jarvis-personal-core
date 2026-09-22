@@ -209,6 +209,100 @@ test("promotion preflight rejects any non-Gmail durable drift inside stage", asy
   assert.equal(fs.existsSync(candidate), false);
 });
 
+test("Gmail promotion rejects same-source audit-only drift that leaves replay-current state unchanged", async (t) => {
+  const { source, stage, backup, candidate, stageManifest } = await createVerifiedStage(t, "one");
+  const before = verifyReplay(source);
+
+  const store = openStore(source);
+  try {
+    const startedAt = "2026-09-05T11:30:00.000Z";
+    store.startRun({
+      id: "gmail-audit-only-drift-run",
+      triggerName: "gmail_audit_only_drift",
+      sourceType: "gmail",
+      sourceAccount: "default",
+      scope: "audit_only_scope",
+      operationMode: "read_only",
+      startedAt,
+    });
+    store.finishRun({
+      id: "gmail-audit-only-drift-run",
+      status: "failed",
+      finishedAt: startedAt,
+      errorCode: "synthetic_failed_attempt",
+      stats: { auditOnly: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const after = verifyReplay(source);
+  assert.equal(after.actualDigest, before.actualDigest, "audit-only drift must remain replay-invisible for this witness");
+
+  await assert.rejects(
+    prepareGmailReadonlyProductionPromotion({
+      sourcePath: source,
+      stagePath: stage,
+      stageManifestPath: stageManifest,
+      backupPath: backup,
+      candidatePath: candidate,
+      account: "default",
+      nowUnix: 1_788_604_250,
+    }),
+    { code: "source_durable_base_changed" },
+  );
+  assert.equal(fs.existsSync(backup), false);
+  assert.equal(fs.existsSync(candidate), false);
+});
+
+test("Gmail apply rejects audit-only durable drift after promotion preflight", async (t) => {
+  const { source, stage, backup, candidate, stageManifest } = await createVerifiedStage(t, "one");
+  await prepareGmailReadonlyProductionPromotion({
+    sourcePath: source,
+    stagePath: stage,
+    stageManifestPath: stageManifest,
+    backupPath: backup,
+    candidatePath: candidate,
+    account: "default",
+    nowUnix: 1_788_604_275,
+  });
+  const manifestPath = `${candidate}.gmail-promotion.json`;
+  const before = verifyReplay(source);
+
+  const store = openStore(source);
+  try {
+    const startedAt = "2026-09-05T11:45:00.000Z";
+    store.startRun({
+      id: "gmail-post-preflight-audit-drift",
+      triggerName: "gmail_post_preflight_audit_drift",
+      sourceType: "gmail",
+      sourceAccount: "default",
+      scope: "audit_only_scope",
+      operationMode: "read_only",
+      startedAt,
+    });
+    store.finishRun({
+      id: "gmail-post-preflight-audit-drift",
+      status: "failed",
+      finishedAt: startedAt,
+      errorCode: "synthetic_failed_attempt",
+      stats: { auditOnly: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const after = verifyReplay(source);
+  assert.equal(after.actualDigest, before.actualDigest);
+
+  assert.throws(
+    () => executeGmailReadonlyProductionPromotion({ promotionManifestPath: manifestPath }),
+    { code: "source_durable_base_changed" },
+  );
+  assert.equal(fs.existsSync(source), true);
+  assert.equal(fs.existsSync(candidate), true);
+});
+
 test("failed Gmail post-swap verification restores the exact original production replay", async (t) => {
   const { source, stage, backup, candidate, stageManifest } = await createVerifiedStage(t, "one");
   const originalReplay = verifyReplay(source);

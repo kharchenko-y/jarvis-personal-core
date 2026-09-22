@@ -1,11 +1,28 @@
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { canonicalJson, sha256 } from "../canonical.js";
+import {
+  acquireWorldStateReadLease,
+  assertWorldStatePublicationInspection,
+} from "../world-state-access-ownership.js";
 
-export function durableNonGmailDigest(dbPath) {
+export function durableNonGmailDigest(dbPath, {
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
   const normalized = normalizeAbsolutePath(dbPath);
+  let accessLease = null;
   let db;
   try {
+    if (publicationBarrierId !== null) {
+      assertWorldStatePublicationInspection({
+        dbPath: normalized,
+        ownerProof,
+        publicationBarrierId,
+      });
+    } else {
+      accessLease = acquireWorldStateReadLease(normalized);
+    }
     db = new DatabaseSync(normalized, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const state = {
@@ -60,7 +77,7 @@ export function durableNonGmailDigest(dbPath) {
     error.code = "non_gmail_digest_failed";
     throw error;
   } finally {
-    db?.close();
+    try { db?.close(); } finally { accessLease?.release(); }
   }
 }
 

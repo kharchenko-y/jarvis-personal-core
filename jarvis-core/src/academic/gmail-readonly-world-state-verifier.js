@@ -1,6 +1,10 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  acquireWorldStateReadLease,
+  assertWorldStatePublicationInspection,
+} from "../world-state-access-ownership.js";
 import { canonicalJson, sha256 } from "../canonical.js";
 import {
   GMAIL_HEALTH_TYPE,
@@ -29,10 +33,21 @@ export class GmailWorldStateVerifierError extends Error {
   }
 }
 
-export function verifyGmailReadonlyWorldState({ dbPath, account } = {}) {
+export function verifyGmailReadonlyWorldState({
+  dbPath,
+  account,
+  ownerProof = null,
+  publicationBarrierId = null,
+} = {}) {
   validateInputs(dbPath, account);
+  let accessLease = null;
   let db;
   try {
+    if (publicationBarrierId !== null) {
+      assertWorldStatePublicationInspection({ dbPath, ownerProof, publicationBarrierId });
+    } else {
+      accessLease = acquireWorldStateReadLease(dbPath);
+    }
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const snapshot = readSnapshot(db, account);
@@ -48,7 +63,7 @@ export function verifyGmailReadonlyWorldState({ dbPath, account } = {}) {
       cause,
     );
   } finally {
-    db?.close();
+    try { db?.close(); } finally { accessLease?.release(); }
   }
 }
 

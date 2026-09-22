@@ -63,6 +63,143 @@ function event(id) {
   };
 }
 
+test("Calendar promotion rejects same-source audit-only drift that leaves replay-current state unchanged", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-calendar-audit-drift-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "source.sqlite");
+  const stage = path.join(dir, "stage.sqlite");
+  const backup = path.join(dir, "backup.sqlite");
+  const candidate = path.join(dir, "candidate.sqlite");
+
+  await seedManual(source);
+  await prepareGoogleCalendarStage({ sourcePath: source, stagePath: stage, nowUnix: 1_788_600_000 });
+  await runGoogleCalendarStagedLiveIngestion({
+    stagePath: stage,
+    account: "default",
+    logger: silentLogger(),
+    now: () => Date.parse("2026-09-05T11:00:00Z"),
+    pageSize: 100,
+    client: {
+      async listCalendars() {
+        return { items: [{ id: "primary", summary: "Primary", accessRole: "owner", primary: true }] };
+      },
+      async listOccurrences() {
+        return { items: [event("audit-drift")] };
+      },
+    },
+  });
+
+  const before = verifyReplay(source);
+  const store = openStore(source);
+  try {
+    const startedAt = "2026-09-05T11:30:00.000Z";
+    store.startRun({
+      id: "calendar-audit-only-drift-run",
+      triggerName: "calendar_audit_only_drift",
+      sourceType: "google_calendar",
+      sourceAccount: "default",
+      scope: "audit_only_scope",
+      operationMode: "read_only",
+      startedAt,
+    });
+    store.finishRun({
+      id: "calendar-audit-only-drift-run",
+      status: "failed",
+      finishedAt: startedAt,
+      errorCode: "synthetic_failed_attempt",
+      stats: { auditOnly: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const after = verifyReplay(source);
+  assert.equal(after.actualDigest, before.actualDigest, "audit-only drift must remain replay-invisible for this witness");
+
+  await assert.rejects(
+    prepareGoogleCalendarProductionPromotion({
+      sourcePath: source,
+      stagePath: stage,
+      backupPath: backup,
+      candidatePath: candidate,
+      nowUnix: 1_788_604_000,
+    }),
+    { code: "source_durable_base_changed" },
+  );
+  assert.equal(fs.existsSync(backup), false);
+  assert.equal(fs.existsSync(candidate), false);
+});
+
+test("Calendar apply rejects audit-only durable drift after promotion preflight", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-calendar-post-preflight-drift-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "source.sqlite");
+  const stage = path.join(dir, "stage.sqlite");
+  const backup = path.join(dir, "backup.sqlite");
+  const candidate = path.join(dir, "candidate.sqlite");
+
+  await seedManual(source);
+  await prepareGoogleCalendarStage({ sourcePath: source, stagePath: stage, nowUnix: 1_788_600_000 });
+  await runGoogleCalendarStagedLiveIngestion({
+    stagePath: stage,
+    account: "default",
+    logger: silentLogger(),
+    now: () => Date.parse("2026-09-05T11:00:00Z"),
+    pageSize: 100,
+    client: {
+      async listCalendars() {
+        return { items: [{ id: "primary", summary: "Primary", accessRole: "owner", primary: true }] };
+      },
+      async listOccurrences() {
+        return { items: [event("post-preflight-drift")] };
+      },
+    },
+  });
+
+  await prepareGoogleCalendarProductionPromotion({
+    sourcePath: source,
+    stagePath: stage,
+    backupPath: backup,
+    candidatePath: candidate,
+    nowUnix: 1_788_604_100,
+  });
+  const manifestPath = `${candidate}.calendar-promotion.json`;
+  const before = verifyReplay(source);
+
+  const store = openStore(source);
+  try {
+    const startedAt = "2026-09-05T11:45:00.000Z";
+    store.startRun({
+      id: "calendar-post-preflight-audit-drift",
+      triggerName: "calendar_post_preflight_audit_drift",
+      sourceType: "google_calendar",
+      sourceAccount: "default",
+      scope: "audit_only_scope",
+      operationMode: "read_only",
+      startedAt,
+    });
+    store.finishRun({
+      id: "calendar-post-preflight-audit-drift",
+      status: "failed",
+      finishedAt: startedAt,
+      errorCode: "synthetic_failed_attempt",
+      stats: { auditOnly: true },
+    });
+  } finally {
+    store.close();
+  }
+
+  const after = verifyReplay(source);
+  assert.equal(after.actualDigest, before.actualDigest);
+
+  assert.throws(
+    () => executeGoogleCalendarProductionPromotion({ promotionManifestPath: manifestPath }),
+    { code: "source_durable_base_changed" },
+  );
+  assert.equal(fs.existsSync(source), true);
+  assert.equal(fs.existsSync(candidate), true);
+});
+
 test("verified Calendar stage can become production while preserving non-Calendar durable state", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-calendar-promotion-flow-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
