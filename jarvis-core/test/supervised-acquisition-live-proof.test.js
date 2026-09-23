@@ -122,6 +122,83 @@ test("controlled proof refuses to claim success when a refreshed provider has ze
   assert.equal(proof.finalReplayDigest, null);
 });
 
+test("early Calendar failure preserves coordinator evidence without requiring success-grade proof evidence", async (t) => {
+  const fixture = createFixture(t, "early-calendar-failure");
+  let snapshotEvidenceCalls = 0;
+  let calendarApplyCalls = 0;
+  let gmailCalls = 0;
+
+  const proof = await runControlledAcademicTwoCycleProof({
+    dbPath: fixture.dbPath,
+    plan: fullProofPlan(),
+    initialReplayDigest: fixture.digest,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+    createCycleId: () => "early-calendar-failure-1",
+    createOperations: () => Object.freeze({
+      operations: Object.freeze({
+        moodle: async ({ previousReplayDigest }) => Object.freeze({
+          status: "verified_in_place",
+          nextReplayDigest: previousReplayDigest,
+        }),
+        calendar: Object.freeze({
+          prepare: async () => {
+            const error = new Error("synthetic Calendar provider failure");
+            error.code = "calendar_provider_read_failed";
+            throw error;
+          },
+          apply: async () => {
+            calendarApplyCalls += 1;
+            throw new Error("Calendar apply must not run after prepare failure");
+          },
+        }),
+        gmail: Object.freeze({
+          prepare: async () => {
+            gmailCalls += 1;
+            throw new Error("Gmail must not run after Calendar failure");
+          },
+          apply: async () => {
+            gmailCalls += 1;
+            throw new Error("Gmail must not run after Calendar failure");
+          },
+        }),
+      }),
+      snapshotEvidence() {
+        snapshotEvidenceCalls += 1;
+        throw new Error("success-grade proof evidence is intentionally incomplete");
+      },
+    }),
+  });
+
+  assert.equal(proof.status, "proof_failed");
+  assert.equal(proof.stopReason, "cycle_not_verified");
+  assert.equal(proof.cycleCount, 1);
+  assert.equal(proof.authoritativeLiveProof, false);
+  assert.equal(proof.continuityVerified, false);
+  assert.equal(proof.finalReplayDigest, null);
+  assert.equal(snapshotEvidenceCalls, 0);
+  assert.equal(calendarApplyCalls, 0);
+  assert.equal(gmailCalls, 0);
+
+  const [cycle] = proof.cycles;
+  assert.equal(cycle.status, "stopped");
+  assert.equal(cycle.stopReason, "calendar_failed");
+  assert.equal(cycle.recoveryRequired, false);
+  assert.equal(cycle.initialReplayDigest, fixture.digest);
+  assert.equal(cycle.finalReplayDigest, fixture.digest);
+  assert.equal(cycle.evidence, null);
+  assert.deepEqual(cycle.outcomes.map((outcome) => [
+    outcome.source,
+    outcome.status,
+    outcome.phase,
+    outcome.retryCount,
+  ]), [
+    ["moodle", "verified", "generation_verify", 0],
+    ["calendar", "failed", "prepare", 0],
+    ["gmail", "blocked", "not_run", 0],
+  ]);
+});
+
 function fullProofPlan() {
   return buildSupervisedAcademicAcquisitionPlan({
     moodleRefreshSources: Object.keys(ACADEMIC_FRESHNESS_POLICY.sources),
