@@ -14,7 +14,7 @@ import {
   createExistingAcademicSourceOperations,
 } from "../academic/supervised-acquisition-existing-sources.js";
 import {
-  createSupervisedAcademicAcquisitionPlan,
+  buildSupervisedAcademicAcquisitionPlan,
 } from "../academic/supervised-acquisition-cycle.js";
 import {
   runControlledAcademicTwoCycleProof,
