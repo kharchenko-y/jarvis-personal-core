@@ -100,3 +100,70 @@ test("combined telemetry exposes bounded provider and OAuth attempt totals only"
     providerContentRecorded: false,
   });
 });
+
+
+test("combiner rejects provider relabeling and mismatched OAuth provenance", () => {
+  const calendar = createProviderHttpTelemetry({
+    provider: "calendar",
+    fetchImpl: async () => new Response("{}", { status: 200 }),
+  });
+  const gmailOauth = createProviderHttpTelemetry({
+    provider: "gmail_oauth",
+    fetchImpl: async () => new Response("{}", { status: 200 }),
+  });
+
+  assert.throws(
+    () => combineProviderHttpTelemetry({
+      provider: "moodle",
+      providerHttp: calendar,
+    }),
+    { code: "invalid_provider_telemetry_snapshot" },
+  );
+  assert.throws(
+    () => combineProviderHttpTelemetry({
+      provider: "calendar",
+      providerHttp: calendar,
+      oauthHttp: gmailOauth,
+    }),
+    { code: "invalid_provider_telemetry_snapshot" },
+  );
+});
+
+test("combiner rejects forged structural telemetry even when numeric fields look plausible", () => {
+  const forged = Object.freeze({
+    version: "provider-operation-telemetry-v1",
+    provider: "moodle",
+    httpAttempts: 1,
+    methods: Object.freeze({ GET: 1, POST: 0, OTHER: 0 }),
+    maxAttempts: 1,
+    limitReached: true,
+    urlsRecorded: false,
+    headersRecorded: false,
+    bodiesRecorded: false,
+    credentialsRecorded: false,
+    providerContentRecorded: false,
+  });
+
+  assert.throws(
+    () => combineProviderHttpTelemetry({
+      provider: "moodle",
+      providerHttp: forged,
+    }),
+    { code: "invalid_provider_telemetry_instance" },
+  );
+});
+
+test("telemetry snapshot invariants remain internally consistent at the exact ceiling", async () => {
+  const telemetry = createProviderHttpTelemetry({
+    provider: "moodle",
+    maxAttempts: 1,
+    fetchImpl: async () => new Response("{}", { status: 200 }),
+  });
+  assert.equal(telemetry.snapshot().limitReached, false);
+  await telemetry.fetchImpl("https://example.invalid/one");
+  const snapshot = telemetry.snapshot();
+  assert.equal(snapshot.httpAttempts, 1);
+  assert.equal(snapshot.maxAttempts, 1);
+  assert.equal(snapshot.limitReached, true);
+  assert.equal(snapshot.httpAttempts <= snapshot.maxAttempts, true);
+});

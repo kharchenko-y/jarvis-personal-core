@@ -37,7 +37,10 @@ test("controlled proof runs N then N+1 from exact final generation with fresh ow
     }),
   });
 
-  assert.equal(proof.status, "verified_two_cycle_live_proof");
+  assert.equal(proof.status, "verified_two_cycle_sequence");
+  assert.equal(proof.evidenceAuthority, "injected_untrusted");
+  assert.equal(proof.authoritativeLiveProof, false);
+  assert.equal(JSON.stringify(proof).includes("verified_two_cycle_live_proof"), false);
   assert.equal(proof.cycleCount, 2);
   assert.equal(proof.continuityVerified, true);
   assert.equal(proof.cycles[0].status, "completed");
@@ -255,3 +258,27 @@ function mutateScope(dbPath, {
   assert.equal(replay.matched, true);
   return replay.actualDigest;
 }
+
+
+test("synthetic injected operations can verify sequence mechanics but cannot mint authoritative live status", async (t) => {
+  const fixture = createFixture(t, "authority-boundary");
+  const result = await runControlledAcademicTwoCycleProof({
+    dbPath: fixture.dbPath,
+    plan: fullProofPlan(),
+    initialReplayDigest: fixture.digest,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+    createCycleId: ({ ordinal }) => "authority-boundary-" + ordinal,
+    createOperations: ({ ordinal, cycleId }) => syntheticCycleOperations({
+      fixture,
+      ordinal,
+      cycleId,
+      providerAttempts: 1,
+    }),
+  });
+
+  assert.equal(result.status, "verified_two_cycle_sequence");
+  assert.equal(result.evidenceAuthority, "injected_untrusted");
+  assert.equal(result.authoritativeLiveProof, false);
+  assert.equal(JSON.stringify(result).includes("verified_two_cycle_live_proof"), false);
+});

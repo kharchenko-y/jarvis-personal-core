@@ -10,7 +10,7 @@ import {
   runSupervisedAcademicAcquisitionCycle,
 } from "./supervised-acquisition-cycle.js";
 
-export const CONTROLLED_TWO_CYCLE_PROOF_VERSION = "controlled-academic-two-cycle-live-proof-v1";
+export const CONTROLLED_TWO_CYCLE_PROOF_VERSION = "controlled-academic-two-cycle-sequence-v1";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const CYCLE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
@@ -197,7 +197,7 @@ export async function runControlledAcademicTwoCycleProof({
   }
 
   return proofEnvelope({
-    status: "verified_two_cycle_live_proof",
+    status: "verified_two_cycle_sequence",
     stopReason: null,
     initialReplayDigest,
     finalReplayDigest: cycles[1].finalReplayDigest,
@@ -224,6 +224,8 @@ function proofEnvelope({
     finalReplayDigest,
     cycles: Object.freeze([...cycles]),
     continuityVerified,
+    evidenceAuthority: "injected_untrusted",
+    authoritativeLiveProof: false,
     providerWriteAuthorized: false,
     externalWriteAuthorized: false,
     schedulerAuthorized: false,

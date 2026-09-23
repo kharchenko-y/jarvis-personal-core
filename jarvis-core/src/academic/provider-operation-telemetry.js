@@ -1,7 +1,9 @@
 export const PROVIDER_OPERATION_TELEMETRY_VERSION = "provider-operation-telemetry-v1";
 
 const PROVIDER = /^[a-z][a-z0-9_-]{0,39}$/;
+const ROOT_PROVIDERS = new Set(["moodle", "calendar", "gmail"]);
 const METHOD_KEYS = Object.freeze(["GET", "POST", "OTHER"]);
+const telemetryBrand = new WeakSet();
 
 export class ProviderOperationTelemetryError extends Error {
   constructor(message, code = "provider_operation_telemetry_error", cause) {
@@ -59,10 +61,12 @@ export function createProviderHttpTelemetry({
     providerContentRecorded: false,
   });
 
-  return Object.freeze({
+  const telemetry = Object.freeze({
     fetchImpl: wrappedFetch,
     snapshot,
   });
+  telemetryBrand.add(telemetry);
+  return telemetry;
 }
 
 export function combineProviderHttpTelemetry({
@@ -70,8 +74,20 @@ export function combineProviderHttpTelemetry({
   providerHttp,
   oauthHttp = null,
 } = {}) {
-  const providerSnapshot = requireSnapshot(providerHttp, "providerHttp");
-  const oauthSnapshot = oauthHttp === null ? null : requireSnapshot(oauthHttp, "oauthHttp");
+  if (typeof provider !== "string" || !ROOT_PROVIDERS.has(provider)) {
+    throw new ProviderOperationTelemetryError(
+      "combined provider is invalid",
+      "invalid_provider_telemetry_identity",
+    );
+  }
+  const providerSnapshot = requireTelemetry(
+    providerHttp,
+    "providerHttp",
+    provider,
+  );
+  const oauthSnapshot = oauthHttp === null
+    ? null
+    : requireTelemetry(oauthHttp, "oauthHttp", provider + "_oauth");
   return Object.freeze({
     version: PROVIDER_OPERATION_TELEMETRY_VERSION,
     provider,
@@ -88,14 +104,28 @@ export function combineProviderHttpTelemetry({
   });
 }
 
-function requireSnapshot(value, name) {
-  const snapshot = typeof value?.snapshot === "function" ? value.snapshot() : value;
+function requireTelemetry(value, name, expectedProvider) {
+  if (!value || typeof value !== "object" || !telemetryBrand.has(value)
+    || typeof value.snapshot !== "function") {
+    throw new ProviderOperationTelemetryError(
+      name + " must be a repository-created telemetry instance",
+      "invalid_provider_telemetry_instance",
+    );
+  }
+  const snapshot = value.snapshot();
   if (!snapshot || snapshot.version !== PROVIDER_OPERATION_TELEMETRY_VERSION
-    || typeof snapshot.provider !== "string"
+    || snapshot.provider !== expectedProvider
     || !Number.isInteger(snapshot.httpAttempts) || snapshot.httpAttempts < 0
-    || !Number.isInteger(snapshot.maxAttempts) || snapshot.maxAttempts < 1
+    || !Number.isInteger(snapshot.maxAttempts) || snapshot.maxAttempts < 1 || snapshot.maxAttempts > 10_000
+    || snapshot.httpAttempts > snapshot.maxAttempts
     || typeof snapshot.limitReached !== "boolean"
-    || !snapshot.methods || typeof snapshot.methods !== "object") {
+    || snapshot.limitReached !== (snapshot.httpAttempts === snapshot.maxAttempts)
+    || !snapshot.methods || typeof snapshot.methods !== "object"
+    || snapshot.urlsRecorded !== false
+    || snapshot.headersRecorded !== false
+    || snapshot.bodiesRecorded !== false
+    || snapshot.credentialsRecorded !== false
+    || snapshot.providerContentRecorded !== false) {
     throw new ProviderOperationTelemetryError(
       name + " is not valid provider telemetry",
       "invalid_provider_telemetry_snapshot",

@@ -127,9 +127,16 @@ try {
     }),
   });
 
+  const liveProofVerified = proof.status === "verified_two_cycle_sequence"
+    && proof.evidenceAuthority === "injected_untrusted"
+    && proof.authoritativeLiveProof === false
+    && proof.continuityVerified === true
+    && proof.cycleCount === 2;
   const output = Object.freeze({
     version: VERSION,
-    status: proof.status,
+    status: liveProofVerified ? "verified_two_cycle_live_proof" : proof.status,
+    evidenceAuthority: "repository_controlled_local_cli_v1",
+    authoritativeLiveProof: liveProofVerified,
     operationMode: config.operationMode,
     networkUsed: true,
     proof,
@@ -148,7 +155,7 @@ try {
     providerContentReturned: false,
   });
   process.stdout.write(JSON.stringify(output, null, 2) + "\n");
-  if (proof.status !== "verified_two_cycle_live_proof") process.exitCode = 2;
+  if (!liveProofVerified) process.exitCode = 2;
 } catch (error) {
   process.stderr.write(JSON.stringify({
     version: VERSION,
