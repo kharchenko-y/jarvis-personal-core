@@ -174,10 +174,20 @@ test("early Calendar failure preserves coordinator evidence without requiring su
     createCycleId: () => "early-calendar-failure-1",
     createOperations: () => Object.freeze({
       operations: Object.freeze({
-        moodle: async ({ previousReplayDigest }) => Object.freeze({
-          status: "verified_in_place",
-          nextReplayDigest: previousReplayDigest,
-        }),
+        moodle: async ({ dbPath, ownerProof }) => {
+          const nextReplayDigest = mutateScope(dbPath, {
+            ownerProof,
+            sourceType: "vu_moodle",
+            sourceAccount: "emokymai.vu.lt",
+            scope: "active_courses",
+            runId: "early-calendar-failure-moodle",
+            observedAt: "2027-01-16T11:00:00.000Z",
+          });
+          return Object.freeze({
+            status: "verified_in_place",
+            nextReplayDigest,
+          });
+        },
         calendar: Object.freeze({
           prepare: async () => {
             const error = new Error("synthetic Calendar provider failure");
@@ -222,9 +232,11 @@ test("early Calendar failure preserves coordinator evidence without requiring su
   assert.equal(cycle.stopReason, "calendar_failed");
   assert.equal(cycle.recoveryRequired, false);
   assert.equal(cycle.initialReplayDigest, fixture.digest);
-  assert.equal(cycle.finalReplayDigest, fixture.digest);
+  const postFailureReplayDigest = verifyReplay(fixture.dbPath).actualDigest;
+  assert.notEqual(postFailureReplayDigest, fixture.digest);
+  assert.equal(cycle.finalReplayDigest, postFailureReplayDigest);
   assert.equal(cycle.canonicalReplayMatched, true);
-  assert.equal(cycle.canonicalReplayDigest, fixture.digest);
+  assert.equal(cycle.canonicalReplayDigest, postFailureReplayDigest);
   assert.equal(cycle.ownershipCleared, true);
   assert.equal(cycle.evidence, null);
   assert.deepEqual(cycle.outcomes.map((outcome) => [
