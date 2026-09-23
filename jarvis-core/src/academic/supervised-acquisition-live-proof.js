@@ -114,12 +114,14 @@ export async function runControlledAcademicTwoCycleProof({
     }
 
     if (!coordinatorCycleCanContribute(result)) {
+      const replay = safelyInspectFailureReplay(databasePath);
+      const access = safelyInspectFailureAccess(databasePath);
       cycles.push(buildCycleRecord({
         ordinal,
         cycleId,
         result,
-        replay: null,
-        access: null,
+        replay,
+        access,
         evidence: null,
       }));
       return proofEnvelope({
@@ -243,6 +245,22 @@ function proofEnvelope({
     credentialsRecorded: false,
     providerContentRecorded: false,
   });
+}
+
+function safelyInspectFailureReplay(dbPath) {
+  try {
+    return verifyReplay(dbPath);
+  } catch {
+    return null;
+  }
+}
+
+function safelyInspectFailureAccess(dbPath) {
+  try {
+    return inspectWorldStateAccess(dbPath);
+  } catch {
+    return null;
+  }
 }
 
 function coordinatorCycleCanContribute(result) {
