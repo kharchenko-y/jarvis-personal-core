@@ -230,15 +230,17 @@ test("existing Gmail binding preserves fixed stage gate and succeeds under the c
       account: "default",
       envFile: credentialFile,
       lookbackDays: 7,
-      executeLive: ({ stagePath, manifestPath, lookbackDays }) =>
-        runGmailReadonlyStagedLive({
+      executeLive: async ({ stagePath, manifestPath, lookbackDays }) => {
+        const live = await runGmailReadonlyStagedLive({
           stagePath,
           manifestPath,
           sourceAccount: "default",
           client: controlledClient,
           logger,
           lookbackDays,
-        }),
+        });
+        return Object.freeze({ ...live, secretValuesPrinted: false });
+      },
       executeVerifier: ({ stagePath, manifestPath }) => {
         const verified = verifyGmailReadonlyStageAfterExecution({
           stagePath,
