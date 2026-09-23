@@ -122,6 +122,43 @@ test("controlled proof refuses to claim success when a refreshed provider has ze
   assert.equal(proof.finalReplayDigest, null);
 });
 
+test("completed coordinator cycle still requires success-grade proof evidence", async (t) => {
+  const fixture = createFixture(t, "missing-success-evidence");
+  let snapshotEvidenceCalls = 0;
+
+  const proof = await runControlledAcademicTwoCycleProof({
+    dbPath: fixture.dbPath,
+    plan: fullProofPlan(),
+    initialReplayDigest: fixture.digest,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+    createCycleId: ({ ordinal }) => "missing-success-evidence-" + ordinal,
+    createOperations: ({ ordinal, cycleId }) => {
+      const bundle = syntheticCycleOperations({
+        fixture,
+        ordinal,
+        cycleId,
+        providerAttempts: 1,
+      });
+      return Object.freeze({
+        operations: bundle.operations,
+        snapshotEvidence() {
+          snapshotEvidenceCalls += 1;
+          throw new Error("success-grade proof evidence is intentionally unavailable");
+        },
+      });
+    },
+  });
+
+  assert.equal(proof.status, "proof_failed");
+  assert.equal(proof.stopReason, "proof_evidence_invalid");
+  assert.equal(proof.cycleCount, 0);
+  assert.equal(proof.continuityVerified, false);
+  assert.equal(proof.authoritativeLiveProof, false);
+  assert.equal(proof.finalReplayDigest, null);
+  assert.equal(snapshotEvidenceCalls, 1);
+});
+
 test("early Calendar failure preserves coordinator evidence without requiring success-grade proof evidence", async (t) => {
   const fixture = createFixture(t, "early-calendar-failure");
   let snapshotEvidenceCalls = 0;
@@ -186,6 +223,9 @@ test("early Calendar failure preserves coordinator evidence without requiring su
   assert.equal(cycle.recoveryRequired, false);
   assert.equal(cycle.initialReplayDigest, fixture.digest);
   assert.equal(cycle.finalReplayDigest, fixture.digest);
+  assert.equal(cycle.canonicalReplayMatched, true);
+  assert.equal(cycle.canonicalReplayDigest, fixture.digest);
+  assert.equal(cycle.ownershipCleared, true);
   assert.equal(cycle.evidence, null);
   assert.deepEqual(cycle.outcomes.map((outcome) => [
     outcome.source,
