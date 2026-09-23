@@ -113,6 +113,27 @@ export async function runControlledAcademicTwoCycleProof({
       });
     }
 
+    if (!coordinatorCycleCanContribute(result)) {
+      const replay = safelyInspectFailureReplay(databasePath);
+      const access = safelyInspectFailureAccess(databasePath);
+      cycles.push(buildCycleRecord({
+        ordinal,
+        cycleId,
+        result,
+        replay,
+        access,
+        evidence: null,
+      }));
+      return proofEnvelope({
+        status: "proof_failed",
+        stopReason: "cycle_not_verified",
+        initialReplayDigest,
+        finalReplayDigest: null,
+        cycles,
+        continuityVerified: false,
+      });
+    }
+
     let evidence;
     try {
       evidence = normalizeCycleEvidence(await bundle.snapshotEvidence());
@@ -129,26 +150,12 @@ export async function runControlledAcademicTwoCycleProof({
 
     const replay = requireCanonicalReplay(databasePath, "post_cycle_replay_unavailable");
     const access = inspectWorldStateAccess(databasePath);
-    const cycle = Object.freeze({
+    const cycle = buildCycleRecord({
       ordinal,
-      cycleIdHash: sha256(cycleId),
-      status: result.status,
-      stopReason: result.stopReason,
-      recoveryRequired: result.recoveryRequired,
-      initialReplayDigest: result.initialReplayDigest,
-      finalReplayDigest: result.finalReplayDigest,
-      initialOwnerGeneration: result.initialOwnerGeneration,
-      finalOwnerGeneration: result.finalOwnerGeneration,
-      outcomes: Object.freeze(result.outcomes.map((outcome) => Object.freeze({
-        source: outcome.source,
-        status: outcome.status,
-        phase: outcome.phase,
-        retryCount: outcome.retryCount,
-      }))),
-      coordinatorRetryCount: result.coordinatorRetryCount,
-      canonicalReplayMatched: replay.matched === true,
-      canonicalReplayDigest: replay.actualDigest,
-      ownershipCleared: access.owner === null && access.publication === null,
+      cycleId,
+      result,
+      replay,
+      access,
       evidence,
     });
     cycles.push(cycle);
@@ -237,6 +244,67 @@ function proofEnvelope({
     bodiesRecorded: false,
     credentialsRecorded: false,
     providerContentRecorded: false,
+  });
+}
+
+function safelyInspectFailureReplay(dbPath) {
+  try {
+    return verifyReplay(dbPath);
+  } catch {
+    return null;
+  }
+}
+
+function safelyInspectFailureAccess(dbPath) {
+  try {
+    return inspectWorldStateAccess(dbPath);
+  } catch {
+    return null;
+  }
+}
+
+function coordinatorCycleCanContribute(result) {
+  return result?.status === "completed"
+    && result.recoveryRequired === false
+    && typeof result.finalReplayDigest === "string"
+    && SHA256.test(result.finalReplayDigest)
+    && result.coordinatorRetryCount === 0
+    && Array.isArray(result.outcomes)
+    && result.outcomes.length === 3
+    && result.outcomes.every(
+      (outcome) => outcome?.status === "verified" && outcome.retryCount === 0,
+    );
+}
+
+function buildCycleRecord({
+  ordinal,
+  cycleId,
+  result,
+  replay,
+  access,
+  evidence,
+}) {
+  return Object.freeze({
+    ordinal,
+    cycleIdHash: sha256(cycleId),
+    status: result.status,
+    stopReason: result.stopReason,
+    recoveryRequired: result.recoveryRequired,
+    initialReplayDigest: result.initialReplayDigest,
+    finalReplayDigest: result.finalReplayDigest,
+    initialOwnerGeneration: result.initialOwnerGeneration,
+    finalOwnerGeneration: result.finalOwnerGeneration,
+    outcomes: Object.freeze(result.outcomes.map((outcome) => Object.freeze({
+      source: outcome.source,
+      status: outcome.status,
+      phase: outcome.phase,
+      retryCount: outcome.retryCount,
+    }))),
+    coordinatorRetryCount: result.coordinatorRetryCount,
+    canonicalReplayMatched: replay === null ? null : replay.matched === true,
+    canonicalReplayDigest: replay?.actualDigest ?? null,
+    ownershipCleared: access === null ? null : access.owner === null && access.publication === null,
+    evidence,
   });
 }
 
