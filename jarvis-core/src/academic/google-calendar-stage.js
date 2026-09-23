@@ -71,7 +71,7 @@ export function assertGoogleCalendarStageVerificationBoundary(env = process.env)
   }
 }
 
-export async function prepareGoogleCalendarStage({ sourcePath, stagePath, manifestPath = null, nowUnix = Math.floor(Date.now() / 1000) } = {}) {
+export async function prepareGoogleCalendarStage({ sourcePath, stagePath, manifestPath = null, nowUnix = Math.floor(Date.now() / 1000), ownerProof = null } = {}) {
   const paths = normalizePaths({ sourcePath, stagePath, manifestPath });
   if (!Number.isInteger(nowUnix) || nowUnix < 0) throw new GoogleCalendarStageError("nowUnix is invalid", "invalid_stage_time");
   if (fs.existsSync(paths.manifestPath)) throw new GoogleCalendarStageError("Calendar stage manifest already exists", "stage_manifest_exists");
@@ -80,7 +80,7 @@ export async function prepareGoogleCalendarStage({ sourcePath, stagePath, manife
   if (sourceReplay.matched !== true) throw new GoogleCalendarStageError("Source World State replay mismatch", "source_replay_mismatch");
   const sourceDurableFingerprint = computeWorldStateDurableFingerprint(paths.sourcePath);
 
-  const snapshot = await createVerifiedSnapshot({ sourcePath: paths.sourcePath, targetPath: paths.stagePath, replace: false });
+  const snapshot = await createVerifiedSnapshot({ sourcePath: paths.sourcePath, targetPath: paths.stagePath, replace: false, ownerProof });
   const stageReplay = verifyReplay(paths.stagePath);
   if (stageReplay.matched !== true) throw new GoogleCalendarStageError("Stage World State replay mismatch", "stage_replay_mismatch");
   if (!sameReplayDigest(sourceReplay, stageReplay)) {

@@ -79,7 +79,7 @@ export function assertGmailReadonlyStageVerificationBoundary(env = process.env) 
   }
 }
 
-export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifestPath = null, nowUnix = Math.floor(Date.now() / 1000) } = {}) {
+export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifestPath = null, nowUnix = Math.floor(Date.now() / 1000), ownerProof = null } = {}) {
   const paths = normalizePaths({ sourcePath, stagePath, manifestPath });
   if (!Number.isInteger(nowUnix) || nowUnix < 0) {
     throw new GmailReadonlyStageError("nowUnix is invalid", "invalid_stage_time");
@@ -99,6 +99,7 @@ export async function prepareGmailReadonlyStage({ sourcePath, stagePath, manifes
     sourcePath: paths.sourcePath,
     targetPath: paths.stagePath,
     replace: false,
+    ownerProof,
   });
   const stageReplay = verifyReplay(paths.stagePath);
   if (stageReplay.matched !== true) {
@@ -199,13 +200,16 @@ export function verifyGmailReadonlyStagePreExecution({ stagePath, manifestPath =
   return Object.freeze({ paths, manifest, stageReplay, sourceReplay });
 }
 
-export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath = null, account } = {}) {
+export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath = null, account, sourceOwnerProof = null, sourcePublicationBarrierId = null } = {}) {
   const paths = normalizeStageAndManifest(stagePath, manifestPath);
   const manifest = readManifest(paths.manifestPath);
   validateManifestPaths(manifest, paths.stagePath);
   validateAccount(account);
 
-  const sourceReplay = verifyReplay(manifest.sourcePath);
+  const sourceAccess = sourcePublicationBarrierId === null
+    ? {}
+    : { ownerProof: sourceOwnerProof, publicationBarrierId: sourcePublicationBarrierId };
+  const sourceReplay = verifyReplay(manifest.sourcePath, sourceAccess);
   if (sourceReplay.matched !== true) {
     throw new GmailReadonlyStageError("Source replay mismatch after staged execution", "source_replay_mismatch");
   }
@@ -214,7 +218,7 @@ export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath
   if (!sourceUnchanged) {
     throw new GmailReadonlyStageError("Production source changed during Gmail stage execution", "source_world_state_changed");
   }
-  if (computeWorldStateDurableFingerprint(manifest.sourcePath) !== manifest.sourceDurableFingerprint) {
+  if (computeWorldStateDurableFingerprint(manifest.sourcePath, sourceAccess) !== manifest.sourceDurableFingerprint) {
     throw new GmailReadonlyStageError("Production durable base changed during Gmail stage execution", "source_durable_base_changed");
   }
 
@@ -222,7 +226,7 @@ export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath
   if (stageReplay.matched !== true) {
     throw new GmailReadonlyStageError("Stage replay mismatch after Gmail execution", "stage_replay_mismatch");
   }
-  const nonGmailStateUnchanged = durableNonGmailDigest(manifest.sourcePath) === manifest.nonGmailDigest
+  const nonGmailStateUnchanged = durableNonGmailDigest(manifest.sourcePath, sourceAccess) === manifest.nonGmailDigest
     && durableNonGmailDigest(paths.stagePath) === manifest.nonGmailDigest;
   const gmail = verifyGmailReadonlyWorldState({ dbPath: paths.stagePath, account });
   const db = inspectDatabase(paths.stagePath);
