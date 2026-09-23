@@ -252,7 +252,13 @@ export function executeGmailReadonlyProductionPromotion({
   requireHealthyDatabase(manifest.stagePath, "stage_database_invalid");
   requireHealthyDatabase(manifest.candidatePath, "candidate_database_invalid");
 
-  const stageVerification = verifyGmailReadonlyStageAfterExecution({ stagePath: manifest.stagePath, manifestPath: manifest.stageManifestPath, account: manifest.account });
+  const stageVerification = verifyGmailReadonlyStageAfterExecution({
+    stagePath: manifest.stagePath,
+    manifestPath: manifest.stageManifestPath,
+    account: manifest.account,
+    sourceOwnerProof: ownership.owned ? ownerProof : null,
+    sourcePublicationBarrierId: ownership.owned ? publicationBarrierId : null,
+  });
   if (stageVerification.status !== "verified_stage_evidence") {
     throw new GmailReadonlyPromotionError("Stage is no longer verified", "stage_not_verified");
   }
