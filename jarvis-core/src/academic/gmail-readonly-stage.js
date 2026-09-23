@@ -181,10 +181,7 @@ export function verifyGmailReadonlyStagePreExecution({ stagePath, manifestPath =
     throw new GmailReadonlyStageError("Stage changed after verified preparation", "stage_changed_after_preflight");
   }
 
-  const sourceAccess = sourcePublicationBarrierId === null
-    ? {}
-    : { ownerProof: sourceOwnerProof, publicationBarrierId: sourcePublicationBarrierId };
-  const sourceReplay = verifyReplay(manifest.sourcePath, sourceAccess);
+  const sourceReplay = verifyReplay(manifest.sourcePath);
   if (sourceReplay.matched !== true) {
     throw new GmailReadonlyStageError("Source replay mismatch before provider execution", "source_replay_mismatch");
   }
@@ -209,7 +206,10 @@ export function verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath
   validateManifestPaths(manifest, paths.stagePath);
   validateAccount(account);
 
-  const sourceReplay = verifyReplay(manifest.sourcePath);
+  const sourceAccess = sourcePublicationBarrierId === null
+    ? {}
+    : { ownerProof: sourceOwnerProof, publicationBarrierId: sourcePublicationBarrierId };
+  const sourceReplay = verifyReplay(manifest.sourcePath, sourceAccess);
   if (sourceReplay.matched !== true) {
     throw new GmailReadonlyStageError("Source replay mismatch after staged execution", "source_replay_mismatch");
   }
