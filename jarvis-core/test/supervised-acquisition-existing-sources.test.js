@@ -239,12 +239,14 @@ test("existing Gmail binding preserves fixed stage gate and succeeds under the c
           logger,
           lookbackDays,
         }),
-      executeVerifier: ({ stagePath, manifestPath }) =>
-        verifyGmailReadonlyStageAfterExecution({
+      executeVerifier: ({ stagePath, manifestPath }) => {
+        const verified = verifyGmailReadonlyStageAfterExecution({
           stagePath,
           manifestPath,
           account: "default",
-        }),
+        });
+        return Object.freeze({ ...verified, sourceAccount: "default" });
+      },
     },
   });
   const plan = buildSupervisedAcademicAcquisitionPlan({ gmailDue: true });
