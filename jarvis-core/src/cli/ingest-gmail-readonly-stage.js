@@ -4,6 +4,9 @@ import { assertGmailReadonlyStageExecutionBoundary } from "../academic/gmail-rea
 const VERSION = "gmail-readonly-staged-live-cli-v1";
 const DEFAULT_ENV_PATH = "./data/credentials/gmail-readonly.env";
 
+let providerTelemetry = null;
+let oauthTelemetry = null;
+
 try {
   assertGmailReadonlyStageExecutionBoundary(process.env);
   const args = parseArgs(process.argv.slice(2));
@@ -18,11 +21,13 @@ try {
     { createLogger },
     { deriveGmailCredentialSourceAccount },
     { runGmailReadonlyStagedLive },
+    { createProviderHttpTelemetry, combineProviderHttpTelemetry },
     gmailRuntime,
   ] = await Promise.all([
     import("../logger.js"),
     import("../academic/gmail-credential-source-binding.js"),
     import("../academic/gmail-readonly-staged-live.js"),
+    import("../academic/provider-operation-telemetry.js"),
     import("../connectors/gmail-readonly-runtime.js"),
   ]);
   const {
@@ -40,7 +45,20 @@ try {
     clientId: mergedEnv.GMAIL_OAUTH_CLIENT_ID,
     refreshToken: mergedEnv.GMAIL_READONLY_REFRESH_TOKEN,
   });
-  const client = createGmailReadonlyClientFromEnv(mergedEnv);
+  providerTelemetry = createProviderHttpTelemetry({
+    provider: "gmail",
+    fetchImpl: globalThis.fetch,
+    maxAttempts: 5_000,
+  });
+  oauthTelemetry = createProviderHttpTelemetry({
+    provider: "gmail_oauth",
+    fetchImpl: globalThis.fetch,
+    maxAttempts: 100,
+  });
+  const client = createGmailReadonlyClientFromEnv(mergedEnv, {
+    client: { fetchImpl: providerTelemetry.fetchImpl },
+    oauth: { fetchImpl: oauthTelemetry.fetchImpl },
+  });
   const logger = createLogger({
     level: mergedEnv.JARVIS_LOG_LEVEL || "error",
     secrets: gmailReadonlySecretValues(mergedEnv),
@@ -55,6 +73,11 @@ try {
     lookbackDays: args.lookbackDays,
   });
 
+  const telemetry = combineProviderHttpTelemetry({
+    provider: "gmail",
+    providerHttp: providerTelemetry,
+    oauthHttp: oauthTelemetry,
+  });
   process.stdout.write(`${JSON.stringify({
     ...result,
     cliVersion: VERSION,
@@ -62,9 +85,18 @@ try {
     credentialInstanceBound: true,
     providerMailboxIdentityVerified: false,
     credentialSource: "local_env_file",
+    providerHttpAttempts: telemetry.providerHttpAttempts,
+    oauthHttpAttempts: telemetry.oauthHttpAttempts,
+    totalHttpAttempts: telemetry.totalHttpAttempts,
+    providerHttpLimitReached: telemetry.providerHttpLimitReached,
+    oauthHttpLimitReached: telemetry.oauthHttpLimitReached,
+    telemetryUrlsRecorded: false,
+    telemetryHeadersRecorded: false,
+    telemetryBodiesRecorded: false,
+    telemetryCredentialsRecorded: false,
+    telemetryProviderContentRecorded: false,
     secretValuesPrinted: false,
-  })}\n`);
-} catch (error) {
+  })}\n`);} catch (error) {
   process.stderr.write(`${JSON.stringify({
     version: VERSION,
     status: "gmail_stage_live_failed",
@@ -76,9 +108,15 @@ try {
     gmailWriteAuthorized: false,
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
+    providerHttpAttempts: providerTelemetry?.snapshot().httpAttempts ?? 0,
+    oauthHttpAttempts: oauthTelemetry?.snapshot().httpAttempts ?? 0,
+    telemetryUrlsRecorded: false,
+    telemetryHeadersRecorded: false,
+    telemetryBodiesRecorded: false,
+    telemetryCredentialsRecorded: false,
+    telemetryProviderContentRecorded: false,
     secretValuesPrinted: false,
-  })}\n`);
-  process.exitCode = 1;
+  })}\n`);  process.exitCode = 1;
 }
 
 function parseArgs(args) {

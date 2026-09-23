@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { createVerifiedSnapshot } from "../src/backup.js";
+import { sha256 } from "../src/canonical.js";
+import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
+import { verifyReplay } from "../src/replay.js";
+import { openStore } from "../src/store.js";
+import { computeWorldStateDurableFingerprint } from "../src/world-state-durable-fingerprint.js";
+import {
+  buildSupervisedAcademicAcquisitionPlan,
+} from "../src/academic/supervised-acquisition-cycle.js";
+import {
+  runControlledAcademicTwoCycleProof,
+} from "../src/academic/supervised-acquisition-live-proof.js";
+
+const NOW = 1_800_200_000;
+
+test("controlled proof runs N then N+1 from exact final generation with fresh owner/barriers/artifacts", async (t) => {
+  const fixture = createFixture(t, "success");
+  const plan = fullProofPlan();
+  const proof = await runControlledAcademicTwoCycleProof({
+    dbPath: fixture.dbPath,
+    plan,
+    initialReplayDigest: fixture.digest,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+    createCycleId: ({ ordinal }) => "live-cycle-" + ordinal,
+    createOperations: ({ ordinal, cycleId }) => syntheticCycleOperations({
+      fixture,
+      ordinal,
+      cycleId,
+      providerAttempts: 1,
+    }),
+  });
+
+  assert.equal(proof.status, "verified_two_cycle_sequence");
+  assert.equal(proof.evidenceAuthority, "injected_untrusted");
+  assert.equal(proof.authoritativeLiveProof, false);
+  assert.equal(JSON.stringify(proof).includes("verified_two_cycle_live_proof"), false);
+  assert.equal(proof.cycleCount, 2);
+  assert.equal(proof.continuityVerified, true);
+  assert.equal(proof.cycles[0].status, "completed");
+  assert.equal(proof.cycles[1].status, "completed");
+  assert.equal(proof.cycles[1].initialReplayDigest, proof.cycles[0].finalReplayDigest);
+  assert.equal(proof.finalReplayDigest, verifyReplay(fixture.dbPath).actualDigest);
+  assert.notEqual(proof.cycles[0].evidence.ownerFingerprint, proof.cycles[1].evidence.ownerFingerprint);
+  assert.equal(
+    proof.cycles[0].evidence.barrierFingerprints.some(
+      (value) => proof.cycles[1].evidence.barrierFingerprints.includes(value),
+    ),
+    false,
+  );
+  assert.equal(
+    proof.cycles[0].evidence.artifactFingerprints.some(
+      (value) => proof.cycles[1].evidence.artifactFingerprints.includes(value),
+    ),
+    false,
+  );
+  for (const cycle of proof.cycles) {
+    assert.equal(cycle.ownershipCleared, true);
+    assert.equal(cycle.coordinatorRetryCount, 0);
+    assert.deepEqual(cycle.outcomes.map((item) => [item.source, item.status]), [
+      ["moodle", "verified"],
+      ["calendar", "verified"],
+      ["gmail", "verified"],
+    ]);
+    for (const source of ["moodle", "calendar", "gmail"]) {
+      assert.equal(cycle.evidence.telemetry[source].providerHttpAttempts, 1);
+    }
+  }
+  assert.equal(proof.providerWriteAuthorized, false);
+  assert.equal(proof.externalWriteAuthorized, false);
+  assert.equal(proof.schedulerAuthorized, false);
+  assert.equal(proof.modelExecutionPerformed, false);
+  assert.equal(proof.providerContentRecorded, false);
+});
+
+test("controlled proof refuses to claim success when a refreshed provider has zero HTTP attempts", async (t) => {
+  const fixture = createFixture(t, "zero-provider");
+  const proof = await runControlledAcademicTwoCycleProof({
+    dbPath: fixture.dbPath,
+    plan: fullProofPlan(),
+    initialReplayDigest: fixture.digest,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+    createCycleId: ({ ordinal }) => "zero-provider-" + ordinal,
+    createOperations: ({ ordinal, cycleId }) => syntheticCycleOperations({
+      fixture,
+      ordinal,
+      cycleId,
+      providerAttempts: ordinal === 1 ? 0 : 1,
+    }),
+  });
+
+  assert.equal(proof.status, "proof_failed");
+  assert.equal(proof.stopReason, "cycle_not_verified");
+  assert.equal(proof.cycleCount, 1);
+  assert.equal(proof.continuityVerified, false);
+  assert.equal(proof.finalReplayDigest, null);
+});
+
+function fullProofPlan() {
+  return buildSupervisedAcademicAcquisitionPlan({
+    moodleRefreshSources: Object.keys(ACADEMIC_FRESHNESS_POLICY.sources),
+    calendarRegistryDue: true,
+    calendarOccurrencesDue: true,
+    gmailDue: true,
+  });
+}
+
+function createFixture(t, label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-live-proof-" + label + "-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, "world-state.sqlite");
+  const store = openStore(dbPath);
+  store.close();
+  const replay = verifyReplay(dbPath);
+  assert.equal(replay.matched, true);
+  return { dir, dbPath, digest: replay.actualDigest };
+}
+
+function syntheticCycleOperations({ fixture, ordinal, cycleId, providerAttempts }) {
+  const ownerFingerprints = new Set();
+  const barrierFingerprints = [];
+  const artifactFingerprints = [
+    sha256(cycleId + ":calendar-artifact"),
+    sha256(cycleId + ":gmail-artifact"),
+  ];
+
+  const observeOwner = (ownerProof) => {
+    ownerFingerprints.add(sha256(ownerProof.ownerId));
+  };
+  const publication = (source, sourceType, scope) => ({
+    prepare: async ({ dbPath, ownerProof }) => {
+      observeOwner(ownerProof);
+      const candidatePath = path.join(fixture.dir, cycleId + "-" + source + ".candidate.sqlite");
+      await createVerifiedSnapshot({
+        sourcePath: dbPath,
+        targetPath: candidatePath,
+        replace: false,
+        ownerProof,
+      });
+      const nextReplayDigest = mutateScope(candidatePath, {
+        sourceType,
+        sourceAccount: "default",
+        scope,
+        runId: cycleId + "-" + source,
+        observedAt: "2027-01-16T10:00:0" + ordinal + ".000Z",
+      });
+      return Object.freeze({
+        status: "prepared_publication",
+        nextReplayDigest,
+        nextDurableFingerprint: computeWorldStateDurableFingerprint(candidatePath),
+        publicationToken: Object.freeze({
+          candidatePath,
+          archivePath: path.join(fixture.dir, cycleId + "-" + source + ".archive.sqlite"),
+        }),
+      });
+    },
+    apply: async ({ dbPath, ownerProof, publicationBarrierId, publicationToken }) => {
+      observeOwner(ownerProof);
+      barrierFingerprints.push(sha256(publicationBarrierId));
+      fs.renameSync(dbPath, publicationToken.archivePath);
+      fs.renameSync(publicationToken.candidatePath, dbPath);
+      return Object.freeze({ status: "publication_applied" });
+    },
+  });
+
+  const operations = Object.freeze({
+    moodle: async ({ dbPath, ownerProof }) => {
+      observeOwner(ownerProof);
+      const nextReplayDigest = mutateScope(dbPath, {
+        ownerProof,
+        sourceType: "vu_moodle",
+        sourceAccount: "emokymai.vu.lt",
+        scope: "active_courses",
+        runId: cycleId + "-moodle",
+        observedAt: "2027-01-16T09:00:0" + ordinal + ".000Z",
+      });
+      return Object.freeze({ status: "verified_in_place", nextReplayDigest });
+    },
+    calendar: Object.freeze(publication("calendar", "google_calendar", "calendar_registry")),
+    gmail: Object.freeze(publication("gmail", "gmail", "academic_mail_receipts")),
+  });
+
+  return Object.freeze({
+    operations,
+    snapshotEvidence() {
+      assert.equal(ownerFingerprints.size, 1);
+      assert.equal(barrierFingerprints.length, 2);
+      return Object.freeze({
+        ownerFingerprint: [...ownerFingerprints][0],
+        barrierFingerprints: Object.freeze([...barrierFingerprints]),
+        artifactFingerprints: Object.freeze([...artifactFingerprints]),
+        telemetry: Object.freeze({
+          moodle: telemetry("moodle", providerAttempts),
+          calendar: telemetry("calendar", providerAttempts),
+          gmail: telemetry("gmail", providerAttempts),
+        }),
+      });
+    },
+  });
+}
+
+function telemetry(provider, providerHttpAttempts) {
+  return Object.freeze({
+    provider,
+    providerHttpAttempts,
+    oauthHttpAttempts: 0,
+    totalHttpAttempts: providerHttpAttempts,
+    providerHttpLimitReached: false,
+    oauthHttpLimitReached: false,
+  });
+}
+
+function mutateScope(dbPath, {
+  ownerProof = null,
+  sourceType,
+  sourceAccount,
+  scope,
+  runId,
+  observedAt,
+}) {
+  const store = openStore(dbPath, ownerProof ? { ownerProof } : {});
+  try {
+    store.startRun({
+      id: runId,
+      triggerName: "controlled_live_proof_fixture",
+      sourceType,
+      sourceAccount,
+      scope,
+      operationMode: "read_only",
+      startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId,
+      sourceType,
+      sourceAccount,
+      scope,
+      observedAt,
+      cursor: { fixture: runId },
+      events: [],
+    });
+    store.finishRun({
+      id: runId,
+      status: "verified",
+      finishedAt: observedAt,
+      stats: { fixture: true },
+    });
+  } finally {
+    store.close();
+  }
+  const replay = verifyReplay(dbPath);
+  assert.equal(replay.matched, true);
+  return replay.actualDigest;
+}
+
+
+test("synthetic injected operations can verify sequence mechanics but cannot mint authoritative live status", async (t) => {
+  const fixture = createFixture(t, "authority-boundary");
+  const result = await runControlledAcademicTwoCycleProof({
+    dbPath: fixture.dbPath,
+    plan: fullProofPlan(),
+    initialReplayDigest: fixture.digest,
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+    createCycleId: ({ ordinal }) => "authority-boundary-" + ordinal,
+    createOperations: ({ ordinal, cycleId }) => syntheticCycleOperations({
+      fixture,
+      ordinal,
+      cycleId,
+      providerAttempts: 1,
+    }),
+  });
+
+  assert.equal(result.status, "verified_two_cycle_sequence");
+  assert.equal(result.evidenceAuthority, "injected_untrusted");
+  assert.equal(result.authoritativeLiveProof, false);
+  assert.equal(JSON.stringify(result).includes("verified_two_cycle_live_proof"), false);
+});
