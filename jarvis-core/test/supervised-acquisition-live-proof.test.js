@@ -245,7 +245,7 @@ test("early Calendar failure preserves coordinator evidence without requiring su
     outcome.phase,
     outcome.retryCount,
   ]), [
-    ["moodle", "verified", "generation_verify", 0],
+    ["moodle", "verified", "generation_advance", 0],
     ["calendar", "failed", "prepare", 0],
     ["gmail", "blocked", "not_run", 0],
   ]);
