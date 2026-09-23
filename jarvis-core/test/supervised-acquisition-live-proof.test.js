@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import { createVerifiedSnapshot } from "../src/backup.js";
 import { sha256 } from "../src/canonical.js";
@@ -18,6 +20,23 @@ import {
 } from "../src/academic/supervised-acquisition-live-proof.js";
 
 const NOW = 1_800_200_000;
+const LIVE_PROOF_CLI = fileURLToPath(new URL("../src/cli/run-acq1-live-two-cycle-proof.js", import.meta.url));
+
+test("live-proof CLI module linkage reaches the controlled no-authorization failure boundary", () => {
+  const child = spawnSync(process.execPath, [LIVE_PROOF_CLI], {
+    cwd: path.dirname(LIVE_PROOF_CLI),
+    env: { ...process.env, JARVIS_OPERATION_MODE: "halt", JARVIS_ALLOW_NETWORK: "false" },
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  assert.equal(child.status, 1);
+  assert.equal(child.stdout.trim(), "");
+  assert.equal(child.stderr.includes('"status":"live_two_cycle_proof_failed"'), true);
+  assert.equal(child.stderr.includes("does not provide an export named"), false);
+  assert.equal(child.stderr.includes("SyntaxError"), false);
+});
+
 
 test("controlled proof runs N then N+1 from exact final generation with fresh owner/barriers/artifacts", async (t) => {
   const fixture = createFixture(t, "success");
