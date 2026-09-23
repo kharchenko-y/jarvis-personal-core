@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { sha256 } from "../canonical.js";
+
 import { createMoodleCapabilitiesAdapter } from "../adapters/moodle-capabilities.js";
 import { createMoodleCoursesAdapter } from "../adapters/moodle-courses.js";
 import { createMoodleAssignmentsAdapter } from "../adapters/moodle-assignments.js";
@@ -231,7 +233,7 @@ function createMoodleOperation(config) {
         const { scope, adapter } = buildMoodleAdapter({ source, store, client, account, now: clockMillis });
         const result = await runIngestion({
           store,
-          adapter,
+          adapter: bindAdapterReadErrors(adapter, "moodle_provider_read_failed"),
           config: ingestConfig,
           logger,
           scope,
@@ -378,12 +380,23 @@ function createCalendarOperation({ config, artifactRoot, createArtifactId }) {
 
       const candidateReplay = requireMatchedReplay(artifacts.candidatePath, "calendar_candidate_replay_unavailable");
       const nextDurableFingerprint = computeWorldStateDurableFingerprint(artifacts.candidatePath);
+      const manifestBinding = bindPreparedPromotionManifest({
+        promotionManifestPath,
+        sourcePath,
+        stagePath: artifacts.stagePath,
+        stageManifestPath,
+        backupPath: artifacts.backupPath,
+        candidatePath: artifacts.candidatePath,
+        candidateReplayDigest: candidateReplay.actualDigest,
+        candidateDurableFingerprint: nextDurableFingerprint,
+      });
       const publicationToken = createPublicationToken({
         source: "calendar",
         cycleId,
         sourcePath,
         promotionManifestPath,
         artifacts,
+        manifestBinding,
       });
       return Object.freeze({
         status: "prepared_publication",
@@ -398,6 +411,7 @@ function createCalendarOperation({ config, artifactRoot, createArtifactId }) {
         promotionManifestPath: token.promotionManifestPath,
         ownerProof,
         publicationBarrierId,
+        expectedManifestBinding: token.manifestBinding,
       });
       if (result?.status !== "verified_production_calendar_state") {
         throw new ExistingSourceBindingError("Calendar production promotion did not verify", "calendar_apply_not_verified");
@@ -462,12 +476,23 @@ function createGmailOperation({ config, artifactRoot, createArtifactId }) {
 
       const candidateReplay = requireMatchedReplay(artifacts.candidatePath, "gmail_candidate_replay_unavailable");
       const nextDurableFingerprint = computeWorldStateDurableFingerprint(artifacts.candidatePath);
+      const manifestBinding = bindPreparedPromotionManifest({
+        promotionManifestPath,
+        sourcePath,
+        stagePath: artifacts.stagePath,
+        stageManifestPath,
+        backupPath: artifacts.backupPath,
+        candidatePath: artifacts.candidatePath,
+        candidateReplayDigest: candidateReplay.actualDigest,
+        candidateDurableFingerprint: nextDurableFingerprint,
+      });
       const publicationToken = createPublicationToken({
         source: "gmail",
         cycleId,
         sourcePath,
         promotionManifestPath,
         artifacts,
+        manifestBinding,
       });
       return Object.freeze({
         status: "prepared_publication",
@@ -482,6 +507,7 @@ function createGmailOperation({ config, artifactRoot, createArtifactId }) {
         promotionManifestPath: token.promotionManifestPath,
         ownerProof,
         publicationBarrierId,
+        expectedManifestBinding: token.manifestBinding,
       });
       if (result?.status !== "verified_production_gmail_state") {
         throw new ExistingSourceBindingError("Gmail production promotion did not verify", "gmail_apply_not_verified");
@@ -491,7 +517,74 @@ function createGmailOperation({ config, artifactRoot, createArtifactId }) {
   });
 }
 
-function createPublicationToken({ source, cycleId, sourcePath, promotionManifestPath, artifacts }) {
+function bindPreparedPromotionManifest({
+  promotionManifestPath,
+  sourcePath,
+  stagePath,
+  stageManifestPath,
+  backupPath,
+  candidatePath,
+  candidateReplayDigest,
+  candidateDurableFingerprint,
+}) {
+  if (!SHA256.test(candidateReplayDigest || "") || !SHA256.test(candidateDurableFingerprint || "")) {
+    throw new ExistingSourceBindingError(
+      "Prepared publication successor evidence is invalid",
+      "invalid_publication_binding",
+    );
+  }
+  const manifestPath = normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath");
+  let raw;
+  let manifest;
+  try {
+    raw = fs.readFileSync(manifestPath, "utf8");
+    manifest = JSON.parse(raw);
+  } catch (cause) {
+    throw new ExistingSourceBindingError(
+      "Prepared promotion manifest is unavailable or invalid",
+      "invalid_publication_binding",
+      cause,
+    );
+  }
+  const expectedPaths = {
+    sourcePath: normalizeAbsolutePath(sourcePath, "sourcePath"),
+    stagePath: normalizeAbsolutePath(stagePath, "stagePath"),
+    stageManifestPath: normalizeAbsolutePath(stageManifestPath, "stageManifestPath"),
+    backupPath: normalizeAbsolutePath(backupPath, "backupPath"),
+    candidatePath: normalizeAbsolutePath(candidatePath, "candidatePath"),
+  };
+  if (!manifest || typeof manifest !== "object") {
+    throw new ExistingSourceBindingError("Prepared promotion manifest is invalid", "invalid_publication_binding");
+  }
+  for (const [key, expected] of Object.entries(expectedPaths)) {
+    if (typeof manifest[key] !== "string" || !samePath(manifest[key], expected)) {
+      throw new ExistingSourceBindingError(
+        "Prepared promotion manifest path binding is invalid",
+        "publication_manifest_binding_mismatch",
+      );
+    }
+  }
+  if (manifest.candidateActualDigest !== candidateReplayDigest
+    || manifest.candidateExpectedDigest !== candidateReplayDigest) {
+    throw new ExistingSourceBindingError(
+      "Prepared promotion manifest candidate digest binding is invalid",
+      "publication_manifest_binding_mismatch",
+    );
+  }
+  const originalArchivePath = normalizeAbsolutePath(manifest.originalArchivePath, "manifest.originalArchivePath");
+  const failedCandidatePath = normalizeAbsolutePath(manifest.failedCandidatePath, "manifest.failedCandidatePath");
+  return Object.freeze({
+    promotionManifestPath: manifestPath,
+    manifestDigest: sha256(raw),
+    ...expectedPaths,
+    originalArchivePath,
+    failedCandidatePath,
+    candidateReplayDigest,
+    candidateDurableFingerprint,
+  });
+}
+
+function createPublicationToken({ source, cycleId, sourcePath, promotionManifestPath, artifacts, manifestBinding }) {
   const token = Object.freeze({
     version: "existing-source-publication-token-v1",
     source,
@@ -499,6 +592,7 @@ function createPublicationToken({ source, cycleId, sourcePath, promotionManifest
     sourcePath: path.resolve(sourcePath),
     promotionManifestPath: path.resolve(promotionManifestPath),
     artifactDirectory: artifacts.directory,
+    manifestBinding,
   });
   publicationTokenBrand.add(token);
   return token;
@@ -591,7 +685,10 @@ function snapshotMoodleClient(client) {
   ];
   const snapshot = {};
   for (const name of names) {
-    if (typeof client[name] === "function") snapshot[name] = client[name].bind(client);
+    const method = client[name];
+    if (typeof method === "function") {
+      snapshot[name] = bindProviderMethod(method.bind(client), "moodle_provider_read_failed");
+    }
   }
   return Object.freeze(snapshot);
 }
@@ -603,8 +700,33 @@ function snapshotCalendarClient(client) {
     throw new ExistingSourceBindingError("Calendar read client is invalid", "invalid_binding_configuration");
   }
   return Object.freeze({
-    listCalendars: client.listCalendars.bind(client),
-    listOccurrences: client.listOccurrences.bind(client),
+    listCalendars: bindProviderMethod(client.listCalendars.bind(client), "calendar_provider_read_failed"),
+    listOccurrences: bindProviderMethod(client.listOccurrences.bind(client), "calendar_provider_read_failed"),
+  });
+}
+
+function bindProviderMethod(method, errorCode) {
+  return async (...args) => {
+    try {
+      return await method(...args);
+    } catch (cause) {
+      throw new ExistingSourceBindingError("Provider read failed", errorCode, cause);
+    }
+  };
+}
+
+function bindAdapterReadErrors(adapter, errorCode) {
+  return Object.freeze({
+    sourceType: adapter.sourceType,
+    sourceAccount: adapter.sourceAccount,
+    readOnly: adapter.readOnly,
+    async read(input) {
+      try {
+        return await adapter.read(input);
+      } catch (cause) {
+        throw new ExistingSourceBindingError("Provider adapter read failed", errorCode, cause);
+      }
+    },
   });
 }
 
@@ -614,6 +736,9 @@ function createBoundedLogger(logger) {
     || typeof logger.error !== "function") {
     throw new ExistingSourceBindingError("Jarvis logger is required", "invalid_binding_configuration");
   }
+  const info = logger.info.bind(logger);
+  const warn = logger.warn.bind(logger);
+  const error = logger.error.bind(logger);
   const allowedKeys = new Set([
     "run_id", "source", "scope", "reason", "error_code",
     "inserted", "duplicates", "changed", "restored", "removed",
@@ -623,6 +748,10 @@ function createBoundedLogger(logger) {
     if (!value || typeof value !== "object") return output;
     for (const [key, item] of Object.entries(value)) {
       if (!allowedKeys.has(key)) continue;
+      if (key === "error_code") {
+        output.error_code = "source_operation_failed";
+        continue;
+      }
       if (typeof item === "string" || typeof item === "number" || typeof item === "boolean" || item === null) {
         output[key] = item;
       }
@@ -630,9 +759,9 @@ function createBoundedLogger(logger) {
     return output;
   };
   return Object.freeze({
-    info(event, fields) { logger.info(event, sanitize(fields)); },
-    warn(event, fields) { logger.warn(event, sanitize(fields)); },
-    error(event, fields) { logger.error(event, sanitize(fields)); },
+    info(event, fields) { info(event, sanitize(fields)); },
+    warn(event, fields) { warn(event, sanitize(fields)); },
+    error(event, fields) { error(event, sanitize(fields)); },
   });
 }
 

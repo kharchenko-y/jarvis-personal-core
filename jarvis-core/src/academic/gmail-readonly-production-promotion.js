@@ -214,9 +214,10 @@ export function executeGmailReadonlyProductionPromotion({
   promotionManifestPath,
   ownerProof = null,
   publicationBarrierId = null,
+  expectedManifestBinding = null,
 } = {}) {
   const manifestPath = normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath");
-  const manifest = readPromotionManifest(manifestPath);
+  const manifest = readPromotionManifest(manifestPath, expectedManifestBinding);
   validateManifestFiles(manifest);
   const ownership = requirePromotionOwnership(
     manifest.sourcePath,
@@ -224,6 +225,12 @@ export function executeGmailReadonlyProductionPromotion({
     publicationBarrierId,
     true,
   );
+  if (expectedManifestBinding !== null && ownership.owned !== true) {
+    throw new GmailReadonlyPromotionError(
+      "Bound publication requires the exact owned production source",
+      "publication_owner_required",
+    );
+  }
   const sourceAccess = ownership.owned
     ? { ownerProof, publicationBarrierId }
     : {};
@@ -266,6 +273,13 @@ export function executeGmailReadonlyProductionPromotion({
   const candidateGmail = requirePromotableGmailState(manifest.candidatePath, manifest.account, "candidate_not_promotable");
   if (gmailEvidenceFingerprint(stageGmail) !== manifest.gmailEvidenceDigest || gmailEvidenceFingerprint(candidateGmail) !== manifest.gmailEvidenceDigest) {
     throw new GmailReadonlyPromotionError("Gmail evidence changed after promotion preflight", "gmail_evidence_changed");
+  }
+  if (expectedManifestBinding !== null
+    && computeWorldStateDurableFingerprint(manifest.candidatePath) !== expectedManifestBinding.candidateDurableFingerprint) {
+    throw new GmailReadonlyPromotionError(
+      "Promotion candidate complete durable state changed after binding",
+      "candidate_durable_changed_after_binding",
+    );
   }
 
   if (fs.existsSync(manifest.originalArchivePath) || fs.existsSync(manifest.failedCandidatePath)) {
@@ -511,8 +525,19 @@ function readStageBindingManifest(manifestPath) {
   return value;
 }
 
-function readPromotionManifest(manifestPath) {
-  const value = readJsonFile(manifestPath, "promotion_manifest_invalid");
+function readPromotionManifest(manifestPath, expectedManifestBinding = null) {
+  let raw;
+  let value;
+  try {
+    raw = fs.readFileSync(manifestPath, "utf8");
+    value = JSON.parse(raw);
+  } catch (cause) {
+    throw new GmailReadonlyPromotionError(
+      "Gmail promotion JSON artifact is unavailable or invalid",
+      "promotion_manifest_invalid",
+      cause,
+    );
+  }
   if (!value || value.version !== GMAIL_READONLY_PROMOTION_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION || !ACCOUNT.test(value.account || "")
     || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
     || !isSha(value.sourceDurableFingerprint)
@@ -524,9 +549,51 @@ function readPromotionManifest(manifestPath) {
     throw new GmailReadonlyPromotionError("Gmail promotion manifest contract is invalid", "promotion_manifest_invalid");
   }
   for (const key of ["sourcePath", "stagePath", "stageManifestPath", "backupPath", "candidatePath", "originalArchivePath", "failedCandidatePath"]) {
-    normalizeAbsolutePath(value[key], `manifest.${key}`);
+    normalizeAbsolutePath(value[key], "manifest." + key);
+  }
+  if (expectedManifestBinding !== null) {
+    assertExpectedPromotionManifestBinding({
+      manifestPath,
+      raw,
+      manifest: value,
+      expected: expectedManifestBinding,
+    });
   }
   return Object.freeze(value);
+}
+
+function assertExpectedPromotionManifestBinding({ manifestPath, raw, manifest, expected }) {
+  const keys = [
+    "sourcePath",
+    "stagePath",
+    "stageManifestPath",
+    "backupPath",
+    "candidatePath",
+    "originalArchivePath",
+    "failedCandidatePath",
+  ];
+  if (!expected || typeof expected !== "object"
+    || !isSha(expected.manifestDigest)
+    || !isSha(expected.candidateReplayDigest)
+    || !isSha(expected.candidateDurableFingerprint)
+    || typeof expected.promotionManifestPath !== "string"
+    || !samePath(manifestPath, expected.promotionManifestPath)
+    || sha256(raw) !== expected.manifestDigest
+    || manifest.candidateExpectedDigest !== expected.candidateReplayDigest
+    || manifest.candidateActualDigest !== expected.candidateReplayDigest) {
+    throw new GmailReadonlyPromotionError(
+      "Promotion manifest no longer matches the prepared publication binding",
+      "promotion_manifest_binding_mismatch",
+    );
+  }
+  for (const key of keys) {
+    if (typeof expected[key] !== "string" || !samePath(manifest[key], expected[key])) {
+      throw new GmailReadonlyPromotionError(
+        "Promotion manifest artifact paths no longer match the prepared publication binding",
+        "promotion_manifest_binding_mismatch",
+      );
+    }
+  }
 }
 
 function validateManifestFiles(manifest) {

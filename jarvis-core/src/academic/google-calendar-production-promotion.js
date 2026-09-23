@@ -207,9 +207,10 @@ export function executeGoogleCalendarProductionPromotion({
   promotionManifestPath,
   ownerProof = null,
   publicationBarrierId = null,
+  expectedManifestBinding = null,
 } = {}) {
   const manifestPath = normalizeAbsolutePath(promotionManifestPath, "promotionManifestPath");
-  const manifest = readPromotionManifest(manifestPath);
+  const manifest = readPromotionManifest(manifestPath, expectedManifestBinding);
   validateManifestFiles(manifest);
   const ownership = requirePromotionOwnership(
     manifest.sourcePath,
@@ -217,6 +218,12 @@ export function executeGoogleCalendarProductionPromotion({
     publicationBarrierId,
     true,
   );
+  if (expectedManifestBinding !== null && ownership.owned !== true) {
+    throw new GoogleCalendarPromotionError(
+      "Bound publication requires the exact owned production source",
+      "publication_owner_required",
+    );
+  }
   const sourceAccess = ownership.owned
     ? { ownerProof, publicationBarrierId }
     : {};
@@ -240,6 +247,13 @@ export function executeGoogleCalendarProductionPromotion({
     || durableNonCalendarDigest(manifest.stagePath) !== manifest.nonCalendarDigest
     || durableNonCalendarDigest(manifest.candidatePath) !== manifest.nonCalendarDigest) {
     throw new GoogleCalendarPromotionError("Non-Calendar durable state changed after promotion preflight", "non_calendar_state_changed");
+  }
+  if (expectedManifestBinding !== null
+    && computeWorldStateDurableFingerprint(manifest.candidatePath) !== expectedManifestBinding.candidateDurableFingerprint) {
+    throw new GoogleCalendarPromotionError(
+      "Promotion candidate complete durable state changed after binding",
+      "candidate_durable_changed_after_binding",
+    );
   }
   assertNoPendingSqliteWalFrames(manifest.sourcePath);
   assertNoPendingSqliteWalFrames(manifest.candidatePath);
@@ -554,8 +568,19 @@ function readStageBindingManifest(manifestPath) {
   return value;
 }
 
-function readPromotionManifest(manifestPath) {
-  const value = readJsonFile(manifestPath, "promotion_manifest_invalid");
+function readPromotionManifest(manifestPath, expectedManifestBinding = null) {
+  let raw;
+  let value;
+  try {
+    raw = fs.readFileSync(manifestPath, "utf8");
+    value = JSON.parse(raw);
+  } catch (cause) {
+    throw new GoogleCalendarPromotionError(
+      "Calendar promotion JSON artifact is unavailable or invalid",
+      "promotion_manifest_invalid",
+      cause,
+    );
+  }
   if (!value || value.version !== GOOGLE_CALENDAR_PROMOTION_VERSION || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
     || !ACCOUNT.test(value.account || "") || !isSha(value.sourceExpectedDigest) || !isSha(value.sourceActualDigest)
     || !isSha(value.sourceDurableFingerprint)
@@ -566,9 +591,51 @@ function readPromotionManifest(manifestPath) {
     throw new GoogleCalendarPromotionError("Calendar promotion manifest contract is invalid", "promotion_manifest_invalid");
   }
   for (const key of ["sourcePath", "stagePath", "stageManifestPath", "backupPath", "candidatePath", "originalArchivePath", "failedCandidatePath"]) {
-    normalizeAbsolutePath(value[key], `manifest.${key}`);
+    normalizeAbsolutePath(value[key], "manifest." + key);
+  }
+  if (expectedManifestBinding !== null) {
+    assertExpectedPromotionManifestBinding({
+      manifestPath,
+      raw,
+      manifest: value,
+      expected: expectedManifestBinding,
+    });
   }
   return Object.freeze(value);
+}
+
+function assertExpectedPromotionManifestBinding({ manifestPath, raw, manifest, expected }) {
+  const keys = [
+    "sourcePath",
+    "stagePath",
+    "stageManifestPath",
+    "backupPath",
+    "candidatePath",
+    "originalArchivePath",
+    "failedCandidatePath",
+  ];
+  if (!expected || typeof expected !== "object"
+    || !isSha(expected.manifestDigest)
+    || !isSha(expected.candidateReplayDigest)
+    || !isSha(expected.candidateDurableFingerprint)
+    || typeof expected.promotionManifestPath !== "string"
+    || !samePath(manifestPath, expected.promotionManifestPath)
+    || sha256(raw) !== expected.manifestDigest
+    || manifest.candidateExpectedDigest !== expected.candidateReplayDigest
+    || manifest.candidateActualDigest !== expected.candidateReplayDigest) {
+    throw new GoogleCalendarPromotionError(
+      "Promotion manifest no longer matches the prepared publication binding",
+      "promotion_manifest_binding_mismatch",
+    );
+  }
+  for (const key of keys) {
+    if (typeof expected[key] !== "string" || !samePath(manifest[key], expected[key])) {
+      throw new GoogleCalendarPromotionError(
+        "Promotion manifest artifact paths no longer match the prepared publication binding",
+        "promotion_manifest_binding_mismatch",
+      );
+    }
+  }
 }
 
 function validateManifestFiles(manifest) {
