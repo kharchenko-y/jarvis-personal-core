@@ -21,22 +21,28 @@ try {
     "../academic/gmail-readonly-stage-operator.js"
   );
 
+  let queryContractRebootstrapApplied = false;
   const result = await executePreparedGmailReadonlyStageGate({
     stagePath: args.stagePath,
     manifestPath: args.manifestPath,
     envFile: args.envFile,
     lookbackDays: args.lookbackDays,
-    executeLive: ({ stagePath, manifestPath, envFile, lookbackDays }) => runChild({
-      cliPath: liveCli,
-      childArgs: [
-        "--stage", stagePath,
-        ...(manifestPath ? ["--manifest", manifestPath] : []),
-        "--env", envFile,
-        "--lookback-days", String(lookbackDays),
-      ],
-      env: sanitizedGmailStageChildEnv(process.env, { live: true }),
-      phase: "live",
-    }),
+    executeLive: ({ stagePath, manifestPath, envFile, lookbackDays }) => {
+      const live = runChild({
+        cliPath: liveCli,
+        childArgs: [
+          "--stage", stagePath,
+          ...(manifestPath ? ["--manifest", manifestPath] : []),
+          "--env", envFile,
+          "--lookback-days", String(lookbackDays),
+          ...(args.rebootstrapQueryContract ? ["--rebootstrap-query-contract"] : []),
+        ],
+        env: sanitizedGmailStageChildEnv(process.env, { live: true }),
+        phase: "live",
+      });
+      queryContractRebootstrapApplied = live.queryContractRebootstrapApplied === true;
+      return live;
+    },
     executeVerifier: ({ stagePath, manifestPath }) => runChild({
       cliPath: verifierCli,
       childArgs: [
@@ -48,7 +54,11 @@ try {
     }),
   });
 
-  process.stdout.write(`${JSON.stringify({ ...result, cliVersion: VERSION })}\n`);
+  process.stdout.write(`${JSON.stringify({
+    ...result,
+    cliVersion: VERSION,
+    queryContractRebootstrapApplied,
+  })}\n`);
 } catch (error) {
   process.stderr.write(`${JSON.stringify({
     version: VERSION,
@@ -64,6 +74,7 @@ try {
     gmailWriteAuthorized: false,
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
+    queryContractRebootstrapApplied: false,
     stagePromotionAuthorized: false,
     secretValuesPrinted: false,
   })}\n`);
@@ -75,12 +86,14 @@ function parseArgs(args) {
   let manifestPath = null;
   let envFile = DEFAULT_ENV_PATH;
   let lookbackDays = 7;
+  let rebootstrapQueryContract = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--stage" && stagePath === null) stagePath = args[++index] || null;
     else if (arg === "--manifest" && manifestPath === null) manifestPath = args[++index] || null;
     else if (arg === "--env") envFile = args[++index] || null;
     else if (arg === "--lookback-days") lookbackDays = Number(args[++index]);
+    else if (arg === "--rebootstrap-query-contract" && rebootstrapQueryContract === false) rebootstrapQueryContract = true;
     else throw errorWithCode("Unknown or duplicate Gmail operator argument", "invalid_stage_argument");
   }
   if (!stagePath || !path.isAbsolute(stagePath) || stagePath.length > 4_096) {
@@ -100,6 +113,7 @@ function parseArgs(args) {
     manifestPath: manifestPath ? path.resolve(manifestPath) : null,
     envFile: resolvedEnvFile,
     lookbackDays,
+    rebootstrapQueryContract,
   };
 }
 
