@@ -284,3 +284,41 @@ test("explicit rebootstrap does not bypass unsupported cursor versions", async (
     assert.equal(counter.gets, 0);
   });
 });
+
+
+test("explicit rebootstrap rejects a future checkpoint timestamp before provider read", async () => {
+  await withStore(async ({ store }) => {
+    const counter = { lists: 0, gets: 0 };
+    const adapter = createGmailReadonlyReceiptsAdapter({
+      client: zeroClient(counter),
+      account: ACCOUNT,
+      store,
+      now: () => (BASE_UNIX + 600) * 1000,
+      maxPagesPerFamily: 1,
+      rebootstrapQueryContract: true,
+    });
+    await runIngestion({
+      store,
+      adapter: arbitraryCheckpointAdapter({
+        version: "gmail-readonly-receipts-cursor-v2",
+        gmail_checkpoint_unix: BASE_UNIX + 1_200,
+        query_contract_fingerprint: mismatchedFingerprint(adapter.queryContractFingerprint),
+        bootstrap_window_start_unix: BASE_UNIX - (7 * 86_400),
+        bootstrap_window_end_unix: BASE_UNIX,
+        coverage_claim: "gmail_query_scope_only",
+        absence_claim_allowed: false,
+        teams_absence_claim_allowed: false,
+      }),
+      config,
+      logger,
+      scope: SCOPE,
+    });
+
+    await assert.rejects(
+      runIngestion({ store, adapter, config, logger, scope: SCOPE }),
+      (error) => error?.code === "configuration_error",
+    );
+    assert.equal(counter.lists, 0);
+    assert.equal(counter.gets, 0);
+  });
+});
