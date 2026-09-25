@@ -255,6 +255,27 @@ test("operator CLI rejects unsafe authority before SQLite-backed imports", () =>
 });
 
 
+function parseLastJsonObject(text) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .reverse();
+
+  for (const line of lines) {
+    try {
+      const value = JSON.parse(line);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        return value;
+      }
+    } catch {
+      // Ignore non-JSON runtime noise such as Node ExperimentalWarning.
+    }
+  }
+
+  return null;
+}
+
 test("operator CLI requires the exact explicit rebootstrap switch", () => {
   const cli = fileURLToPath(new URL("../src/cli/execute-gmail-readonly-stage-gate.js", import.meta.url));
   const env = {
@@ -273,7 +294,7 @@ test("operator CLI requires the exact explicit rebootstrap switch", () => {
   );
   assert.equal(implicit.status, 1);
   assert.equal(implicit.stdout, "");
-  assert.equal(JSON.parse(implicit.stderr).errorCode, "invalid_stage_argument");
+  assert.equal(parseLastJsonObject(implicit.stderr)?.errorCode, "invalid_stage_argument");
 
   const normal = spawnSync(
     process.execPath,
@@ -282,7 +303,7 @@ test("operator CLI requires the exact explicit rebootstrap switch", () => {
   );
   assert.equal(normal.status, 1);
   assert.equal(normal.stdout, "");
-  assert.equal(JSON.parse(normal.stderr).errorCode, "stage_not_found");
+  assert.equal(parseLastJsonObject(normal.stderr)?.errorCode, "stage_not_found");
 
   const explicit = spawnSync(
     process.execPath,
@@ -291,5 +312,5 @@ test("operator CLI requires the exact explicit rebootstrap switch", () => {
   );
   assert.equal(explicit.status, 1);
   assert.equal(explicit.stdout, "");
-  assert.equal(JSON.parse(explicit.stderr).errorCode, "stage_not_found");
+  assert.equal(parseLastJsonObject(explicit.stderr)?.errorCode, "stage_not_found");
 });
