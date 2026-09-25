@@ -322,3 +322,37 @@ test("explicit rebootstrap rejects a future checkpoint timestamp before provider
     assert.equal(counter.gets, 0);
   });
 });
+
+
+test("rebootstrap authorization does not alter a same-contract incremental poll", async () => {
+  await withStore(async ({ store }) => {
+    const first = createGmailReadonlyReceiptsAdapter({
+      client: zeroClient(),
+      account: ACCOUNT,
+      store,
+      now: () => BASE_UNIX * 1000,
+      maxPagesPerFamily: 1,
+    });
+    await runIngestion({ store, adapter: first, config, logger, scope: SCOPE });
+    const before = store.getCheckpoint({ sourceType: "gmail", sourceAccount: ACCOUNT, scope: SCOPE }).cursor;
+
+    const counter = { lists: 0, gets: 0, queries: [] };
+    const second = createGmailReadonlyReceiptsAdapter({
+      client: zeroClient(counter),
+      account: ACCOUNT,
+      store,
+      now: () => (BASE_UNIX + 600) * 1000,
+      maxPagesPerFamily: 1,
+      rebootstrapQueryContract: true,
+    });
+    await runIngestion({ store, adapter: second, config, logger, scope: SCOPE });
+
+    assert.equal(counter.lists > 0, true);
+    const incrementalStart = BASE_UNIX - 300;
+    assert.equal(counter.queries.every((query) => query.includes(`after:${incrementalStart - 1}`)), true);
+    const after = store.getCheckpoint({ sourceType: "gmail", sourceAccount: ACCOUNT, scope: SCOPE }).cursor;
+    assert.equal(after.bootstrap_window_start_unix, before.bootstrap_window_start_unix);
+    assert.equal(after.bootstrap_window_end_unix, before.bootstrap_window_end_unix);
+    assert.equal(after.query_contract_fingerprint, before.query_contract_fingerprint);
+  });
+});
