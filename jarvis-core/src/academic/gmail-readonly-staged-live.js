@@ -16,6 +16,7 @@ export async function runGmailReadonlyStagedLive({
   client,
   logger,
   lookbackDays = 7,
+  rebootstrapQueryContract = false,
 } = {}) {
   if (!client || typeof client.listMessages !== "function" || typeof client.getMessage !== "function") {
     throw new TypeError("Gmail read-only client is required");
@@ -26,11 +27,15 @@ export async function runGmailReadonlyStagedLive({
   if (!Number.isInteger(lookbackDays) || lookbackDays < 1 || lookbackDays > 14) {
     throw new RangeError("lookbackDays must be between 1 and 14");
   }
+  if (typeof rebootstrapQueryContract !== "boolean") {
+    throw new TypeError("rebootstrapQueryContract must be a boolean");
+  }
 
   verifyGmailReadonlyStagePreExecution({ stagePath, manifestPath });
 
   let store = null;
   let result;
+  let queryContractRebootstrapApplied = false;
   try {
     store = openStore(stagePath);
     const adapter = createGmailReadonlyReceiptsAdapter({
@@ -38,6 +43,12 @@ export async function runGmailReadonlyStagedLive({
       account: sourceAccount,
       store,
       bootstrapLookbackSeconds: lookbackDays * 86_400,
+      rebootstrapQueryContract,
+    });
+    const previousCheckpoint = store.getCheckpoint({
+      sourceType: adapter.sourceType,
+      sourceAccount: adapter.sourceAccount,
+      scope: SCOPE,
     });
     result = await runIngestion({
       store,
@@ -47,6 +58,9 @@ export async function runGmailReadonlyStagedLive({
       scope: SCOPE,
       triggerName: "gmail_readonly_receipts_staged_live",
     });
+    queryContractRebootstrapApplied = rebootstrapQueryContract === true
+      && previousCheckpoint !== null
+      && previousCheckpoint?.cursor?.query_contract_fingerprint !== adapter.queryContractFingerprint;
   } finally {
     store?.close();
   }
@@ -71,6 +85,7 @@ export async function runGmailReadonlyStagedLive({
     status: verified.status,
     sourceAccount,
     lookbackDays,
+    queryContractRebootstrapApplied,
     inserted: result.inserted || 0,
     duplicates: result.duplicates || 0,
     changed: result.changed || 0,
