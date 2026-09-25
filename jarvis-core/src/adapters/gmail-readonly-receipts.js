@@ -97,13 +97,14 @@ export function createGmailReadonlyReceiptsAdapter({
       if (!scope || typeof scope !== "string") {
         throw new GmailReadonlyReceiptsAdapterError("Gmail receipt scope is required", "configuration_error");
       }
+      const pollStartedUnix = unixNow(now);
       const checkpointState = parseCheckpoint(
         checkpoint,
         queryContract.queryContractFingerprint,
         rebootstrapQueryContract,
+        pollStartedUnix,
       );
       const previousCheckpointUnix = checkpointState.previousCheckpointUnix;
-      const pollStartedUnix = unixNow(now);
       const plan = buildGmailReadonlyQueryPlan({
         pollStartedUnix,
         previousCheckpointUnix,
@@ -234,7 +235,7 @@ export function createGmailReadonlyReceiptsAdapter({
   });
 }
 
-function parseCheckpoint(checkpoint, expectedQueryContractFingerprint, rebootstrapQueryContract) {
+function parseCheckpoint(checkpoint, expectedQueryContractFingerprint, rebootstrapQueryContract, pollStartedUnix) {
   if (checkpoint === null || checkpoint === undefined) {
     return {
       previousCheckpointUnix: null,
@@ -252,7 +253,7 @@ function parseCheckpoint(checkpoint, expectedQueryContractFingerprint, rebootstr
     throw new GmailReadonlyReceiptsAdapterError("Gmail durable checkpoint structure is invalid", "configuration_error");
   }
   const value = checkpoint.gmail_checkpoint_unix;
-  if (!Number.isInteger(value) || value < 0) {
+  if (!Number.isInteger(value) || value < 0 || value > pollStartedUnix) {
     throw new GmailReadonlyReceiptsAdapterError("Gmail durable checkpoint is invalid", "configuration_error");
   }
   if (typeof checkpoint.query_contract_fingerprint !== "string"
