@@ -71,6 +71,7 @@ try {
     client,
     logger,
     lookbackDays: args.lookbackDays,
+    rebootstrapQueryContract: args.rebootstrapQueryContract,
   });
 
   const telemetry = combineProviderHttpTelemetry({
@@ -108,6 +109,7 @@ try {
     gmailWriteAuthorized: false,
     absenceClaimAllowed: false,
     teamsAbsenceClaimAllowed: false,
+    queryContractRebootstrapApplied: false,
     providerHttpAttempts: providerTelemetry?.snapshot().httpAttempts ?? 0,
     oauthHttpAttempts: oauthTelemetry?.snapshot().httpAttempts ?? 0,
     telemetryUrlsRecorded: false,
@@ -124,12 +126,14 @@ function parseArgs(args) {
   let manifestPath = null;
   let envFile = DEFAULT_ENV_PATH;
   let lookbackDays = 7;
+  let rebootstrapQueryContract = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--stage" && stagePath === null) stagePath = args[++index] || null;
     else if (arg === "--manifest" && manifestPath === null) manifestPath = args[++index] || null;
     else if (arg === "--env") envFile = args[++index] || null;
     else if (arg === "--lookback-days") lookbackDays = Number(args[++index]);
+    else if (arg === "--rebootstrap-query-contract" && rebootstrapQueryContract === false) rebootstrapQueryContract = true;
     else throw errorWithCode("Unknown or duplicate Gmail staged-live argument", "invalid_stage_argument");
   }
   if (!stagePath) throw errorWithCode("--stage is required", "invalid_stage_argument");
@@ -143,7 +147,7 @@ function parseArgs(args) {
   if (!Number.isInteger(lookbackDays) || lookbackDays < 1 || lookbackDays > 14) {
     throw errorWithCode("--lookback-days must be between 1 and 14", "invalid_stage_argument");
   }
-  return { stagePath: path.resolve(stagePath), manifestPath, envFile, lookbackDays };
+  return { stagePath: path.resolve(stagePath), manifestPath, envFile, lookbackDays, rebootstrapQueryContract };
 }
 
 function errorWithCode(message, code) {

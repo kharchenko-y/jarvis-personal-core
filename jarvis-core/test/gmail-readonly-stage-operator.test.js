@@ -253,3 +253,64 @@ test("operator CLI rejects unsafe authority before SQLite-backed imports", () =>
     assert.equal(child.stderr.includes("never-open.sqlite"), false);
   }
 });
+
+
+function parseLastJsonObject(text) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .reverse();
+
+  for (const line of lines) {
+    try {
+      const value = JSON.parse(line);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        return value;
+      }
+    } catch {
+      // Ignore non-JSON runtime noise such as Node ExperimentalWarning.
+    }
+  }
+
+  return null;
+}
+
+test("operator CLI requires the exact explicit rebootstrap switch", () => {
+  const cli = fileURLToPath(new URL("../src/cli/execute-gmail-readonly-stage-gate.js", import.meta.url));
+  const env = {
+    JARVIS_OPERATION_MODE: "halt",
+    JARVIS_ALLOW_NETWORK: "false",
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+  };
+  const stage = path.resolve("never-open-rebootstrap.sqlite");
+
+  const implicit = spawnSync(
+    process.execPath,
+    [cli, "--stage", stage, "--rebootstrap-query-contract=true"],
+    { encoding: "utf8", env, windowsHide: true },
+  );
+  assert.equal(implicit.status, 1);
+  assert.equal(implicit.stdout, "");
+  assert.equal(parseLastJsonObject(implicit.stderr)?.errorCode, "invalid_stage_argument");
+
+  const normal = spawnSync(
+    process.execPath,
+    [cli, "--stage", stage],
+    { encoding: "utf8", env, windowsHide: true },
+  );
+  assert.equal(normal.status, 1);
+  assert.equal(normal.stdout, "");
+  assert.equal(parseLastJsonObject(normal.stderr)?.errorCode, "stage_not_found");
+
+  const explicit = spawnSync(
+    process.execPath,
+    [cli, "--stage", stage, "--rebootstrap-query-contract"],
+    { encoding: "utf8", env, windowsHide: true },
+  );
+  assert.equal(explicit.status, 1);
+  assert.equal(explicit.stdout, "");
+  assert.equal(parseLastJsonObject(explicit.stderr)?.errorCode, "stage_not_found");
+});
