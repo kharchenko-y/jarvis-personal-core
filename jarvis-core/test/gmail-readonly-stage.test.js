@@ -272,6 +272,7 @@ test("fake Gmail provider materializes only the stage and yields privacy-minimal
       lookbackDays: 7,
     });
     assert.equal(result.status, "verified_stage_evidence");
+    assert.equal(result.queryContractRebootstrapApplied, false);
     assert.equal(result.sourceWorldStateUnchanged, true);
     assert.equal(result.nonGmailStateUnchanged, true);
     assert.equal(result.stageReplayMatched, true);
@@ -351,6 +352,7 @@ test("zero-message staged Gmail evidence remains promotable but never gains abse
       lookbackDays: 7,
     });
     assert.equal(result.status, "verified_stage_evidence");
+    assert.equal(result.queryContractRebootstrapApplied, false);
     assert.equal(result.nonGmailStateUnchanged, true);
     assert.equal(result.receiptCount, 0);
     assert.equal(result.healthCount, 1);
