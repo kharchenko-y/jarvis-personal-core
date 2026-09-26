@@ -31,8 +31,19 @@ test("bounded orchestrator preserves canonical v5 result on admitted empty Moodl
     sourceType: "vu_moodle", sourceAccount: "moodle-test", scope: "active_assignments",
     entityType: "academic_assignment", maxRows: 512,
   });
+  assert.equal(call.limits.maxPayloadJsonUtf8BytesPerEntity, 16_384);
+  assert.equal(call.limits.maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes, 32_768);
+  assert.equal(call.limits.maxEvidenceJsonUtf8BytesPerEntity, 8_192);
   assert.equal(call.limits.maxCurrentEntityReadUtf8Bytes, 16_777_216);
-  assert.equal(call.limits.json.maxVisitedNodes, 4_096);
+  assert.equal(call.limits.maxNonEntityWorldStateReadUtf8Bytes, 1_048_576);
+  assert.deepEqual(call.limits.json, {
+    maxDepth: 64,
+    maxVisitedNodes: 4_096,
+    maxObjectKeys: 256,
+    maxArrayLength: 2_048,
+    maxKeyUtf8Bytes: 1_024,
+    maxStringUtf8Bytes: 16_384,
+  });
 });
 
 test("Calendar schedule partition accepts exactly 256 overlaps and fails on 257 before conflict materialization", () => {
