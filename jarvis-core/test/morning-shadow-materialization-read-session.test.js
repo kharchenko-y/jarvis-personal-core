@@ -223,6 +223,25 @@ test("exact Moodle capability snapshot at 32769 bytes fails whole-session prefli
   });
 });
 
+test("unplanned entity type fails closed before any capability payload exception is considered", () => {
+  withDb((dbPath) => {
+    const scopeIdentity = { sourceType: "vu_moodle", sourceAccount: "test-account", scope: "source_capabilities" };
+    seedScope(dbPath, {
+      ...scopeIdentity,
+      rows: [{ entityType: "source_capability_snapshot", entityKey: "unplanned-capabilities", payloadJson: payloadJsonOfUtf8Bytes(17_197) }],
+    });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const error = capture(() => store.createBoundedMorningReadSession({
+        plan: planForIdentity({ ...scopeIdentity, entityType: "academic_course" }),
+        limits: LIMITS,
+      }));
+      assert.equal(error.code, "bounded_read_scope_contract_violation");
+      assert.equal(error.details.resource, "scope_types");
+    } finally { store.close(); }
+  });
+});
+
 test("different entity type does not inherit the capability snapshot payload ceiling", () => {
   withDb((dbPath) => {
     const identityValue = {
