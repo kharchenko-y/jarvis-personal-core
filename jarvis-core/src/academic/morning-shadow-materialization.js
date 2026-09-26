@@ -16,6 +16,7 @@ export const MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN = Object.freeze({
   maxAccountIdUtf8Bytes: 256,
   maxStoreScalarUtf8Bytes: 1_024,
   maxPayloadJsonUtf8BytesPerEntity: 16_384,
+  maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes: 32_768,
   maxEvidenceJsonUtf8BytesPerEntity: 8_192,
   maxCheckpointCursorJsonUtf8Bytes: 16_384,
   maxLatestRunStatsJsonUtf8Bytes: 16_384,
@@ -76,6 +77,7 @@ const RESOURCES = new Set([
 const READ_LIMITS = Object.freeze({
   maxStoreScalarUtf8Bytes: MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN.maxStoreScalarUtf8Bytes,
   maxPayloadJsonUtf8BytesPerEntity: MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN.maxPayloadJsonUtf8BytesPerEntity,
+  maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes: MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN.maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes,
   maxEvidenceJsonUtf8BytesPerEntity: MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN.maxEvidenceJsonUtf8BytesPerEntity,
   maxCheckpointCursorJsonUtf8Bytes: MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN.maxCheckpointCursorJsonUtf8Bytes,
   maxLatestRunStatsJsonUtf8Bytes: MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN.maxLatestRunStatsJsonUtf8Bytes,
