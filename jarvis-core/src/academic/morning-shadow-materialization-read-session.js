@@ -47,7 +47,6 @@ function preflightCurrentEntityScopes(db, scopes, limits) {
         COALESCE(MAX(length(CAST(entity_type AS BLOB))), 0) AS max_entity_type_bytes,
         COALESCE(MAX(length(CAST(entity_key AS BLOB))), 0) AS max_entity_key_bytes,
         COALESCE(MAX(length(CAST(content_hash AS BLOB))), 0) AS max_content_hash_bytes,
-        COALESCE(MAX(length(CAST(payload_json AS BLOB))), 0) AS max_payload_bytes,
         COALESCE(MAX(length(CAST(evidence_json AS BLOB))), 0) AS max_evidence_bytes,
         COALESCE(MAX(length(CAST(first_observed_at AS BLOB))), 0) AS max_first_observed_bytes,
         COALESCE(MAX(length(CAST(last_verified_at AS BLOB))), 0) AS max_last_verified_bytes,
@@ -105,14 +104,6 @@ function preflightCurrentEntityScopes(db, scopes, limits) {
         observedLowerBound: limits.maxStoreScalarUtf8Bytes + 1,
       }));
     }
-    if (Number(aggregate.max_payload_bytes) > limits.maxPayloadJsonUtf8BytesPerEntity) {
-      throw bounded("Current-entity payload JSON exceeds bounded Morning limit", "bounded_read_payload_json_limit_exceeded", details(scopePlan, {
-        stage: "preflight",
-        resource: "payload_json_utf8_bytes",
-        limit: limits.maxPayloadJsonUtf8BytesPerEntity,
-        observedLowerBound: limits.maxPayloadJsonUtf8BytesPerEntity + 1,
-      }));
-    }
     if (Number(aggregate.max_evidence_bytes) > limits.maxEvidenceJsonUtf8BytesPerEntity) {
       throw bounded("Current-entity evidence JSON exceeds bounded Morning limit", "bounded_read_evidence_json_limit_exceeded", details(scopePlan, {
         stage: "preflight",
@@ -124,7 +115,10 @@ function preflightCurrentEntityScopes(db, scopes, limits) {
 
     const plannedEntityTypeCount = scopePlan.entityTypes.size;
     const groups = db.prepare(`
-      SELECT entity_type, COUNT(*) AS row_count
+      SELECT
+        entity_type,
+        COUNT(*) AS row_count,
+        COALESCE(MAX(length(CAST(payload_json AS BLOB))), 0) AS max_payload_bytes
       FROM current_entity
       WHERE source_type = ? AND source_account = ? AND scope = ?
       GROUP BY entity_type
@@ -146,6 +140,15 @@ function preflightCurrentEntityScopes(db, scopes, limits) {
         throw bounded("Current-entity scope contains an unplanned entity type", "bounded_read_scope_contract_violation", details(scopePlan, {
           stage: "preflight",
           resource: "scope_types",
+        }));
+      }
+      const payloadLimit = effectivePayloadJsonUtf8Limit(typePlan, limits);
+      if (Number(group.max_payload_bytes) > payloadLimit) {
+        throw bounded("Current-entity payload JSON exceeds bounded Morning limit", "bounded_read_payload_json_limit_exceeded", details(typePlan, {
+          stage: "preflight",
+          resource: "payload_json_utf8_bytes",
+          limit: payloadLimit,
+          observedLowerBound: payloadLimit + 1,
         }));
       }
       const count = Number(group.row_count);
@@ -610,8 +613,8 @@ function normalizeBoundedReadLimits(limits) {
     throw bounded("Bounded read limits are required", "bounded_read_scope_contract_violation", { stage: "preflight", resource: "read" });
   }
   const names = [
-    "maxStoreScalarUtf8Bytes", "maxPayloadJsonUtf8BytesPerEntity", "maxEvidenceJsonUtf8BytesPerEntity",
-    "maxCheckpointCursorJsonUtf8Bytes", "maxLatestRunStatsJsonUtf8Bytes",
+    "maxStoreScalarUtf8Bytes", "maxPayloadJsonUtf8BytesPerEntity", "maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes",
+    "maxEvidenceJsonUtf8BytesPerEntity", "maxCheckpointCursorJsonUtf8Bytes", "maxLatestRunStatsJsonUtf8Bytes",
     "maxCurrentEntityReadUtf8Bytes", "maxNonEntityWorldStateReadUtf8Bytes",
   ];
   const normalized = {};
@@ -668,9 +671,23 @@ function verifyCurrentEntityRowBytes(row, limits, typePlan) {
     ["first_observed_at", "first_observed_bytes"], ["last_verified_at", "last_verified_bytes"],
     ["last_run_id", "last_run_id_bytes"], ["verification_status", "verification_status_bytes"],
   ]) total += verifySqlUtf8(row[field], row[byteField], limits.maxStoreScalarUtf8Bytes, typePlan, "store_scalar_utf8_bytes");
-  total += verifySqlUtf8(row.payload_json, row.payload_bytes, limits.maxPayloadJsonUtf8BytesPerEntity, typePlan, "payload_json_utf8_bytes");
+  total += verifySqlUtf8(
+    row.payload_json,
+    row.payload_bytes,
+    effectivePayloadJsonUtf8Limit(typePlan, limits),
+    typePlan,
+    "payload_json_utf8_bytes",
+  );
   total += verifySqlUtf8(row.evidence_json, row.evidence_bytes, limits.maxEvidenceJsonUtf8BytesPerEntity, typePlan, "evidence_json_utf8_bytes");
   return total;
+}
+
+function effectivePayloadJsonUtf8Limit(identity, limits) {
+  return identity?.sourceType === "vu_moodle"
+    && identity?.scope === "source_capabilities"
+    && identity?.entityType === "source_capability_snapshot"
+    ? limits.maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes
+    : limits.maxPayloadJsonUtf8BytesPerEntity;
 }
 
 function sumVerifiedScalars(row, pairs, limit, identity) {
