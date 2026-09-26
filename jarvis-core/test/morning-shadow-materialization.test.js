@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCalendarAcademicCorrelation } from "../src/academic/calendar-academic-correlation.js";
+import { BoundedReadSessionError } from "../src/academic/morning-shadow-materialization-read-session.js";
 import {
   MORNING_SHADOW_MATERIALIZATION_FAILURE_VERSION,
   MORNING_SHADOW_MATERIALIZATION_RESOURCE_DOMAIN,
@@ -44,6 +45,35 @@ test("bounded orchestrator preserves canonical v5 result on admitted empty Moodl
     maxKeyUtf8Bytes: 1_024,
     maxStringUtf8Bytes: 16_384,
   });
+});
+
+test("bounded capability payload failure maps to the closed Morning payload failure", () => {
+  const store = {
+    createBoundedMorningReadSession() {
+      throw new BoundedReadSessionError(
+        "synthetic bounded payload failure",
+        "bounded_read_payload_json_limit_exceeded",
+        {
+          stage: "preflight",
+          sourceType: "vu_moodle",
+          scope: "source_capabilities",
+          entityType: "source_capability_snapshot",
+          resource: "payload_json_utf8_bytes",
+          limit: 32_768,
+          observedLowerBound: 32_769,
+        },
+      );
+    },
+  };
+  const error = capture(() => buildBoundedLocalMorningShadowReadModel({
+    store,
+    moodleAccount: "moodle-test",
+    nowUnix: NOW,
+  }));
+  assertMaterializationFailure(error, "morning_payload_json_limit_exceeded", 32_768, 32_769);
+  assert.equal(error.failure.source, "moodle");
+  assert.equal(error.failure.scope, "source_capabilities");
+  assert.equal(error.failure.entityType, "source_capability_snapshot");
 });
 
 test("Calendar schedule partition accepts exactly 256 overlaps and fails on 257 before conflict materialization", () => {
