@@ -10,6 +10,7 @@ import { BoundedReadSessionError, openReadOnlyStore } from "../src/read-only-sto
 const LIMITS = Object.freeze({
   maxStoreScalarUtf8Bytes: 1_024,
   maxPayloadJsonUtf8BytesPerEntity: 16_384,
+  maxSourceCapabilitySnapshotPayloadJsonUtf8Bytes: 32_768,
   maxEvidenceJsonUtf8BytesPerEntity: 8_192,
   maxCheckpointCursorJsonUtf8Bytes: 16_384,
   maxLatestRunStatsJsonUtf8Bytes: 16_384,
@@ -133,6 +134,160 @@ test("oversized payload is rejected during preflight before JSON parse", () => {
   });
 });
 
+test("ordinary entity payload at exactly 16384 bytes remains admitted", () => {
+  withDb((dbPath) => {
+    const payloadJson = payloadJsonOfUtf8Bytes(16_384);
+    seedScope(dbPath, { rows: [{ entityKey: "one", payloadJson }] });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const session = store.createBoundedMorningReadSession({ plan: plan(1), limits: LIMITS });
+      assert.equal(session.getCurrentEntities(identity({ entityType: "academic_course" })).length, 1);
+    } finally { store.close(); }
+  });
+});
+
+test("ordinary entity payload at 16385 bytes fails closed at the ordinary ceiling", () => {
+  withDb((dbPath) => {
+    seedScope(dbPath, { rows: [{ entityKey: "one", payloadJson: payloadJsonOfUtf8Bytes(16_385) }] });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const error = capture(() => store.createBoundedMorningReadSession({ plan: plan(1), limits: LIMITS }));
+      assert.equal(error.code, "bounded_read_payload_json_limit_exceeded");
+      assert.equal(error.details.stage, "preflight");
+      assert.equal(error.details.limit, 16_384);
+      assert.equal(error.details.observedLowerBound, 16_385);
+    } finally { store.close(); }
+  });
+});
+
+test("exact Moodle capability snapshot admits observed-size payload above the ordinary ceiling", () => {
+  withDb((dbPath) => {
+    const identityValue = capabilityIdentity();
+    seedScope(dbPath, {
+      sourceType: identityValue.sourceType,
+      sourceAccount: identityValue.sourceAccount,
+      scope: identityValue.scope,
+      rows: [{ entityType: identityValue.entityType, entityKey: "capabilities", payloadJson: payloadJsonOfUtf8Bytes(17_197) }],
+    });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const session = store.createBoundedMorningReadSession({
+        plan: planForIdentity(identityValue),
+        limits: LIMITS,
+      });
+      assert.equal(session.getCurrentEntities(identityValue).length, 1);
+    } finally { store.close(); }
+  });
+});
+
+test("exact Moodle capability snapshot admits the exact 32768-byte boundary", () => {
+  withDb((dbPath) => {
+    const identityValue = capabilityIdentity();
+    seedScope(dbPath, {
+      sourceType: identityValue.sourceType,
+      sourceAccount: identityValue.sourceAccount,
+      scope: identityValue.scope,
+      rows: [{ entityType: identityValue.entityType, entityKey: "capabilities", payloadJson: payloadJsonOfUtf8Bytes(32_768) }],
+    });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const session = store.createBoundedMorningReadSession({
+        plan: planForIdentity(identityValue),
+        limits: LIMITS,
+      });
+      assert.equal(session.getCurrentEntities(identityValue).length, 1);
+    } finally { store.close(); }
+  });
+});
+
+test("exact Moodle capability snapshot at 32769 bytes fails whole-session preflight", () => {
+  withDb((dbPath) => {
+    const identityValue = capabilityIdentity();
+    seedScope(dbPath, {
+      sourceType: identityValue.sourceType,
+      sourceAccount: identityValue.sourceAccount,
+      scope: identityValue.scope,
+      rows: [{ entityType: identityValue.entityType, entityKey: "capabilities", payloadJson: payloadJsonOfUtf8Bytes(32_769) }],
+    });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const error = capture(() => store.createBoundedMorningReadSession({
+        plan: planForIdentity(identityValue),
+        limits: LIMITS,
+      }));
+      assert.equal(error.code, "bounded_read_payload_json_limit_exceeded");
+      assert.equal(error.details.stage, "preflight");
+      assert.equal(error.details.limit, 32_768);
+      assert.equal(error.details.observedLowerBound, 32_769);
+    } finally { store.close(); }
+  });
+});
+
+test("different entity type does not inherit the capability snapshot payload ceiling", () => {
+  withDb((dbPath) => {
+    const identityValue = {
+      sourceType: "vu_moodle",
+      sourceAccount: "test-account",
+      scope: "source_capabilities",
+      entityType: "academic_course",
+    };
+    seedScope(dbPath, {
+      sourceType: identityValue.sourceType,
+      sourceAccount: identityValue.sourceAccount,
+      scope: identityValue.scope,
+      rows: [{ entityType: identityValue.entityType, entityKey: "wrong-type", payloadJson: payloadJsonOfUtf8Bytes(17_197) }],
+    });
+    const store = openReadOnlyStore(dbPath);
+    try {
+      const error = capture(() => store.createBoundedMorningReadSession({
+        plan: planForIdentity(identityValue),
+        limits: LIMITS,
+      }));
+      assert.equal(error.code, "bounded_read_payload_json_limit_exceeded");
+      assert.equal(error.details.limit, 16_384);
+      assert.equal(error.details.observedLowerBound, 16_385);
+    } finally { store.close(); }
+  });
+});
+
+test("source capability snapshot under the wrong source or scope does not inherit the exception", () => {
+  const identities = [
+    {
+      sourceType: "fixture",
+      sourceAccount: "test-account",
+      scope: "source_capabilities",
+      entityType: "source_capability_snapshot",
+    },
+    {
+      sourceType: "vu_moodle",
+      sourceAccount: "test-account",
+      scope: "active_courses",
+      entityType: "source_capability_snapshot",
+    },
+  ];
+
+  for (const identityValue of identities) {
+    withDb((dbPath) => {
+      seedScope(dbPath, {
+        sourceType: identityValue.sourceType,
+        sourceAccount: identityValue.sourceAccount,
+        scope: identityValue.scope,
+        rows: [{ entityType: identityValue.entityType, entityKey: "wrong-identity", payloadJson: payloadJsonOfUtf8Bytes(17_197) }],
+      });
+      const store = openReadOnlyStore(dbPath);
+      try {
+        const error = capture(() => store.createBoundedMorningReadSession({
+          plan: planForIdentity(identityValue),
+          limits: LIMITS,
+        }));
+        assert.equal(error.code, "bounded_read_payload_json_limit_exceeded");
+        assert.equal(error.details.limit, 16_384);
+        assert.equal(error.details.observedLowerBound, 16_385);
+      } finally { store.close(); }
+    });
+  }
+});
+
 test("malformed bounded JSON fails closed instead of materializing an empty value", () => {
   withDb((dbPath) => {
     seedScope(dbPath, { rows: [{ entityKey: "one", payloadJson: "{bad" }] });
@@ -151,8 +306,43 @@ function plan(maxRows) {
     projections: [base], checkpoints: [base], latestRuns: [base],
   };
 }
+function planForIdentity(identityValue, maxRows = 1) {
+  const base = {
+    sourceType: identityValue.sourceType,
+    sourceAccount: identityValue.sourceAccount,
+    scope: identityValue.scope,
+  };
+  return {
+    currentEntities: [{ ...base, entityType: identityValue.entityType, maxRows }],
+    projections: [base], checkpoints: [base], latestRuns: [base],
+  };
+}
 function identity(extra = {}) {
   return { sourceType: "vu_moodle", sourceAccount: "test-account", scope: "active_courses", ...extra };
+}
+function capabilityIdentity() {
+  return {
+    sourceType: "vu_moodle",
+    sourceAccount: "test-account",
+    scope: "source_capabilities",
+    entityType: "source_capability_snapshot",
+  };
+}
+function payloadJsonOfUtf8Bytes(targetBytes) {
+  const chunks = ["", "", ""];
+  const emptyBytes = Buffer.byteLength(JSON.stringify({ chunks }), "utf8");
+  let remaining = targetBytes - emptyBytes;
+  assert.ok(remaining >= 0);
+  for (let index = 0; index < chunks.length && remaining > 0; index += 1) {
+    const size = Math.min(12_000, remaining);
+    chunks[index] = "x".repeat(size);
+    remaining -= size;
+  }
+  assert.equal(remaining, 0);
+  assert.equal(chunks.every((value) => Buffer.byteLength(value, "utf8") <= 16_384), true);
+  const payloadJson = JSON.stringify({ chunks });
+  assert.equal(Buffer.byteLength(payloadJson, "utf8"), targetBytes);
+  return payloadJson;
 }
 function withDb(run) {
   const dir = mkdtempSync(path.join(tmpdir(), "jarvis-morning-materialization-"));
@@ -211,23 +401,28 @@ function createSchema(dbPath) {
     `);
   } finally { db.close(); }
 }
-function seedScope(dbPath, { rows }) {
+function seedScope(dbPath, {
+  rows,
+  sourceType = "vu_moodle",
+  sourceAccount = "test-account",
+  scope = "active_courses",
+}) {
   const db = new DatabaseSync(dbPath);
   try {
     db.prepare(`INSERT INTO projection_scope VALUES (?, ?, ?, ?, ?, ?)`).run(
-      "vu_moodle", "test-account", "active_courses", "verified", "run-1", "2026-09-09T00:00:00.000Z",
+      sourceType, sourceAccount, scope, "verified", "run-1", "2026-09-09T00:00:00.000Z",
     );
     db.prepare(`INSERT INTO source_checkpoint VALUES (?, ?, ?, ?, ?, ?)`).run(
-      "vu_moodle", "test-account", "active_courses", JSON.stringify({ cursor: "ok" }), "run-1", "2026-09-09T00:00:00.000Z",
+      sourceType, sourceAccount, scope, JSON.stringify({ cursor: "ok" }), "run-1", "2026-09-09T00:00:00.000Z",
     );
     db.prepare(`INSERT INTO automation_run VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      "run-1", "test", "vu_moodle", "test-account", "active_courses", "read_only", "verified",
+      "run-1", "test", sourceType, sourceAccount, scope, "read_only", "verified",
       "2026-09-09T00:00:00.000Z", "2026-09-09T00:00:01.000Z", null, JSON.stringify({ count: 1 }),
     );
     const insert = db.prepare(`INSERT INTO current_entity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const [index, row] of rows.entries()) {
       insert.run(
-        "vu_moodle", "test-account", "active_courses", row.entityType ?? "academic_course", row.entityKey,
+        sourceType, sourceAccount, scope, row.entityType ?? "academic_course", row.entityKey,
         `hash-${index}`, row.payloadJson, "{}", "2026-09-09T00:00:00.000Z", "2026-09-09T00:00:00.000Z",
         index + 1, "run-1", "verified",
       );
