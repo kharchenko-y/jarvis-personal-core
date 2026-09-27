@@ -15,8 +15,10 @@ import {
 } from "../connectors/google-access-token-introspection.js";
 
 const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const GOOGLE_OPENID_SCOPE = "openid";
+const REQUIRED_SCOPE_SET = Object.freeze([GMAIL_READONLY_SCOPE, GOOGLE_OPENID_SCOPE]);
 const PROOF_METHOD_VERSION = "google-oauth2-tokeninfo-post-bearer-v1";
-const SCOPE_SET_ID = "gmail-readonly-v1";
+const SCOPE_SET_ID = "gmail-readonly-openid-v1";
 const PROVIDER = "google-oauth2";
 const TRANSPORT = "tokeninfo-post-bearer-v1";
 const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -178,9 +180,9 @@ function validateNormalizedProof(value, { expectedClientId, nowUnix }) {
     throw failure("gmail_provider_subject_unavailable", "Google provider subject is unavailable");
   }
   if (!Array.isArray(value.scopeSet)
-    || value.scopeSet.length !== 1
-    || value.scopeSet[0] !== GMAIL_READONLY_SCOPE) {
-    throw failure("gmail_provider_scope_mismatch", "Google tokeninfo scope evidence is not exact Gmail read-only");
+    || value.scopeSet.length !== REQUIRED_SCOPE_SET.length
+    || REQUIRED_SCOPE_SET.some((scope, index) => value.scopeSet[index] !== scope)) {
+    throw failure("gmail_provider_scope_mismatch", "Google tokeninfo scope evidence is not the exact identity-bound Gmail read-only set");
   }
   if (typeof expectedClientId !== "string"
     || value.authorizedParty !== expectedClientId
