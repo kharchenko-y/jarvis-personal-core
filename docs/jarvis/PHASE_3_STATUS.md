@@ -200,7 +200,7 @@ Current sequence:
 2. characterize and, where repository-safe, improve the bounded Moodle `capability_unavailable` / `runtime_capability_denied` coverage path;
 3. preserve Gmail as health-only until a separately authorized semantic materialization/review path exists;
 4. run one authoritative ACQ-1 two-cycle live proof only under separate explicit authorization and without automatic retry;
-5. separately harden persistent Secure MCP Tunnel daemon autostart if still desired.
+5. Issue #105 tracks unattended Secure MCP Tunnel/session availability across sleep/logon/reboot; keep 24/7 reachability unproven until that matrix passes.
 
 Current freshness is not completeness: Moodle, Calendar and Gmail are fresh verified in the admitted read-side, but semantic/permission coverage remains partial and global absence claims remain unauthorized.
 
