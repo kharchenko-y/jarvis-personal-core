@@ -423,3 +423,26 @@ Main-HQ ratifies the narrow normalization repair:
 The existing V2 credential, preparation, anchor key and sourceAccount remain valid
 for retry because publication and staged Gmail acquisition have not occurred and
 the failed proof did not create an anchor artifact.
+
+
+## 18. Live new-source stage verifier account binding repair
+
+The first successful one-day new-source staged acquisition reached the offline
+verifier with both legacy and new Gmail durable scopes present in the copied
+stage. The verifier CLI already supports an explicit `--account` selector, but
+the stage operator omitted it and therefore fell back to global account discovery.
+That fallback correctly failed with `gmail_stage_account_ambiguous`.
+
+Main-HQ ratifies the narrow repair:
+
+- after the live child is strictly validated, pass its exact `sourceAccount` to
+  the offline verifier executor;
+- the CLI must invoke the existing verifier with
+  `--account <live.sourceAccount>`;
+- do not change global account discovery semantics;
+- do not remove or rewrite legacy Gmail durable state;
+- preserve the independent offline verification and live/verifier cross-evidence
+  equality check.
+
+This is an operator plumbing repair only. It adds no source identity fallback and
+does not alter Candidate or publication semantics.
