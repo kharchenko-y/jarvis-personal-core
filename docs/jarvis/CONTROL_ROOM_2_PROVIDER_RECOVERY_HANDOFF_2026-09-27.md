@@ -151,7 +151,7 @@ Rebootstrap requirements:
 
 ## Previous real ACQ-1 attempt
 
-Exactly one provider-backed two-cycle proof attempt was performed before the Gmail rebootstrap and Academic Refresh payload fixes.
+The most recent controlled provider-backed two-cycle proof attempt before the Gmail rebootstrap and Academic Refresh payload fixes was performed on 2026-09-25. An earlier 2026-09-23 attempt had stopped at Calendar and motivated the Calendar failure-evidence/root-cause work.
 
 Outcome:
 
@@ -159,7 +159,7 @@ Outcome:
 - stop reason: `cycle_not_verified`
 - cycle count: 1
 - Moodle: verified, all admitted freshness-policy scopes completed
-- Calendar: verified in the later attempt only after credential issues were handled historically; current credential state still needs recovery
+- Calendar: verified / publication_complete in the 2026-09-25 attempt; current credential health must be re-checked rather than assumed
 - Gmail: failed at prepare with `gmail_query_contract_changed`
 - retries: 0
 - recoveryRequired: false
