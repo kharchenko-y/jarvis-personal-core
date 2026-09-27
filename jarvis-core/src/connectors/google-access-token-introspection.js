@@ -228,10 +228,14 @@ function normalizeClientField(value) {
 }
 
 function normalizeExpiryInteger(value) {
-  if (!Number.isSafeInteger(value) || value < 0) {
+  let normalized = value;
+  if (typeof value === "string" && /^[0-9]{1,20}$/.test(value)) {
+    normalized = Number(value);
+  }
+  if (!Number.isSafeInteger(normalized) || normalized < 0) {
     throw failure("gmail_provider_token_validity_incoherent", "Google tokeninfo expiry evidence is invalid");
   }
-  return value;
+  return normalized;
 }
 
 function deepFreeze(value) {
