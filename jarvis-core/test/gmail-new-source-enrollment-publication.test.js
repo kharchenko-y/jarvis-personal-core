@@ -237,6 +237,53 @@ test("active reader prevents publication barrier readiness through ownership con
   });
 });
 
+test("pre-apply candidate manifest byte substitution blocks before rename", async (t) => {
+  await withPreparedPublication(t, async (ctx) => {
+    const ownership = await acquireOwnership(ctx.sourcePath);
+    const barrier = await establishWorldStatePublicationBarrier({
+      dbPath: ctx.sourcePath,
+      ownerProof: ownership.ownerProof,
+    });
+    const raw = fs.readFileSync(ctx.candidateManifestPath, "utf8");
+    fs.writeFileSync(ctx.candidateManifestPath, `${raw.trimEnd()} \n`);
+
+    assert.throws(
+      () => executeGmailNewSourceEnrollmentPublication({
+        publicationManifestPath: ctx.publicationManifestPath,
+        ownerProof: ownership.ownerProof,
+        publicationBarrierId: barrier.barrierId,
+      }),
+      { code: "candidate_manifest_changed" },
+    );
+    assert.equal(fs.existsSync(ctx.sourcePath), true);
+    assert.equal(fs.existsSync(ctx.installCandidatePath), true);
+  });
+});
+
+test("pre-apply production source drift under ready barrier blocks before rename", async (t) => {
+  await withPreparedPublication(t, async (ctx) => {
+    const ownership = await acquireOwnership(ctx.sourcePath);
+    const barrier = await establishWorldStatePublicationBarrier({
+      dbPath: ctx.sourcePath,
+      ownerProof: ownership.ownerProof,
+    });
+    mutate(ctx.sourcePath, (db) => {
+      db.prepare(`
+        UPDATE automation_run SET stats_json = ?
+        WHERE rowid = (SELECT MIN(rowid) FROM automation_run)
+      `).run('{"source":"drift-after-barrier"}');
+    });
+
+    assert.throws(() => executeGmailNewSourceEnrollmentPublication({
+      publicationManifestPath: ctx.publicationManifestPath,
+      ownerProof: ownership.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+    }));
+    assert.equal(fs.existsSync(ctx.sourcePath), true);
+    assert.equal(fs.existsSync(ctx.installCandidatePath), true);
+  });
+});
+
 test("pre-apply source or install candidate drift blocks before rename", async (t) => {
   await withPreparedPublication(t, async (ctx) => {
     const ownership = await acquireOwnership(ctx.sourcePath);
