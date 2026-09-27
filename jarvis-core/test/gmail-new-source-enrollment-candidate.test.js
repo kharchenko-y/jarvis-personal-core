@@ -246,17 +246,27 @@ test("stale new Gmail projection is rejected as not promotable", async (t) => {
 test("missing bootstrap provenance is rejected as not promotable", async (t) => {
   await withCandidateStage(t, {}, async (ctx) => {
     mutate(ctx.stagePath, (db) => {
-      const row = db.prepare(`
-        SELECT cursor_json FROM source_checkpoint
-        WHERE source_type = 'gmail' AND source_account = ? AND scope = 'academic_mail_receipts'
-      `).get(NEW);
-      const cursor = JSON.parse(row.cursor_json);
-      delete cursor.bootstrap_window_start_unix;
-      delete cursor.bootstrap_window_end_unix;
-      db.prepare(`
-        UPDATE source_checkpoint SET cursor_json = ?
-        WHERE source_type = 'gmail' AND source_account = ? AND scope = 'academic_mail_receipts'
-      `).run(JSON.stringify(cursor), NEW);
+      db.prepare(
+        "UPDATE replay_control SET suppress_scope_commit = 1 WHERE id = 1",
+      ).run();
+
+      try {
+        const row = db.prepare(`
+          SELECT cursor_json FROM source_checkpoint
+          WHERE source_type = 'gmail' AND source_account = ? AND scope = 'academic_mail_receipts'
+        `).get(NEW);
+        const cursor = JSON.parse(row.cursor_json);
+        delete cursor.bootstrap_window_start_unix;
+        delete cursor.bootstrap_window_end_unix;
+        db.prepare(`
+          UPDATE source_checkpoint SET cursor_json = ?
+          WHERE source_type = 'gmail' AND source_account = ? AND scope = 'academic_mail_receipts'
+        `).run(JSON.stringify(cursor), NEW);
+      } finally {
+        db.prepare(
+          "UPDATE replay_control SET suppress_scope_commit = 0 WHERE id = 1",
+        ).run();
+      }
     });
     await assert.rejects(() => build(ctx), { code: "gmail_enrollment_gmail_not_promotable" });
   });
