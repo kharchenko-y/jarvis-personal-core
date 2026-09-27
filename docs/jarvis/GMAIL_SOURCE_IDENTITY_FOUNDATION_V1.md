@@ -582,3 +582,106 @@ Do not reuse the old sourceAccount with new credentials.
 Do not migrate old checkpoint/receipts.
 
 The next permitted work is offline implementation and testing of this foundation.
+
+
+## 22. Main-HQ static review addendum — mandatory before local verification
+
+Main-HQ review of implementation HEAD `e4a847614c3f8309420509ee7d9aee3a98ded97d` identified four foundation invariants that must be tightened before the package is eligible for local verification.
+
+These requirements supersede any looser wording above.
+
+### 22.1 Registry authority must reject stale/unverified scope state
+
+`readGmailSourceIdentityRegistry({ store, instanceId })` is an authority-bearing read, not a best-effort last-known-state reader.
+
+It must require the real Store read surface:
+
+- `getCurrentEntities`
+- `getProjectionScope`
+- `getCheckpoint`
+
+Rules:
+
+- `projection.status === "verified"` requires a present checkpoint whose `lastCompleteRunId` exactly equals the projection `lastCompleteRunId`;
+- registry rows returned from the real Store must not contain non-`verified` `verificationStatus`;
+- `projection.status === "stale"` fails closed with `gmail_identity_registry_not_verified`;
+- `projection.status === "uninitialized"` is accepted only when the registry current-entity scope is empty and no checkpoint exists, yielding the valid empty registry;
+- any uninitialized/non-empty, verified/missing-checkpoint, run-id mismatch, malformed projection, or malformed checkpoint state fails closed;
+- no stale registry may be resolved as current authority merely because last-known `current_entity` rows remain present.
+
+### 22.2 Retirement and lineage are mutually exclusive for every generation state
+
+A `gmail_legacy_source_retirement.sourceAccount` must not appear in `gmail_credential_generation` at all.
+
+This prohibition applies to both:
+
+- `active`
+- `superseded`
+
+A physical credential instance cannot simultaneously be represented as an unproven legacy retirement and as a proven member of a logical lineage.
+
+The earlier minimum wording that prohibited only coexistence with an active generation is tightened accordingly.
+
+### 22.3 Provider anchor must precede and cover activation
+
+For every credential generation:
+
+`providerAnchor.verifiedAtUnix <= activatedAtUnix <= providerAnchor.validUntilUnix`
+
+A proof created after activation or already expired before activation cannot justify that activation.
+
+This is structural transition validity only; it does not imply that an old historical anchor ceases to prove what was established at its original activation after wall-clock time later advances.
+
+### 22.4 Provider subject pseudonym must be explicitly keyed
+
+The canonical durable provider-subject pseudonym format is:
+
+`hmac-sha256:<64 lowercase hex>`
+
+Do not use the ambiguous `sha256:<hex>` form for `subjectDigest`.
+
+The subsequent Provider Identity Anchor package must derive it from a dedicated local secret key outside World State using a domain-separated canonical input that binds at minimum:
+
+- Jarvis instance identity;
+- logicalSourceId;
+- provider/issuer identity;
+- immutable provider subject.
+
+The foundation validates only the keyed-digest shape; it does not produce or trust live proof.
+
+`clientBindingId` and `attestationRef` may remain bounded `sha256:<64 lowercase hex>` references unless the later proof specification tightens them.
+
+### 22.5 Instance-id grammar must match the existing Jarvis runtime
+
+The registry source-account instance identifier must use the same grammar as current Jarvis runtime configuration:
+
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
+
+Do not introduce a wider registry-only instance-id namespace.
+
+### 22.6 Additional required failure code
+
+Add:
+
+`gmail_identity_registry_not_verified`
+
+for stale/unverified/incoherent authoritative registry read state.
+
+### 22.7 Additional required tests
+
+Before local verification, add focused tests proving:
+
+- stale registry projection fails closed even while valid last-known rows remain;
+- verified projection with missing checkpoint fails;
+- verified projection/checkpoint run-id mismatch fails;
+- uninitialized + empty + no checkpoint yields the valid empty registry;
+- uninitialized + non-empty rows fails;
+- a legacy retirement cannot coexist with a superseded generation using the same sourceAccount;
+- provider anchor verified after activation fails;
+- provider anchor expired before activation fails;
+- exact activation boundary at `verifiedAtUnix` and `validUntilUnix` is admitted;
+- `subjectDigest=sha256:...` is rejected;
+- `subjectDigest=hmac-sha256:...` is admitted;
+- instance IDs accepted/rejected exactly according to the existing runtime grammar.
+
+Do not broaden the implementation scope beyond the four authorized implementation files unless Main-HQ separately approves it.
