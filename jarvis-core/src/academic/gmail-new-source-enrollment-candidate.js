@@ -22,6 +22,8 @@ import {
 import {
   computeGmailEnrollmentUnaffectedDigest,
   computeGmailSourceDurableDigest,
+  inspectGmailEnrollmentNewSourceFootprint,
+  inspectGmailEnrollmentSequenceGapState,
   inspectGmailSourceDurableState,
 } from "./gmail-new-source-enrollment-digest.js";
 import {
@@ -75,6 +77,7 @@ export async function prepareGmailNewSourceEnrollmentCandidateBase({
     newSourceAccount,
     instanceId,
   });
+  const sourceSequenceState = inspectGmailEnrollmentSequenceGapState(source);
 
   await prepareGmailReadonlyStage({
     sourcePath: source,
@@ -114,6 +117,10 @@ export async function prepareGmailNewSourceEnrollmentCandidateBase({
     sourceReplayDigest: sourceReplay.actualDigest,
     sourceDurableFingerprint,
     sourceUnaffectedDigest,
+    sourceSequenceGaps: {
+      observationEvent: sourceSequenceState.observationEvent.gap,
+      scopeCommit: sourceSequenceState.scopeCommit.gap,
+    },
     newSourceAccount,
     instanceId,
     newSourceFresh: true,
@@ -216,6 +223,8 @@ export async function buildGmailNewSourceEnrollmentCandidate({
       "Enrollment stage changed durable state outside the admitted regions",
     );
   }
+
+  assertNewSourceFootprint(stage, newSourceAccount);
 
   const preRegistryStructure = inspectDatabaseStructure(stage, newSourceAccount);
   assertStageStructure(preRegistryStructure);
@@ -413,6 +422,9 @@ function verifyFinalCandidate({
     );
   }
 
+  assertNewSourceFootprint(stagePath, newSourceAccount);
+  assertSequenceGapsUnchanged(stagePath, preparation.sourceSequenceGaps);
+
   const structure = inspectDatabaseStructure(stagePath, newSourceAccount);
   assertStageStructure(structure);
 
@@ -542,6 +554,7 @@ function validatePreparation(value, {
     || value.newSourceFresh !== true
     || value.preAcquisitionDurableRows !== 0
     || value.providerStateInherited !== false
+    || !isSequenceGapEvidence(value.sourceSequenceGaps)
     || typeof value.sourceReplayDigest !== "string"
     || typeof value.sourceDurableFingerprint !== "string"
     || typeof value.sourceUnaffectedDigest !== "string") {
@@ -558,6 +571,7 @@ function validateStageEvidence(value, newSourceAccount) {
     || value.status !== "verified_stage_evidence"
     || value.sourceAccount !== newSourceAccount
     || value.sourceWorldStateUnchanged !== true
+    || value.nonGmailStateUnchanged !== true
     || value.stageReplayMatched !== true
     || value.databaseIntegrity !== "ok"
     || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
@@ -577,15 +591,67 @@ function validateStageEvidence(value, newSourceAccount) {
     || value.externalWriteAuthorized !== false
     || value.productionWorldStateWriteAuthorized !== false
     || value.stagePromotionAuthorized !== false
+    || value.providerContentPersistedToStage !== true
     || value.providerContentPersistedToProduction !== false
     || value.providerContentReturnedToOperator !== false
     || value.providerContentLogged !== false
-    || value.queryContractRebootstrapApplied === true) {
+    || value.queryContractRebootstrapApplied !== false) {
     throw failure(
       "gmail_enrollment_gmail_not_promotable",
       "Supplied Gmail staged evidence is not an independent promotable new-source proof",
     );
   }
+}
+
+function assertNewSourceFootprint(dbPath, newSourceAccount) {
+  const footprint = inspectGmailEnrollmentNewSourceFootprint(dbPath, {
+    sourceAccount: newSourceAccount,
+  });
+  if (footprint.valid !== true) {
+    throw failure(
+      "gmail_enrollment_new_source_state_unexpected",
+      "New Gmail source contains durable state outside the admitted scope or entity types",
+    );
+  }
+}
+
+function assertSequenceGapsUnchanged(dbPath, expected) {
+  if (!isSequenceGapEvidence(expected)) {
+    throw failure(
+      "gmail_enrollment_sequence_state_changed",
+      "Enrollment base sequence-gap evidence is invalid",
+    );
+  }
+  let actual;
+  try {
+    actual = inspectGmailEnrollmentSequenceGapState(dbPath);
+  } catch (cause) {
+    if (cause?.code === "gmail_enrollment_sequence_state_changed") {
+      throw failure(
+        "gmail_enrollment_sequence_state_changed",
+        "Enrollment candidate sequence state is invalid",
+      );
+    }
+    throw cause;
+  }
+  if (actual.observationEvent.gap !== expected.observationEvent
+    || actual.scopeCommit.gap !== expected.scopeCommit) {
+    throw failure(
+      "gmail_enrollment_sequence_state_changed",
+      "Enrollment candidate AUTOINCREMENT sequence gaps changed",
+    );
+  }
+}
+
+function isSequenceGapEvidence(value) {
+  return value
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && Object.keys(value).length === 2
+    && Number.isSafeInteger(value.observationEvent)
+    && value.observationEvent >= 0
+    && Number.isSafeInteger(value.scopeCommit)
+    && value.scopeCommit >= 0;
 }
 
 function assertPromotableGmail(proof) {
