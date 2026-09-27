@@ -297,7 +297,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: acq1a_world_state_ownership_quiescence_pr87_pending_independent_review
+    state: academic_refresh_e2e_proven_provider_recovery_next
     final_merge_order_authority: true
   rds3:
     integration_pr: 67
@@ -331,10 +331,12 @@ verification_policy:
   - RDS3 reasoning projection does not create truth/action/LLM authority.
 
 pending_independent_work:
-  - Academic_Refresh_Orchestration_Coverage_v1_issue_73
-  - source_availability_RnD_issue_65_as_basis
+  - Calendar_credential_recovery_after_expired_or_revoked_refresh_token
+  - Gmail_explicit_query_contract_rebootstrap
+  - explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
+  - authoritative_ACQ_1_two_cycle_live_proof_separately_authorized
+  - Academic_Refresh_secure_tunnel_persistent_autostart_hardening
   - manual_commitment_local_apply
-  - ACQ_1A_PR87_independent_reliability_review
   - Teams_missed_activity_one_message_live_semantic_proof
   - Teams_M365_coverage_expansion
   - branch_protection_issue_23_negative_test_evidence
@@ -342,11 +344,13 @@ pending_independent_work:
 
 next_sequence:
   - live_sync_current_main_before_substantial_work
-  - independently_review_ACQ_1A_PR87_exact_head_before_merge
-  - merge_ACQ_1A_only_after_reliability_acceptance
-  - implement_ACQ_1B_supervised_bounded_acquisition_and_two_cycle_proof
-  - preserve_local_read_side_autostart_without_provider_credentials
-  - preserve_issue_65_source_availability_semantics
+  - verify_clean_local_tree_and_production_safety_state
+  - recover_Calendar_credentials_with_minimum_bounded_probe
+  - run_explicit_Gmail_query_contract_rebootstrap_only_through_integrated_gate
+  - run_only_explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
+  - verify_refreshed_admitted_state_through_academic_refresh_read_side
+  - run_authoritative_ACQ_1_two_cycle_proof_only_with_separate_explicit_authorization
+  - preserve_local_read_side_without_provider_credentials_or_write_authority
   - do_not_expand_provider_OAuth_World_State_write_semantic_Gmail_or_LLM_authority_without_explicit_gate
 
 latest_checkpoint_2026_09_27:
