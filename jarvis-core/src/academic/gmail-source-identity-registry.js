@@ -14,7 +14,7 @@ export const GMAIL_SOURCE_IDENTITY_LIMITS = Object.freeze({
   maxLegacyRetirements: 16,
   maxTotalRegistryEntities: 152,
   maxBindingRevision: 65_535,
-  maxInstanceIdUtf8Bytes: 128,
+  maxInstanceIdUtf8Bytes: 64,
   maxAnchorOpaqueIdUtf8Bytes: 96,
   maxProofMethodVersionUtf8Bytes: 64,
 });
@@ -27,9 +27,10 @@ export const GMAIL_LEGACY_RETIREMENT_REASON_CODES = Object.freeze([
 const LOGICAL_SOURCE_ID = /^gsrc\.[a-f0-9]{32}$/;
 const SOURCE_ACCOUNT = /^gmail\.[a-f0-9]{24}$/;
 const SHA256_OPAQUE_DIGEST = /^sha256:[a-f0-9]{64}$/;
+const HMAC_SHA256_SUBJECT_DIGEST = /^hmac-sha256:[a-f0-9]{64}$/;
 const OPAQUE_ID = /^[a-z0-9][a-z0-9._:-]*$/;
 const PROOF_METHOD_VERSION = /^[a-z0-9][a-z0-9._-]*$/;
-const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REASON_CODES = new Set(GMAIL_LEGACY_RETIREMENT_REASON_CODES);
 
 const ENTITY_TYPES = Object.freeze({
@@ -134,7 +135,7 @@ export function validateGmailProviderAnchor(anchor, { expectedSourceAccount = nu
     PROOF_METHOD_VERSION,
     "Provider proof method version is invalid",
   );
-  assertDigest(anchor.subjectDigest, "Provider subject digest is invalid");
+  assertSubjectDigest(anchor.subjectDigest);
   assertBoundedOpaque(
     anchor.anchorKeyId,
     GMAIL_SOURCE_IDENTITY_LIMITS.maxAnchorOpaqueIdUtf8Bytes,
@@ -294,9 +295,8 @@ export function validateGmailSourceIdentityRegistry(rawEntities = []) {
       && !logicalById.has(retirement.configurationSuccessorLogicalSourceId)) {
       throw registryError("gmail_legacy_lineage_forbidden", "Legacy retirement configuration successor is not present in the registry");
     }
-    const generation = generationBySourceAccount.get(retirement.sourceAccount);
-    if (generation?.state === "active") {
-      throw registryError("gmail_legacy_lineage_forbidden", "Legacy retirement source account cannot be an active generation");
+    if (generationBySourceAccount.has(retirement.sourceAccount)) {
+      throw registryError("gmail_legacy_lineage_forbidden", "Legacy retirement source account cannot also belong to a credential generation");
     }
   }
 
@@ -320,15 +320,57 @@ export function validateGmailSourceIdentityRegistry(rawEntities = []) {
 }
 
 export function readGmailSourceIdentityRegistry({ store, instanceId } = {}) {
-  if (!store || typeof store.getCurrentEntities !== "function") {
-    throw registryError("gmail_identity_registry_invalid", "A World State store is required");
+  if (!store
+    || typeof store.getCurrentEntities !== "function"
+    || typeof store.getProjectionScope !== "function"
+    || typeof store.getCheckpoint !== "function") {
+    throw registryError("gmail_identity_registry_not_verified", "Verified Gmail source identity registry read surface is unavailable");
   }
   assertInstanceId(instanceId);
-  const rows = store.getCurrentEntities({
+  const identity = {
     sourceType: GMAIL_SOURCE_IDENTITY_REGISTRY_SOURCE_TYPE,
     sourceAccount: instanceId,
     scope: GMAIL_SOURCE_IDENTITY_REGISTRY_SCOPE,
-  });
+  };
+  const rows = store.getCurrentEntities(identity);
+  const projection = store.getProjectionScope(identity);
+  const checkpoint = store.getCheckpoint(identity);
+
+  if (!Array.isArray(rows) || !isPlainObject(projection)) {
+    throw registryError("gmail_identity_registry_not_verified", "Gmail source identity registry authority state is malformed");
+  }
+
+  if (projection.status === "uninitialized") {
+    if (projection.lastCompleteRunId !== null
+      || projection.updatedAt !== null
+      || rows.length !== 0
+      || checkpoint !== null) {
+      throw registryError("gmail_identity_registry_not_verified", "Uninitialized Gmail source identity registry authority state is incoherent");
+    }
+    return validateGmailSourceIdentityRegistry([]);
+  }
+
+  if (projection.status !== "verified") {
+    throw registryError("gmail_identity_registry_not_verified", "Gmail source identity registry projection is not verified");
+  }
+
+  if (typeof projection.lastCompleteRunId !== "string"
+    || projection.lastCompleteRunId.length === 0
+    || typeof projection.updatedAt !== "string"
+    || !Number.isFinite(Date.parse(projection.updatedAt))
+    || !isPlainObject(checkpoint)
+    || typeof checkpoint.lastCompleteRunId !== "string"
+    || checkpoint.lastCompleteRunId !== projection.lastCompleteRunId
+    || typeof checkpoint.updatedAt !== "string"
+    || !Number.isFinite(Date.parse(checkpoint.updatedAt))) {
+    throw registryError("gmail_identity_registry_not_verified", "Verified Gmail source identity registry checkpoint state is incoherent");
+  }
+
+  if (rows.some((row) => Object.prototype.hasOwnProperty.call(row, "verificationStatus")
+    && row.verificationStatus !== "verified")) {
+    throw registryError("gmail_identity_registry_not_verified", "Gmail source identity registry contains unverified current rows");
+  }
+
   return validateGmailSourceIdentityRegistry(rows);
 }
 
@@ -455,6 +497,10 @@ function normalizeCredentialGeneration(entityKey, payload) {
   const providerAnchor = validateGmailProviderAnchor(payload.providerAnchor, {
     expectedSourceAccount: payload.sourceAccount,
   });
+  if (providerAnchor.verifiedAtUnix > payload.activatedAtUnix
+    || providerAnchor.validUntilUnix < payload.activatedAtUnix) {
+    throw registryError("gmail_identity_registry_invalid", "Provider identity anchor does not cover credential generation activation");
+  }
 
   return deepFreeze({
     version: payload.version,
@@ -529,6 +575,12 @@ function assertInstanceId(value) {
     || !INSTANCE_ID.test(value)
     || Buffer.byteLength(value, "utf8") > GMAIL_SOURCE_IDENTITY_LIMITS.maxInstanceIdUtf8Bytes) {
     throw registryError("gmail_identity_registry_invalid", "Jarvis instance identifier is invalid");
+  }
+}
+
+function assertSubjectDigest(value) {
+  if (typeof value !== "string" || !HMAC_SHA256_SUBJECT_DIGEST.test(value)) {
+    throw registryError("gmail_identity_registry_invalid", "Provider subject digest is invalid");
   }
 }
 
