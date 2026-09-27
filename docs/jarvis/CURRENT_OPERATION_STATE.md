@@ -1,6 +1,6 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-09-21**
+Updated: **2026-09-27**
 
 This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work; do not recursively edit continuity merely to pin a docs-only merge SHA.
 
@@ -8,7 +8,30 @@ This is the highest-precedence compact operational handoff. Always live-sync Git
 
 The current canonical substantive integration baseline is:
 
-`0601c234042901a0b11a74bcb77d266190ed8150`
+`58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+
+## 2026-09-27 high-precedence operational checkpoint
+
+This checkpoint supersedes older task-status statements below when they conflict.
+
+- ACQ-1A World State Ownership & Quiescence v1 is **integrated** through PR #87 / merge `868e7a379e36fc09192d3050f02bd022fc15c570`.
+- ACQ-1B-A supervised acquisition coordinator core is **integrated** through PR #92 / merge `237b287247d7de42fba7e319fca402305ca141dd`.
+- ACQ-1B-B existing academic source binding is **integrated** through PR #93 / merge `d88dfdb89be20a0a77ecac5b91829e40a998c5eb`.
+- ACQ-1 live two-cycle proof telemetry is **integrated** through PR #94 / merge `ba25aac2b92fddb3149091e7bd1b8b507dcd1215`.
+- ACQ-1 live-proof CLI linkage fix is **integrated** through PR #95 / merge `60878860212f3ca5d9f834b6c27cc8f1563aaf7d`.
+- ACQ-1 early-failure evidence preservation is **integrated** through PR #96 / merge `8ab0082d8bf94e27ef8be3af12653eef9845df68`.
+- Gmail explicit query-contract rebootstrap is **integrated** through PR #99 / merge `885c616821cc7192efab8320b1d5c0ce7037fe13`.
+- Academic Refresh capability payload-bound fix is **integrated and production-read proven** through PR #100 / merge `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`.
+- PR #100 local verification: focused **26/26**, Moodle **88/88**, Jarvis Core **1135/1135**, full verify PASS.
+- PR #100 hosted CI: pre-merge gate #729 / `36262231013` PASS in all four matrix jobs; post-merge gate #730 / `36263080497` PASS in all four matrix jobs.
+- Local Windows checkout was synchronized to exact main `58ed9709...`; only the `Jarvis Academic Refresh MCP` task was restarted; `/healthz` returned healthy.
+- Secure MCP Tunnel profile `jarvis-academic-refresh` was restored and a real ChatGPT `jarvis_academic_refresh` call returned `kind=academic_refresh`, `outcome=success`.
+- The former `morning_payload_json_limit_exceeded` production blocker did not recur.
+- The successful read performed **no provider acquisition** and **no World State mutation**. Current source coverage is still partial/stale: Moodle, Calendar and Gmail are all `stale_verified / expired`, with no fresh verified source.
+- Provider recovery/freshness is therefore the active operational concern. It is a separate explicit live-operation boundary.
+- The Secure MCP Tunnel daemon is currently a manually started runtime process; persistent tunnel autostart is not yet established by repository proof.
+
+Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
 
 It contains:
 
@@ -205,17 +228,25 @@ Issue #23 remains open because its acceptance criteria also request practical ne
 
 GitHub is persistent project memory; chats are disposable workspaces.
 
-- `primary-development` / Main HQ — Academic Refresh MCP and TEAMS-1M-A are integrated; ACQ-1A World State ownership/quiescence is the active integration candidate in PR #87; final architecture, integration and merge-order authority remains with HQ;
-- RDS #3 Package A/B/C and Watchtower corrections #68/#69 are completed and no longer preparatory workstreams;
+- `primary-development` / Main HQ — ACQ-1A/1B foundations, proof telemetry/failure preservation, Gmail rebootstrap and Academic Refresh payload-bound correction are integrated; final architecture/integration/merge authority remains with HQ.
+- `Jarvis Control Room 2` — operational recovery surface for the next provider-freshness work: Calendar credential recovery, Gmail explicit rebootstrap, supervised source acquisition/promotion and later ACQ-1 proof only under explicit authorization.
+- `reliability-lab` / DEV LAB — returns narrowly scoped reliability packages to Main HQ; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection remain non-merge authority.
 
 ## Next substantive work
 
-**Academic Refresh MCP Adapter v1 is COMPLETE and its local Windows read-side is deployed. ACQ-1A World State Ownership & Quiescence v1 is the active prerequisite for supervised bounded provider acquisition. PR #87 remains unmerged pending independent Reliability review against its exact current HEAD.**
+**Academic Refresh MCP transport and bounded production read-side materialization are now end-to-end proven from ChatGPT. The active problem is provider freshness/recovery, not MCP transport.**
 
-The source-availability R&D basis is Issue #65, which distinguishes connector installation/authentication/exposure/current-conversation permission/action permission/provider success and requires one-source failure not to erase successful evidence from other sources. The current implementation dispatch is Issue #73.
+Current safe sequence:
 
-This next package must preserve current read-only and epistemic boundaries. Any provider/OAuth expansion, World State write authority, semantic Gmail authority, LLM execution, scheduler/notification behavior or external-write capability requires a separate explicit authorization path.
+1. keep parent/runtime defaults `halt + network=false` outside named provider operations;
+2. recover Google Calendar credential health separately — the previous real provider attempt established an expired/revoked Calendar refresh token;
+3. use the integrated explicit Gmail query-contract rebootstrap path before accepting the changed Teams sender-routing query as the production checkpoint contract;
+4. run only explicitly authorized bounded Moodle/Calendar/Gmail acquisitions and verified production promotion/publication paths;
+5. re-read Academic Refresh to prove refreshed admitted state;
+6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization.
+
+Do not infer provider freshness from the successful MCP read. Do not silently rebootstrap Gmail inside ACQ-1. Do not retry live provider operations automatically after failure.
 
 ## Authority state
 
