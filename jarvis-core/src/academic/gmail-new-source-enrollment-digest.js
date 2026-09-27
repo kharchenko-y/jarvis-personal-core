@@ -384,13 +384,21 @@ function withReadDb(dbPath, fn) {
 function readSequenceGap(db, sequenceByName, tableName) {
   const maxRaw = db.prepare(`SELECT COALESCE(MAX(id), 0) AS max_id FROM ${tableName}`).get().max_id;
   const seqRaw = sequenceByName.has(tableName) ? sequenceByName.get(tableName) : 0;
-  const maxId = Number(maxRaw);
-  const seq = Number(seqRaw);
-  if (!Number.isSafeInteger(maxId)
-    || maxId < 0
-    || !Number.isSafeInteger(seq)
-    || seq < 0
-    || seq < maxId) {
+  if (typeof maxRaw !== "number"
+    || typeof seqRaw !== "number"
+    || !Number.isSafeInteger(maxRaw)
+    || maxRaw < 0
+    || !Number.isSafeInteger(seqRaw)
+    || seqRaw < 0
+    || seqRaw < maxRaw) {
+    throw new GmailEnrollmentDigestError(
+      "World State AUTOINCREMENT sequence state is malformed",
+      "gmail_enrollment_sequence_state_changed",
+    );
+  }
+  const maxId = maxRaw;
+  const seq = seqRaw;
+  if (!Number.isSafeInteger(seq - maxId)) {
     throw new GmailEnrollmentDigestError(
       "World State AUTOINCREMENT sequence state is malformed",
       "gmail_enrollment_sequence_state_changed",
