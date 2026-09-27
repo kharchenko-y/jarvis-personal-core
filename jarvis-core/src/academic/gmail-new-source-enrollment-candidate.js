@@ -127,6 +127,7 @@ export async function buildGmailNewSourceEnrollmentCandidate({
   sourcePath,
   stagePath,
   candidateManifestPath = null,
+  stageManifestPath = null,
   preparation,
   gmailStageEvidence,
   instanceId,
@@ -159,6 +160,9 @@ export async function buildGmailNewSourceEnrollmentCandidate({
   const manifestPath = candidateManifestPath === null
     ? `${stage}.gmail-new-source-enrollment-candidate.json`
     : normalizeAbsolutePath(candidateManifestPath);
+  const preparationManifestPath = stageManifestPath === null
+    ? `${stage}.gmail-enrollment-stage.json`
+    : normalizeAbsolutePath(stageManifestPath);
   if (fs.existsSync(manifestPath)) {
     throw failure("gmail_enrollment_manifest_invalid", "Enrollment candidate manifest already exists");
   }
@@ -166,9 +170,16 @@ export async function buildGmailNewSourceEnrollmentCandidate({
   validatePreparation(preparation, {
     sourcePath: source,
     stagePath: stage,
+    stageManifestPath: preparationManifestPath,
     instanceId,
     newSourceAccount,
   });
+  if (!fs.existsSync(preparationManifestPath)) {
+    throw failure(
+      "gmail_enrollment_stage_invalid",
+      "Enrollment preparation manifest is unavailable",
+    );
+  }
   validateStageEvidence(gmailStageEvidence, newSourceAccount);
   validateAnchorForActivation(providerAnchor, {
     newSourceAccount,
@@ -502,11 +513,20 @@ function recheckProductionBase(sourcePath, preparation, {
       "Production World State changed after enrollment staging",
     );
   }
+  if (inspectGmailSourceDurableState(sourcePath, {
+    sourceAccount: newSourceAccount,
+  }).fresh !== true) {
+    throw failure(
+      "gmail_enrollment_new_source_not_fresh",
+      "Production base does not prove a fresh new Gmail source",
+    );
+  }
 }
 
 function validatePreparation(value, {
   sourcePath,
   stagePath,
+  stageManifestPath,
   instanceId,
   newSourceAccount,
 }) {
@@ -516,6 +536,7 @@ function validatePreparation(value, {
     || value.status !== "fresh_stage_verified"
     || value.sourcePathHash !== hashPath(sourcePath)
     || value.stagePathHash !== hashPath(stagePath)
+    || value.stageManifestPathHash !== hashPath(stageManifestPath)
     || value.instanceId !== instanceId
     || value.newSourceAccount !== newSourceAccount
     || value.newSourceFresh !== true
@@ -536,6 +557,11 @@ function validateStageEvidence(value, newSourceAccount) {
     || typeof value !== "object"
     || value.status !== "verified_stage_evidence"
     || value.sourceAccount !== newSourceAccount
+    || value.sourceWorldStateUnchanged !== true
+    || value.stageReplayMatched !== true
+    || value.databaseIntegrity !== "ok"
+    || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
+    || value.activeLocks !== 0
     || value.gmailVerifierStatus !== "verified_promotable"
     || value.checkpointPresent !== true
     || value.checkpointValid !== true
@@ -551,6 +577,9 @@ function validateStageEvidence(value, newSourceAccount) {
     || value.externalWriteAuthorized !== false
     || value.productionWorldStateWriteAuthorized !== false
     || value.stagePromotionAuthorized !== false
+    || value.providerContentPersistedToProduction !== false
+    || value.providerContentReturnedToOperator !== false
+    || value.providerContentLogged !== false
     || value.queryContractRebootstrapApplied === true) {
     throw failure(
       "gmail_enrollment_gmail_not_promotable",
