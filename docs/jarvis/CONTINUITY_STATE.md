@@ -345,7 +345,7 @@ pending_independent_work:
 next_sequence:
   - live_sync_current_main_before_substantial_work
   - verify_clean_local_tree_and_production_safety_state
-  - recover_Calendar_credentials_with_minimum_bounded_probe
+  - recheck_Calendar_credential_health_with_minimum_bounded_probe_and_recover_only_if_unhealthy
   - run_explicit_Gmail_query_contract_rebootstrap_only_through_integrated_gate
   - run_only_explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
   - verify_refreshed_admitted_state_through_academic_refresh_read_side
@@ -402,7 +402,7 @@ latest_checkpoint_2026_09_27:
     gmail_semantic_content: unavailable_unauthorized
   provider_recovery:
     status: next_operational_problem
-    calendar: credential_recovery_required_after_expired_or_revoked_refresh_token
+    calendar: credential_health_recheck_required_recover_only_if_unhealthy
     gmail: explicit_query_contract_rebootstrap_required
     moodle: prior_acq1_attempt_completed_all_admitted_moodle_scopes
     automatic_live_retry_allowed: false
