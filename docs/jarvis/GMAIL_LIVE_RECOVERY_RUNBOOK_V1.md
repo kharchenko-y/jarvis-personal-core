@@ -264,8 +264,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 ~~~
 
-Expected: gmail.readonly only; refresh token stored in the new file; access token
-not persisted; no secret printed.
+Expected: exact scope set `gmail.readonly + openid`; `openid` is used only to bind the immutable Google provider subject. Do not request email/profile or any Gmail write scope. Refresh token is stored in the new file; access token is not persisted; no secret is printed.
 
 Do not inspect or paste the credential file contents into chat.
 
@@ -351,7 +350,9 @@ Write-Host "Binding revision: 1"
 ## 8. Prove provider identity anchor
 
 This is the bounded provider identity proof. It may perform OAuth access-token
-acquisition and tokeninfo introspection only. It must not call Gmail content API.
+acquisition and tokeninfo introspection only. The token must carry exactly
+`gmail.readonly + openid`; the raw provider subject remains transient and only its
+keyed digest enters the anchor. It must not call Gmail content API.
 
 ~~~powershell
 $env:JARVIS_OPERATION_MODE = "read_only"
