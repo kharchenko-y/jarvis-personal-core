@@ -228,3 +228,17 @@ Date basis: `Europe/Vilnius`.
 - **Fail closed:** Missing subject, broader/missing scope, client mismatch, expired/incoherent token evidence, oversized/malformed provider response or invalid HMAC key all reject the proof.
 - **Specification:** `docs/jarvis/GMAIL_PROVIDER_IDENTITY_ANCHOR_V1.md`
 - **Reversibility:** Provider proof method and pseudonym format are versioned. Weakening exact client/scope/subject requirements requires a new explicit ADR.
+
+
+## ADR-021 — Gmail new-source enrollment uses an independent candidate with exact allowed-delta verification
+
+- **Status:** Accepted for offline implementation
+- **Date:** 2026-09-27
+- **Context:** Independent Gmail recovery cannot reuse the legacy credential-bound sourceAccount or inherit its provider checkpoint/health/receipts. Existing Gmail refresh promotion intentionally permits Gmail-source changes while requiring all non-Gmail state unchanged, which is too broad for enrollment because the identity registry must also change and old Gmail history must remain untouched.
+- **Decision:** Build a disposable new-source enrollment candidate from an exact verified production snapshot. Allow durable changes only in two regions: the exact new Gmail sourceAccount and the exact `jarvis_control / <instanceId> / gmail_source_identity_registry` scope. Every other durable row, including legacy and unrelated Gmail history, participates in an unaffected-state digest and must remain unchanged.
+- **Ordering:** Fresh stage -> new Gmail acquisition and promotability verification -> registry transition commit -> final enrollment-candidate verification. Registry activation must not precede a verified promotable new Gmail scope even inside the disposable stage.
+- **Lineage:** The new source receives a new logicalSourceId at revision 1. Legacy retirement is configuration/history only with `mailboxContinuityProven=false`; old Gmail provider rows remain historical under their original sourceAccount.
+- **Coverage:** Enrollment proves only the new bounded bootstrap window. It does not restore historical coverage, migrate receipts, or establish old/new mailbox continuity or absence authority.
+- **Publication:** Candidate construction grants no production mutation. Production swap, crash recovery and Academic Refresh active-registry binding are a subsequent explicit package.
+- **Authority:** No real OAuth/provider access, credential overwrite, production World State mutation, Gmail write, rebind, semantic Gmail, absence, external write, model or scheduler authority is granted.
+- **Specification:** `docs/jarvis/GMAIL_NEW_SOURCE_ENROLLMENT_CANDIDATE_V1.md`
