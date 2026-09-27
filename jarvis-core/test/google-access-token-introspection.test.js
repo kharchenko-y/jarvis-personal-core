@@ -267,6 +267,19 @@ test("missing or malformed azp/aud fail closed", async () => {
   }
 });
 
+test("missing exp or expires_in required evidence fails closed", async () => {
+  const missingExp = validPayload();
+  delete missingExp.exp;
+  const missingExpiresIn = validPayload();
+  delete missingExpiresIn.expires_in;
+  for (const payload of [missingExp, missingExpiresIn]) {
+    await assert.rejects(
+      () => introspect(payload),
+      { code: "gmail_provider_token_validity_incoherent" },
+    );
+  }
+});
+
 test("expired access-token evidence fails closed", async () => {
   await assert.rejects(
     () => introspect(validPayload({ exp: NOW })),
