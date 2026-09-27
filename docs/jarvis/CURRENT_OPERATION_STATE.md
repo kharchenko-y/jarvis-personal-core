@@ -247,7 +247,7 @@ Current safe sequence:
 
 1. keep parent/runtime defaults `halt + network=false` outside named provider operations;
 2. do not repeat provider recovery merely to refresh proof while current state is fresh;
-3. investigate retained data-quality/conflict signals without silently correcting provider facts — first known example: Moodle `3rd Self-reflection until 21st of December` surfaced with `timing=overdue_open` and `sourceConflictPresent=true`;
+3. investigate retained data-quality/conflict signals without silently correcting provider facts — Issue #102 tracks the first known example: Moodle `3rd Self-reflection until 21st of December` surfaced with `timing=overdue_open` and `sourceConflictPresent=true`;
 4. characterize Moodle `capability_unavailable` / `runtime_capability_denied` as coverage limitations, not empty data;
 5. keep Gmail semantic content unavailable/unauthorized until a separately reviewed semantic gate exists;
 6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization and without automatic retry;
