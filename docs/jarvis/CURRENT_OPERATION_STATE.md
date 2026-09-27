@@ -251,7 +251,7 @@ Current safe sequence:
 4. characterize Moodle `capability_unavailable` / `runtime_capability_denied` as coverage limitations, not empty data;
 5. keep Gmail semantic content unavailable/unauthorized until a separately reviewed semantic gate exists;
 6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization and without automatic retry;
-7. separately harden Secure MCP Tunnel persistent autostart if still desired.
+7. Issue #105 tracks unattended Secure MCP Tunnel/session availability across sleep/logon/reboot; do not claim 24/7 reachability until that matrix is proven.
 
 Do not infer completeness from freshness. Do not turn source conflicts into guessed corrections. Do not silently expand OAuth, semantic Gmail, provider-write, World-State-write, model-action, scheduler, notification or global-absence authority.
 
