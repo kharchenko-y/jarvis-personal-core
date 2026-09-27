@@ -322,6 +322,7 @@ test("successful result contains no raw provider subject, email, access token, r
     ACCESS_TOKEN,
     REFRESH_TOKEN,
     CLIENT_SECRET,
+    CLIENT_ID,
     ANCHOR_KEY_HEX,
   ]) {
     assert.equal(serialized.includes(canary), false, `secret leaked: ${canary}`);
@@ -427,6 +428,7 @@ function assertPrivacySafe(error) {
     ACCESS_TOKEN,
     REFRESH_TOKEN,
     CLIENT_SECRET,
+    CLIENT_ID,
     ANCHOR_KEY_HEX,
     "CALLER_SUPPLIED_ACCESS_TOKEN_CANARY",
   ]) {
