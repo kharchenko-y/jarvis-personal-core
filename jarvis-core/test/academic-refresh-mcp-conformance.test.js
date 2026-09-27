@@ -56,6 +56,7 @@ const KEY = "R82-KEY-".padEnd(32, "k");
 const MOODLE = "moodle.test";
 const CALENDAR = "calendar.test";
 const GMAIL = "gmail.0123456789abcdef01234567";
+const GMAIL_LOGICAL = "gsrc.11111111111111111111111111111111";
 const FORBIDDEN_SENTINELS = Object.freeze([
   "R82_RAW_PROVIDER_SECRET",
   "R82_RAW_ERROR_SECRET",
@@ -369,7 +370,7 @@ test("[G12] public runtimeBoundary exposes nonproof instead of raw identity clai
 
   const bound = buildRuntimeBoundary(runtimeConfig({
     calendarMode: "bound", calendarAccount: CALENDAR,
-    gmailMode: "bound", gmailAccount: GMAIL,
+    gmailMode: "bound", gmailLogicalSourceId: GMAIL_LOGICAL, gmailBindingRevision: 1, gmailAccount: GMAIL,
   }));
   const gmail = bound.sourceBindings.find((entry) => entry.sourceId === "gmail");
   assert.equal(gmail.representation, "not_evaluated");
@@ -444,6 +445,12 @@ test("[G5,G15] bound Gmail remains health-only and hostile stored semantic text 
   withWorldState(({ dbPath }) => {
     seedProjection(dbPath, { sourceType: "vu_moodle", sourceAccount: MOODLE, scope: "active_courses" });
     seedProjection(dbPath, { sourceType: "gmail", sourceAccount: GMAIL, scope: "academic_mail_receipts" });
+    seedGmailRegistry(dbPath, {
+      instanceId: "r82",
+      logicalSourceId: GMAIL_LOGICAL,
+      bindingRevision: 1,
+      sourceAccount: GMAIL,
+    });
     seedCurrentEntity(dbPath, {
       sourceType: "gmail",
       sourceAccount: GMAIL,
@@ -461,6 +468,8 @@ test("[G5,G15] bound Gmail remains health-only and hostile stored semantic text 
       config: runtimeConfig({
         dbPath,
         gmailMode: "bound",
+        gmailLogicalSourceId: GMAIL_LOGICAL,
+        gmailBindingRevision: 1,
         gmailAccount: GMAIL,
       }),
       nowUnix: Math.floor(Date.now() / 1000),
@@ -1970,6 +1979,8 @@ function runtimeConfig(overrides = {}) {
     calendarMode: "disabled",
     calendarAccount: null,
     gmailMode: "disabled",
+    gmailLogicalSourceId: null,
+    gmailBindingRevision: null,
     gmailAccount: null,
     storeRole: "test",
     runningSha: "unknown",
@@ -2249,6 +2260,108 @@ function updateProjectionStatus(dbPath, { sourceType, sourceAccount, scope, stat
       WHERE source_type = ? AND source_account = ? AND scope = ?
     `).run(status, sourceType, sourceAccount, scope);
   } finally { db.close(); }
+}
+
+function seedGmailRegistry(dbPath, {
+  instanceId,
+  logicalSourceId,
+  bindingRevision,
+  sourceAccount,
+}) {
+  const db = new DatabaseSync(dbPath);
+  const runId = "r82-gmail-registry";
+  const updatedAt = new Date((NOW - 60) * 1000).toISOString();
+  const anchor = {
+    version: "gmail-provider-identity-anchor-v1",
+    proofMethodVersion: "google-oauth2-tokeninfo-post-bearer-v1",
+    subjectDigest: `hmac-sha256:${"a".repeat(64)}`,
+    anchorKeyId: `gmail-anchor-key.${"b".repeat(16)}`,
+    sourceAccount,
+    clientBindingId: `sha256:${"c".repeat(64)}`,
+    scopeSetId: "gmail-readonly-v1",
+    verifiedAtUnix: NOW - 120,
+    validUntilUnix: NOW + 3_600,
+    attestationRef: `sha256:${"d".repeat(64)}`,
+  };
+  try {
+    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    db.prepare(`
+      INSERT INTO automation_run
+        (id, trigger_name, source_type, source_account, scope, operation_mode, status,
+         started_at, finished_at, error_code, stats_json)
+      VALUES (?, 'r82', 'jarvis_control', ?, 'gmail_source_identity_registry',
+              'read_only', 'verified', ?, ?, NULL, '{}')
+    `).run(runId, instanceId, updatedAt, updatedAt);
+    db.prepare(`
+      INSERT INTO projection_scope
+        (source_type, source_account, scope, status, last_complete_run_id, updated_at)
+      VALUES ('jarvis_control', ?, 'gmail_source_identity_registry', 'verified', ?, ?)
+    `).run(instanceId, runId, updatedAt);
+    db.prepare("UPDATE replay_control SET suppress_scope_commit = 1 WHERE id = 1").run();
+    try {
+      db.prepare(`
+        INSERT INTO source_checkpoint
+          (source_type, source_account, scope, cursor_json, last_complete_run_id, updated_at)
+        VALUES ('jarvis_control', ?, 'gmail_source_identity_registry', '{}', ?, ?)
+      `).run(instanceId, runId, updatedAt);
+    } finally {
+      db.prepare("UPDATE replay_control SET suppress_scope_commit = 0 WHERE id = 1").run();
+    }
+    const entities = [
+      {
+        entityType: "gmail_logical_source_binding",
+        entityKey: logicalSourceId,
+        payload: {
+          version: "gmail-logical-source-binding-v1",
+          logicalSourceId,
+          state: "active",
+          activeBindingRevision: bindingRevision,
+          activeSourceAccount: sourceAccount,
+          createdAtUnix: NOW - 120,
+          updatedAtUnix: NOW - 60,
+        },
+      },
+      {
+        entityType: "gmail_credential_generation",
+        entityKey: `${logicalSourceId}:${bindingRevision}`,
+        payload: {
+          version: "gmail-credential-generation-v1",
+          logicalSourceId,
+          bindingRevision,
+          sourceAccount,
+          state: "active",
+          providerAnchor: anchor,
+          activatedAtUnix: NOW - 60,
+          supersededAtUnix: null,
+        },
+      },
+    ];
+    for (const entity of entities) {
+      db.prepare(`
+        INSERT INTO current_entity
+          (source_type, source_account, scope, entity_type, entity_key, content_hash,
+           payload_json, evidence_json, first_observed_at, last_verified_at,
+           last_event_id, last_run_id, verification_status)
+        VALUES ('jarvis_control', ?, 'gmail_source_identity_registry', ?, ?, ?,
+                ?, '{}', ?, ?, 1, ?, 'verified')
+      `).run(
+        instanceId,
+        entity.entityType,
+        entity.entityKey,
+        "r82-registry-hash",
+        JSON.stringify(entity.payload),
+        updatedAt,
+        updatedAt,
+        runId,
+      );
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  } finally {
+    db.close();
+  }
 }
 
 function seedCurrentEntity(dbPath, {
