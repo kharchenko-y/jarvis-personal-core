@@ -192,7 +192,7 @@ PR #16, #25, #26 and #28 remain integrated. No live semantic-email materializati
 
 Current sequence:
 
-1. repair Google Calendar credential health after the previously proven expired/revoked refresh token;
+1. re-check Google Calendar credential health with a minimum bounded probe; an earlier expired/revoked-token failure was followed by a later verified Calendar cycle, so recover only if the current probe fails;
 2. perform the explicit Gmail query-contract rebootstrap added by PR #99 rather than any implicit migration;
 3. run only explicitly authorized bounded Moodle/Calendar/Gmail acquisition and verified promotion/publication paths;
 4. use the now-proven Academic Refresh read-side to inspect refreshed admitted state;
