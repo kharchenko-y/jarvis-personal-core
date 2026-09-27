@@ -146,6 +146,7 @@ test("nonzero candidate sequence state and unexpected new-source footprint are r
     mutate(ctx.stagePath, (db) => {
       db.prepare("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'scope_commit'").run();
     });
+    resealCandidateDurableFingerprint(ctx);
     await assert.rejects(() => preparePublication(ctx), { code: "sequence_state_changed" });
   });
 
@@ -159,7 +160,11 @@ test("nonzero candidate sequence state and unexpected new-source footprint are r
                 'read_only', 'failed', ?, ?, 'synthetic', '{}')
       `).run(NEW, "2026-09-27T10:00:00.000Z", "2026-09-27T10:00:01.000Z");
     });
-    await assert.rejects(() => preparePublication(ctx));
+    resealCandidateDurableFingerprint(ctx);
+    await assert.rejects(
+      () => preparePublication(ctx),
+      { code: "new_source_state_unexpected" },
+    );
   });
 });
 
@@ -644,6 +649,16 @@ function providerAnchor() {
     validUntilUnix: ACTIVATED + 3_600,
     attestationRef: `sha256:${"d".repeat(64)}`,
   };
+}
+
+function resealCandidateDurableFingerprint(ctx) {
+  const manifest = JSON.parse(fs.readFileSync(ctx.candidateManifestPath, "utf8"));
+  manifest.candidateDurableFingerprint = computeWorldStateDurableFingerprint(ctx.stagePath);
+  fs.writeFileSync(
+    ctx.candidateManifestPath,
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
 }
 
 function mutate(dbPath, fn) {
