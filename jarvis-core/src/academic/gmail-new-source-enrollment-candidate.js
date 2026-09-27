@@ -180,30 +180,6 @@ export async function buildGmailNewSourceEnrollmentCandidate({
     instanceId,
   });
 
-  const stageReplayBeforeRegistry = verifyReplay(stage);
-  if (stageReplayBeforeRegistry.matched !== true) {
-    throw failure("gmail_enrollment_replay_mismatch", "Enrollment stage replay does not match before registry transition");
-  }
-  const preRegistryStructure = inspectDatabaseStructure(stage, newSourceAccount);
-  assertStageStructure(preRegistryStructure);
-
-  const independentGmailProof = verifyGmailReadonlyWorldState({
-    dbPath: stage,
-    account: newSourceAccount,
-  });
-  assertPromotableGmail(independentGmailProof);
-
-  const stageUnaffectedBeforeRegistry = computeGmailEnrollmentUnaffectedDigest(stage, {
-    newSourceAccount,
-    instanceId,
-  });
-  if (stageUnaffectedBeforeRegistry !== preparation.sourceUnaffectedDigest) {
-    throw failure(
-      "gmail_enrollment_unaffected_state_changed",
-      "Enrollment stage changed durable state outside the admitted regions",
-    );
-  }
-
   const legacySourceDigest = legacySourceAccount === null
     ? null
     : computeGmailSourceDurableDigest(source, { sourceAccount: legacySourceAccount });
@@ -217,6 +193,31 @@ export async function buildGmailNewSourceEnrollmentCandidate({
         "Legacy Gmail durable state changed in the enrollment stage",
       );
     }
+  }
+
+  const stageUnaffectedBeforeRegistry = computeGmailEnrollmentUnaffectedDigest(stage, {
+    newSourceAccount,
+    instanceId,
+  });
+  if (stageUnaffectedBeforeRegistry !== preparation.sourceUnaffectedDigest) {
+    throw failure(
+      "gmail_enrollment_unaffected_state_changed",
+      "Enrollment stage changed durable state outside the admitted regions",
+    );
+  }
+
+  const preRegistryStructure = inspectDatabaseStructure(stage, newSourceAccount);
+  assertStageStructure(preRegistryStructure);
+
+  const independentGmailProof = verifyGmailReadonlyWorldState({
+    dbPath: stage,
+    account: newSourceAccount,
+  });
+  assertPromotableGmail(independentGmailProof);
+
+  const stageReplayBeforeRegistry = verifyReplay(stage);
+  if (stageReplayBeforeRegistry.matched !== true) {
+    throw failure("gmail_enrollment_replay_mismatch", "Enrollment stage replay does not match before registry transition");
   }
 
   const store = openStore(stage);
@@ -378,24 +379,6 @@ function verifyFinalCandidate({
     instanceId,
   });
 
-  const stageReplay = verifyReplay(stagePath);
-  if (stageReplay.matched !== true) {
-    throw failure("gmail_enrollment_replay_mismatch", "Final enrollment candidate replay does not match");
-  }
-  const structure = inspectDatabaseStructure(stagePath, newSourceAccount);
-  assertStageStructure(structure);
-
-  const stageUnaffectedDigest = computeGmailEnrollmentUnaffectedDigest(stagePath, {
-    newSourceAccount,
-    instanceId,
-  });
-  if (stageUnaffectedDigest !== preparation.sourceUnaffectedDigest) {
-    throw failure(
-      "gmail_enrollment_unaffected_state_changed",
-      "Final enrollment candidate changed durable state outside the admitted regions",
-    );
-  }
-
   if (legacySourceAccount !== null) {
     const finalLegacyDigest = computeGmailSourceDurableDigest(stagePath, {
       sourceAccount: legacySourceAccount,
@@ -408,11 +391,30 @@ function verifyFinalCandidate({
     }
   }
 
+  const stageUnaffectedDigest = computeGmailEnrollmentUnaffectedDigest(stagePath, {
+    newSourceAccount,
+    instanceId,
+  });
+  if (stageUnaffectedDigest !== preparation.sourceUnaffectedDigest) {
+    throw failure(
+      "gmail_enrollment_unaffected_state_changed",
+      "Final enrollment candidate changed durable state outside the admitted regions",
+    );
+  }
+
+  const structure = inspectDatabaseStructure(stagePath, newSourceAccount);
+  assertStageStructure(structure);
+
   const gmailProof = verifyGmailReadonlyWorldState({
     dbPath: stagePath,
     account: newSourceAccount,
   });
   assertPromotableGmail(gmailProof);
+
+  const stageReplay = verifyReplay(stagePath);
+  if (stageReplay.matched !== true) {
+    throw failure("gmail_enrollment_replay_mismatch", "Final enrollment candidate replay does not match");
+  }
 
   const store = openStore(stagePath);
   let registry;
