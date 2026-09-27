@@ -60,7 +60,7 @@ The active problem is now **provider recovery/freshness**, not MCP transport.
 
 Known constraints:
 
-- Calendar: a previous real provider-backed attempt proved the configured refresh token expired/revoked; credential recovery must happen before normal Calendar acquisition can succeed.
+- Calendar: the 2026-09-23 attempt proved an expired/revoked refresh token, but the later 2026-09-25 proof recorded Calendar verification. Current credential health is therefore unknown until re-probed; recover only if the bounded health probe fails.
 - Gmail: the changed Teams sender-routing query changed the query-contract fingerprint; PR #99 added an explicit operator-only rebootstrap path. No implicit migration is allowed.
 - Moodle: prior ACQ-1 proof reached and verified all admitted Moodle freshness-policy scopes before the later Calendar/Gmail blockers.
 - ACQ-1: one previous real two-cycle attempt stopped in cycle 1; no automatic retry was performed. The authoritative two-cycle proof remains a separate explicit authorization boundary.
@@ -68,7 +68,7 @@ Known constraints:
 Recommended sequence in Jarvis Control Room 2:
 
 1. verify exact current `main`, clean local tree and production safety state;
-2. repair/reauthorize Google Calendar credentials without reading content beyond the minimum recovery probe;
+2. run the minimum bounded Google Calendar credential-health probe; repair/reauthorize only if it fails;
 3. perform explicit Gmail query-contract rebootstrap through the integrated gate, with verified promotion only;
 4. perform separately authorized bounded source acquisitions/promotion;
 5. re-run `jarvis_academic_refresh` as a read-only freshness check;
