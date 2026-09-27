@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -834,5 +835,5 @@ function publishDependencies(ctx, calls, overrides = {}) {
 }
 
 function hashPath(value) {
-  return (await import("node:crypto")).createHash("sha256").update(path.resolve(value), "utf8").digest("hex");
+  return createHash("sha256").update(path.resolve(value), "utf8").digest("hex");
 }
