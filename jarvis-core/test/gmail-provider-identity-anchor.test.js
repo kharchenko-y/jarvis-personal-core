@@ -24,6 +24,7 @@ const EMAIL = "EMAIL_CANARY@example.test";
 const INSTANCE_ID = "local";
 const LOGICAL_SOURCE_ID = "gsrc.11111111111111111111111111111111";
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const OPENID = "openid";
 const ANCHOR_KEY = Buffer.alloc(32, 0xab);
 const ANCHOR_KEY_HEX = ANCHOR_KEY.toString("hex");
 
@@ -151,11 +152,12 @@ test("exact expected azp and aud are required by high-level proof", async () => 
   }
 });
 
-test("exact Gmail readonly scope is required by high-level proof", async () => {
+test("exact Gmail readonly + openid scope set is required by high-level proof", async () => {
   for (const scopeSet of [
     [],
-    [SCOPE, "openid"],
-    ["https://www.googleapis.com/auth/gmail.modify"],
+    [SCOPE],
+    [OPENID],
+    [SCOPE, OPENID, "https://www.googleapis.com/auth/gmail.modify"],
   ]) {
     await assert.rejects(
       () => prove({
@@ -286,7 +288,7 @@ test("attestationRef is deterministic over exact privacy-minimal canonical attes
     subjectDigest: result.anchor.subjectDigest,
     anchorKeyId: result.anchor.anchorKeyId,
     clientBindingId: result.anchor.clientBindingId,
-    scopeSetId: "gmail-readonly-v1",
+    scopeSetId: "gmail-readonly-openid-v1",
     verifiedAtUnix: NOW,
     validUntilUnix: NOW + 3_600,
     provider: "google-oauth2",
@@ -305,7 +307,7 @@ test("anchor timestamps are exact proof time and provider expiry without extensi
 test("proof method and scope-set identifiers are exact v1 constants", async () => {
   const result = await prove();
   assert.equal(result.anchor.proofMethodVersion, "google-oauth2-tokeninfo-post-bearer-v1");
-  assert.equal(result.anchor.scopeSetId, "gmail-readonly-v1");
+  assert.equal(result.anchor.scopeSetId, "gmail-readonly-openid-v1");
 });
 
 test("successful result contains no raw provider subject, email, access token, refresh token, client secret, or HMAC key", async () => {
@@ -411,7 +413,7 @@ function baseInput() {
 function normalizedProof(patch = {}) {
   return {
     subject: RAW_SUBJECT,
-    scopeSet: Object.freeze([SCOPE]),
+    scopeSet: Object.freeze([SCOPE, OPENID]),
     authorizedParty: CLIENT_ID,
     audience: CLIENT_ID,
     expiresAtUnix: NOW + 3_600,
