@@ -331,3 +331,36 @@ The only remaining steps are:
 
 - protected integration PR/hosted CI/merge;
 - operator execution of the ratified runbook against canonical main.
+
+
+## 15. Ratified stage-evidence compatibility repair
+
+Main-HQ confirmed an existing contract mismatch that blocks Candidate v1 from consuming
+the existing Gmail stage-operator output.
+
+The live and verifier child evidence are already independently required to contain:
+
+`gmailVerifierStatus = "verified_promotable"`
+
+but `executePreparedGmailReadonlyStageGate()` omits that field from its returned
+verified stage-evidence object. Candidate v1 correctly requires the explicit field.
+
+This is a narrow evidence-propagation defect, not a new source-identity semantic.
+
+The authorized implementation scope is expanded by exactly:
+
+- `jarvis-core/src/academic/gmail-readonly-stage-operator.js`
+- `jarvis-core/test/gmail-readonly-stage-operator.test.js`
+
+Required repair:
+
+- return `gmailVerifierStatus: verified.gmailVerifierStatus` from the operator result;
+- preserve every existing validation and authority boundary;
+- add regression coverage proving the operator output exposes exactly
+  `verified_promotable` after both child evidence validators admit it;
+- do not add compatibility defaults or synthesize the status when either child omitted
+  or disagreed with the required contract.
+
+The existing CLI already serializes `...result`, so no CLI semantic change is required.
+
+No other existing file is authorized by this scope expansion.
