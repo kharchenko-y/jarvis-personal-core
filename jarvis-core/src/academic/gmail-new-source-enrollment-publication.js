@@ -1024,7 +1024,7 @@ function readPublicationManifest(manifestPath) {
     || value.createdAtUnix < 0) {
     publicationFailure("publication_manifest_invalid", "Enrollment publication manifest contract is invalid");
   }
-  for (const key of [
+  const pathKeys = [
     "sourcePath",
     "enrollmentCandidatePath",
     "enrollmentCandidateManifestPath",
@@ -1033,11 +1033,28 @@ function readPublicationManifest(manifestPath) {
     "publicationManifestPath",
     "originalArchivePath",
     "failedCandidatePath",
-  ]) {
-    normalizeAbsolutePath(value[key], `manifest.${key}`);
-  }
-  if (!samePath(value.publicationManifestPath, manifestPath)) {
+  ];
+  const normalizedPaths = Object.fromEntries(pathKeys.map((key) => [
+    key,
+    normalizeAbsolutePath(value[key], `manifest.${key}`),
+  ]));
+  if (!samePath(value.publicationManifestPath, manifestPath)
+    || !samePath(
+      value.originalArchivePath,
+      `${normalizedPaths.sourcePath}.pre-gmail-enrollment-publication-${value.createdAtUnix}`,
+    )
+    || !samePath(
+      value.failedCandidatePath,
+      `${normalizedPaths.sourcePath}.failed-gmail-enrollment-publication-${value.createdAtUnix}`,
+    )) {
     publicationFailure("publication_manifest_invalid", "Publication manifest path binding is invalid");
+  }
+  for (let i = 0; i < pathKeys.length; i += 1) {
+    for (let j = i + 1; j < pathKeys.length; j += 1) {
+      if (samePath(normalizedPaths[pathKeys[i]], normalizedPaths[pathKeys[j]])) {
+        publicationFailure("publication_manifest_invalid", "Publication manifest paths are not distinct");
+      }
+    }
   }
   return Object.freeze(value);
 }
