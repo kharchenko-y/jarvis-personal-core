@@ -396,3 +396,30 @@ Academic Refresh semantics.
 A credential minted under the old gmail.readonly-only scope set cannot satisfy the
 Provider Anchor and must not be reused for this recovery. Start a fresh recovery
 attempt with a new credential file and new sourceAccount.
+
+
+## 17. Live tokeninfo numeric-representation repair
+
+The second live Provider Identity Anchor attempt reached tokeninfo with the exact
+identity-bound scope set and failed closed with
+`gmail_provider_token_validity_incoherent`.
+
+Google's documented access-token tokeninfo response represents both `exp` and
+`expires_in` as decimal JSON strings. The original introspection adapter admitted
+only JavaScript numeric integers, making the live provider representation
+incompatible with the otherwise-valid proof.
+
+Main-HQ ratifies the narrow normalization repair:
+
+- admit either a non-negative safe integer or a bounded ASCII decimal string for
+  `exp` and `expires_in`;
+- normalize admitted decimal strings to integers before every existing expiry,
+  maximum-lifetime and coherence check;
+- reject signs, decimals, suffixes, whitespace, exponent notation, unsafe integers,
+  negatives and all other representations;
+- do not weaken the 7,200-second maximum or 120-second coherence tolerance;
+- do not persist or expose the raw tokeninfo payload.
+
+The existing V2 credential, preparation, anchor key and sourceAccount remain valid
+for retry because publication and staged Gmail acquisition have not occurred and
+the failed proof did not create an anchor artifact.
