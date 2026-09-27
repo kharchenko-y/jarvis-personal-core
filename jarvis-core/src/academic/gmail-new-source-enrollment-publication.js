@@ -308,9 +308,14 @@ export async function prepareGmailNewSourceEnrollmentPublication({
 
 export function verifyGmailNewSourceEnrollmentPublicationBase({
   publicationManifestPath,
+  ownerProof = null,
+  publicationBarrierId = null,
 } = {}) {
   const manifestPath = normalizeAbsolutePath(publicationManifestPath, "publicationManifestPath");
   const manifest = readPublicationManifest(manifestPath);
+  const access = publicationBarrierId === null
+    ? (ownerProof === null ? {} : { ownerProof })
+    : { ownerProof, publicationBarrierId };
   const source = verifySourceBase({
     dbPath: manifest.sourcePath,
     manifest: {
@@ -320,6 +325,7 @@ export function verifyGmailNewSourceEnrollmentPublicationBase({
     },
     instanceId: manifest.instanceId,
     newSourceAccount: manifest.newSourceAccount,
+    access,
   });
   return deepFreeze({
     version: GMAIL_NEW_SOURCE_ENROLLMENT_PUBLICATION_VERSION,
