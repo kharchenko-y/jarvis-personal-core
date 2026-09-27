@@ -672,6 +672,14 @@ function legacySnapshot(dbPath) {
                max_event_id, entity_count, commit_kind
         FROM scope_commit WHERE source_type = 'gmail' AND source_account = ? ORDER BY id
       `).all(LEGACY),
+      commitMembers: db.prepare(`
+        SELECT m.commit_id, m.entity_type, m.entity_key, m.content_hash, m.payload_json,
+               m.evidence_json, m.first_observed_at, m.last_event_id
+        FROM scope_commit_member m
+        JOIN scope_commit c ON c.id = m.commit_id
+        WHERE c.source_type = 'gmail' AND c.source_account = ?
+        ORDER BY m.commit_id, m.entity_type, m.entity_key
+      `).all(LEGACY),
     };
   } finally {
     db.close();
