@@ -33,6 +33,7 @@ try {
   process.stdout.write(`${JSON.stringify({
     event: "gmail_readonly_oauth_waiting_for_consent",
     readOnlyScope: "gmail.readonly",
+    identityScope: "openid",
     redirectOrigin: `http://127.0.0.1:${address.port}`,
     authorizationUrl,
     secretsPrinted: false,
@@ -63,6 +64,7 @@ try {
     connectionId: written.connectionId,
     credentialFile: written.filePath,
     readOnlyScope: "gmail.readonly",
+    identityScope: "openid",
     refreshTokenStored: true,
     accessTokenStored: false,
     secretsPrinted: false,
@@ -203,7 +205,8 @@ function safeErrorMessage(error) {
     ["authorization_exchange_failed", "Google OAuth authorization exchange failed"],
     ["missing_refresh_token", "Google OAuth returned no refresh token"],
     ["scope_not_granted", "gmail.readonly scope was not granted"],
-    ["scope_not_read_only", "Google OAuth returned a scope broader than gmail.readonly"],
+    ["identity_scope_not_granted", "openid identity scope was not granted"],
+    ["scope_not_read_only", "Google OAuth returned a scope outside the identity-bound Gmail read-only set"],
     ["network_error", "Could not reach Google OAuth"],
     ["timeout", "Google OAuth request timed out"],
   ]);
