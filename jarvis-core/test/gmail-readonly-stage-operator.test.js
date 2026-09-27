@@ -144,6 +144,7 @@ test("prepared stage gate runs one staged-live flow then independent verifier wi
     assert.equal(result.databaseIntegrity, "ok");
     assert.equal(result.schemaVersion, 3);
     assert.equal(result.activeLocks, 0);
+    assert.equal(result.gmailVerifierStatus, "verified_promotable");
     assert.equal(result.receiptCount, 1);
     assert.equal(result.healthCount, 1);
     assert.equal(result.zeroMatchingMessages, false);
@@ -180,6 +181,27 @@ test("zero-message staged flow remains verified bounded evidence without absence
     assert.equal(result.scopeComplete, true);
     assert.equal(result.absenceClaimAllowed, false);
     assert.equal(result.teamsAbsenceClaimAllowed, false);
+  });
+});
+
+test("operator gate rejects missing verifier gmailVerifierStatus without changing authority fields", async () => {
+  await withPreparedStage(async ({ sourcePath, stagePath, envFile }) => {
+    const sourceBefore = createHash("sha256").update(await readFile(sourcePath)).digest("hex");
+    await assert.rejects(
+      () => executePreparedGmailReadonlyStageGate({
+        stagePath,
+        envFile,
+        executeLive: liveExecutor(),
+        executeVerifier: async (args) => {
+          const value = { ...(await verifierExecutor()(args)) };
+          delete value.gmailVerifierStatus;
+          return value;
+        },
+      }),
+      (error) => error.code === "gmail_stage_verifier_evidence_invalid",
+    );
+    const sourceAfter = createHash("sha256").update(await readFile(sourcePath)).digest("hex");
+    assert.equal(sourceAfter, sourceBefore);
   });
 });
 
