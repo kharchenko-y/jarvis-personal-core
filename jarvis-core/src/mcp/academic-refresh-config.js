@@ -4,6 +4,7 @@ import { ACADEMIC_REFRESH_MCP_LIMITS } from "./academic-refresh-contract.js";
 
 const GENERIC_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const GMAIL_ACCOUNT = /^gmail\.[a-f0-9]{24}$/;
+const GMAIL_LOGICAL_SOURCE_ID = /^gsrc\.[a-f0-9]{32}$/;
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STORE_ROLES = new Set(["production", "staging", "development", "test"]);
 const MODES = new Set(["bound", "disabled"]);
@@ -39,7 +40,10 @@ export function loadAcademicRefreshMcpConfig(env = process.env) {
   const calendarMode = mode(env.ACADEMIC_REFRESH_CALENDAR_MODE);
   const calendarAccount = optionalModeAccount(calendarMode, env.ACADEMIC_REFRESH_CALENDAR_ACCOUNT, GENERIC_ACCOUNT);
   const gmailMode = mode(env.ACADEMIC_REFRESH_GMAIL_MODE);
-  const gmailAccount = optionalModeAccount(gmailMode, env.ACADEMIC_REFRESH_GMAIL_ACCOUNT, GMAIL_ACCOUNT);
+  const gmailBinding = parseGmailBinding(gmailMode, env);
+  const gmailLogicalSourceId = gmailBinding.logicalSourceId;
+  const gmailBindingRevision = gmailBinding.bindingRevision;
+  const gmailAccount = gmailBinding.sourceAccount;
 
   const mcpKey = boundedString(env.ACADEMIC_REFRESH_MCP_KEY,
     ACADEMIC_REFRESH_MCP_LIMITS.minBearerUtf8Bytes,
@@ -64,7 +68,7 @@ export function loadAcademicRefreshMcpConfig(env = process.env) {
     .update(JSON.stringify([
       ["moodle", "bound", moodleAccount],
       ["calendar", calendarMode, calendarAccount],
-      ["gmail", gmailMode, gmailAccount],
+      ["gmail", gmailMode, gmailLogicalSourceId, gmailBindingRevision, gmailAccount],
     ]))
     .digest("hex")
     .slice(0, 24);
@@ -75,6 +79,8 @@ export function loadAcademicRefreshMcpConfig(env = process.env) {
     calendarMode,
     calendarAccount,
     gmailMode,
+    gmailLogicalSourceId,
+    gmailBindingRevision,
     gmailAccount,
     mcpKey,
     allowedHosts,
@@ -94,6 +100,8 @@ export function workerRuntimeConfig(config) {
     calendarMode: config.calendarMode,
     calendarAccount: config.calendarAccount,
     gmailMode: config.gmailMode,
+    gmailLogicalSourceId: config.gmailLogicalSourceId,
+    gmailBindingRevision: config.gmailBindingRevision,
     gmailAccount: config.gmailAccount,
     storeRole: config.storeRole,
     runningSha: config.runningSha,
@@ -128,6 +136,36 @@ function validAuthorityHostname(host) {
 function mode(value) {
   if (typeof value !== "string" || !MODES.has(value)) fail("mcp_configuration_invalid");
   return value;
+}
+
+function parseGmailBinding(sourceMode, env) {
+  const logicalSourceId = env.ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID;
+  const bindingRevision = env.ACADEMIC_REFRESH_GMAIL_BINDING_REVISION;
+  const sourceAccount = env.ACADEMIC_REFRESH_GMAIL_ACCOUNT;
+
+  if (sourceMode === "disabled") {
+    if (nonEmpty(logicalSourceId) || nonEmpty(bindingRevision) || nonEmpty(sourceAccount)) {
+      fail("source_binding_invalid");
+    }
+    return Object.freeze({
+      logicalSourceId: null,
+      bindingRevision: null,
+      sourceAccount: null,
+    });
+  }
+
+  if (typeof logicalSourceId !== "string"
+    || !GMAIL_LOGICAL_SOURCE_ID.test(logicalSourceId)
+    || Buffer.byteLength(logicalSourceId, "utf8") > 256) {
+    fail("source_binding_invalid");
+  }
+  const revision = integerInRange(bindingRevision, 1, 65_535);
+  const accountValue = account(sourceAccount, GMAIL_ACCOUNT);
+  return Object.freeze({
+    logicalSourceId,
+    bindingRevision: revision,
+    sourceAccount: accountValue,
+  });
 }
 
 function optionalModeAccount(sourceMode, value, regex) {
