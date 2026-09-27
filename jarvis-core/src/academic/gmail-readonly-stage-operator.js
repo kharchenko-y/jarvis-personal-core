@@ -85,6 +85,7 @@ export async function executePreparedGmailReadonlyStageGate({
     databaseIntegrity: "ok",
     schemaVersion: 3,
     activeLocks: 0,
+    gmailVerifierStatus: verified.gmailVerifierStatus,
     checkpointPresent: true,
     checkpointValid: true,
     queryContractBound: true,
