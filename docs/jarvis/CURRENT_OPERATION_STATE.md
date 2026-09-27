@@ -27,11 +27,17 @@ This checkpoint supersedes older task-status statements below when they conflict
 - Local Windows checkout was synchronized to exact main `58ed9709...`; only the `Jarvis Academic Refresh MCP` task was restarted; `/healthz` returned healthy.
 - Secure MCP Tunnel profile `jarvis-academic-refresh` was restored and a real ChatGPT `jarvis_academic_refresh` call returned `kind=academic_refresh`, `outcome=success`.
 - The former `morning_payload_json_limit_exceeded` production blocker did not recur.
-- The successful read performed **no provider acquisition** and **no World State mutation**. Current source coverage is still partial/stale: Moodle, Calendar and Gmail are all `stale_verified / expired`, with no fresh verified source.
-- Provider recovery/freshness is therefore the active operational concern. It is a separate explicit live-operation boundary.
-- The Secure MCP Tunnel daemon is currently a manually started runtime process; persistent tunnel autostart is not yet established by repository proof.
+- The earlier E2E read performed **no provider acquisition** and **no World State mutation**; it truthfully reported stale/expired sources at that time.
+- Later on 2026-09-27, bounded recovery verified Calendar credentials and Moodle provider access, then completed one coordinated Moodle + Calendar production refresh with Gmail explicitly skipped: `status=completed`, `recoveryRequired=false`, Moodle `verified/generation_advance`, Calendar `verified/publication_complete`, replay matched, ownership cleared, lease count 0, provider/external writes false.
+- The local `Jarvis Academic Refresh MCP` service was restored and re-verified healthy on `127.0.0.1:8765`.
+- A post-refresh real ChatGPT `jarvis_academic_refresh` call returned `outcome=success` and current `fresh_verified / fresh` state for Moodle, Calendar and Gmail. Coverage remains **partial**; fresh does not mean complete.
+- Moodle still reports bounded limitations `capability_unavailable` and `runtime_capability_denied`; Gmail remains health-only with semantic content unavailable/unauthorized.
+- The provider-freshness recovery episode is therefore **closed**. The authoritative ACQ-1 two-cycle proof remains a separate unproven milestone.
+- The Secure MCP Tunnel daemon persistent autostart remains separate future operational hardening unless proven elsewhere.
 
-Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+Proofs:
+- `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+- `docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
 
 It contains:
 
@@ -229,24 +235,25 @@ Issue #23 remains open because its acceptance criteria also request practical ne
 GitHub is persistent project memory; chats are disposable workspaces.
 
 - `primary-development` / Main HQ — ACQ-1A/1B foundations, proof telemetry/failure preservation, Gmail rebootstrap and Academic Refresh payload-bound correction are integrated; final architecture/integration/merge authority remains with HQ.
-- `Jarvis Control Room 2` — operational recovery surface for the next provider-freshness work: Calendar credential recovery, Gmail explicit rebootstrap, supervised source acquisition/promotion and later ACQ-1 proof only under explicit authorization.
+- `Jarvis Control Room 2` — the 2026-09-27 provider-freshness recovery handoff is closed by the recovery-closeout proof. Future live provider work remains operator-gated; the authoritative ACQ-1 two-cycle proof is still separate.
 - `reliability-lab` / DEV LAB — returns narrowly scoped reliability packages to Main HQ; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection remain non-merge authority.
 
 ## Next substantive work
 
-**Academic Refresh MCP transport and bounded production read-side materialization are now end-to-end proven from ChatGPT. The active problem is provider freshness/recovery, not MCP transport.**
+**Academic Refresh transport, bounded read-side materialization, and the 2026-09-27 provider-freshness recovery are now proven end-to-end. Current admitted Moodle, Calendar and Gmail health/freshness is fresh verified, while semantic/permission coverage remains deliberately partial.**
 
 Current safe sequence:
 
 1. keep parent/runtime defaults `halt + network=false` outside named provider operations;
-2. re-check Google Calendar credential health with the minimum bounded auth probe: the 2026-09-23 attempt failed on an expired/revoked refresh token, while the later 2026-09-25 proof recorded Calendar verification; recover credentials only if the current health probe fails;
-3. use the integrated explicit Gmail query-contract rebootstrap path before accepting the changed Teams sender-routing query as the production checkpoint contract;
-4. run only explicitly authorized bounded Moodle/Calendar/Gmail acquisitions and verified production promotion/publication paths;
-5. re-read Academic Refresh to prove refreshed admitted state;
-6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization.
+2. do not repeat provider recovery merely to refresh proof while current state is fresh;
+3. investigate retained data-quality/conflict signals without silently correcting provider facts — first known example: Moodle `3rd Self-reflection until 21st of December` surfaced with `timing=overdue_open` and `sourceConflictPresent=true`;
+4. characterize Moodle `capability_unavailable` / `runtime_capability_denied` as coverage limitations, not empty data;
+5. keep Gmail semantic content unavailable/unauthorized until a separately reviewed semantic gate exists;
+6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization and without automatic retry;
+7. separately harden Secure MCP Tunnel persistent autostart if still desired.
 
-Do not infer provider freshness from the successful MCP read. Do not silently rebootstrap Gmail inside ACQ-1. Do not retry live provider operations automatically after failure.
+Do not infer completeness from freshness. Do not turn source conflicts into guessed corrections. Do not silently expand OAuth, semantic Gmail, provider-write, World-State-write, model-action, scheduler, notification or global-absence authority.
 
 ## Authority state
 
