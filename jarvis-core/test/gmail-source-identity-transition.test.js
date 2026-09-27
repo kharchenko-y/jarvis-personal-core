@@ -374,7 +374,7 @@ function anchor(sourceAccount, index) {
   return {
     version: "gmail-provider-identity-anchor-v1",
     proofMethodVersion: "provider-proof-v1",
-    subjectDigest: digest(index),
+    subjectDigest: subjectDigest(index),
     anchorKeyId: `anchor-key.${hex(index, 8)}`,
     sourceAccount,
     clientBindingId: digest(10_000 + index),
@@ -391,6 +391,10 @@ function logical(index) {
 
 function source(index) {
   return `gmail.${hex(index, 24)}`;
+}
+
+function subjectDigest(index) {
+  return `hmac-sha256:${hex(index, 64)}`;
 }
 
 function digest(index) {
