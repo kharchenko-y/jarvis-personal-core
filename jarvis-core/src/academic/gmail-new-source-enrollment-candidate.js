@@ -78,6 +78,7 @@ export async function prepareGmailNewSourceEnrollmentCandidateBase({
     instanceId,
   });
   const sourceSequenceState = inspectGmailEnrollmentSequenceGapState(source);
+  assertCanonicalZeroSequenceState(sourceSequenceState);
 
   await prepareGmailReadonlyStage({
     sourcePath: source,
@@ -526,6 +527,7 @@ function recheckProductionBase(sourcePath, preparation, {
       "Production World State changed after enrollment staging",
     );
   }
+  assertCanonicalZeroSequenceState(inspectGmailEnrollmentSequenceGapState(sourcePath));
   if (inspectGmailSourceDurableState(sourcePath, {
     sourceAccount: newSourceAccount,
   }).fresh !== true) {
@@ -635,11 +637,17 @@ function assertSequenceGapsUnchanged(dbPath, expected) {
     }
     throw cause;
   }
-  if (actual.observationEvent.gap !== expected.observationEvent
-    || actual.scopeCommit.gap !== expected.scopeCommit) {
+  assertCanonicalZeroSequenceState(actual);
+}
+
+function assertCanonicalZeroSequenceState(value) {
+  if (!value
+    || typeof value !== "object"
+    || value.observationEvent?.gap !== 0
+    || value.scopeCommit?.gap !== 0) {
     throw failure(
       "gmail_enrollment_sequence_state_changed",
-      "Enrollment candidate AUTOINCREMENT sequence gaps changed",
+      "Enrollment AUTOINCREMENT sequence gaps must be zero",
     );
   }
 }
@@ -649,10 +657,8 @@ function isSequenceGapEvidence(value) {
     && typeof value === "object"
     && !Array.isArray(value)
     && Object.keys(value).length === 2
-    && Number.isSafeInteger(value.observationEvent)
-    && value.observationEvent >= 0
-    && Number.isSafeInteger(value.scopeCommit)
-    && value.scopeCommit >= 0;
+    && value.observationEvent === 0
+    && value.scopeCommit === 0;
 }
 
 function assertPromotableGmail(proof) {
