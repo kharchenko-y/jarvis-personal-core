@@ -256,7 +256,10 @@ test("pre-apply source or install candidate drift blocks before rename", async (
       publicationBarrierId: barrier.barrierId,
     }));
     assert.equal(fs.existsSync(ctx.sourcePath), true);
-    assert.equal(verifyReplay(ctx.sourcePath).actualDigest, ctx.sourceReplayDigest);
+    assert.equal(verifyReplay(ctx.sourcePath, {
+      ownerProof: ownership.ownerProof,
+      publicationBarrierId: barrier.barrierId,
+    }).actualDigest, ctx.sourceReplayDigest);
   });
 });
 
