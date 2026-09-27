@@ -26,7 +26,7 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 - ACQ-1B source binding merged: PR #93 / `d88dfdb89be20a0a77ecac5b91829e40a998c5eb`
 - ACQ-1 proof telemetry merged: PR #94 / `ba25aac2b92fddb3149091e7bd1b8b507dcd1215`
 - ACQ-1 CLI linkage fix merged: PR #95 / `60878860212f3ca5d9f834b6c27cc8f1563aaf7d`
-- ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef5ef0db`
+- ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef9845df68`
 - Gmail query-contract rebootstrap merged: PR #99 / `885c616821cc7192efab8320b1d5c0ce7037fe13`
 - Academic Refresh capability-bound fix merged: PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
 - current docs/continuity branch: `docs/academic-refresh-e2e-continuity-2026-09-27`
