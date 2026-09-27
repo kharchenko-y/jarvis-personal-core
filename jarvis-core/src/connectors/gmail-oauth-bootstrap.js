@@ -6,6 +6,9 @@ import {
 } from "./google-oauth-bootstrap.js";
 
 export const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+export const GOOGLE_OPENID_SCOPE = "openid";
+export const GMAIL_IDENTITY_BOUND_SCOPE_SET = Object.freeze([GMAIL_READONLY_SCOPE, GOOGLE_OPENID_SCOPE]);
+const GMAIL_IDENTITY_BOUND_SCOPE_STRING = GMAIL_IDENTITY_BOUND_SCOPE_SET.join(" ");
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
@@ -40,7 +43,7 @@ export function buildGmailReadonlyAuthorizationUrl({ clientId, redirectUri, stat
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", GMAIL_READONLY_SCOPE);
+  url.searchParams.set("scope", GMAIL_IDENTITY_BOUND_SCOPE_STRING);
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
   url.searchParams.set("state", state);
@@ -118,20 +121,24 @@ export async function exchangeGmailAuthorizationCode({
 
   const returnedScopes = typeof payload?.scope === "string"
     ? payload.scope.split(/\s+/).filter(Boolean)
-    : [GMAIL_READONLY_SCOPE];
-  if (!returnedScopes.includes(GMAIL_READONLY_SCOPE)) {
+    : [...GMAIL_IDENTITY_BOUND_SCOPE_SET];
+  const returnedScopeSet = new Set(returnedScopes);
+  if (!returnedScopeSet.has(GMAIL_READONLY_SCOPE)) {
     throw new GmailOAuthBootstrapError("Google OAuth response does not include gmail.readonly scope", "scope_not_granted");
   }
-  const unexpectedScopes = returnedScopes.filter((scope) => scope !== GMAIL_READONLY_SCOPE);
-  if (unexpectedScopes.length > 0) {
-    throw new GmailOAuthBootstrapError("Google OAuth returned scopes broader than gmail.readonly", "scope_not_read_only");
+  if (!returnedScopeSet.has(GOOGLE_OPENID_SCOPE)) {
+    throw new GmailOAuthBootstrapError("Google OAuth response does not include openid identity scope", "identity_scope_not_granted");
+  }
+  const unexpectedScopes = returnedScopes.filter((scope) => !GMAIL_IDENTITY_BOUND_SCOPE_SET.includes(scope));
+  if (unexpectedScopes.length > 0 || returnedScopeSet.size !== GMAIL_IDENTITY_BOUND_SCOPE_SET.length) {
+    throw new GmailOAuthBootstrapError("Google OAuth returned scopes outside the identity-bound Gmail read-only set", "scope_not_read_only");
   }
 
   return Object.freeze({
     refreshToken,
     accessToken,
     expiresIn: Number.isFinite(Number(payload.expires_in)) ? Number(payload.expires_in) : null,
-    scope: GMAIL_READONLY_SCOPE,
+    scope: GMAIL_IDENTITY_BOUND_SCOPE_STRING,
   });
 }
 
