@@ -172,7 +172,7 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 
 - operational recovery surface, not a second architecture authority;
 - current task family: provider freshness/recovery;
-- first dependencies: Calendar credential recovery and Gmail explicit query-contract rebootstrap;
+- first dependencies: Calendar credential-health recheck/recovery-if-needed and Gmail explicit query-contract rebootstrap;
 - after those, bounded provider acquisition/promotion may proceed only with explicit live-operation authorization;
 - authoritative ACQ-1 two-cycle live proof remains separately authorized and must not auto-retry;
 - may consume Main-HQ handoffs and exact repository state but must not weaken source-specific gates.
@@ -198,7 +198,7 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 ## Integration queue
 
 1. docs-only reconciliation for the 2026-09-27 Academic Refresh E2E milestone;
-2. Calendar credential recovery — explicit operator/provider operation, not implied by docs integration;
+2. Calendar credential-health recheck, with recovery only if unhealthy — explicit operator/provider operation, not implied by docs integration;
 3. Gmail query-contract rebootstrap using the integrated explicit gate;
 4. bounded source acquisition and verified promotion/publication after explicit authorization;
 5. Academic Refresh read-only verification of refreshed admitted state;
