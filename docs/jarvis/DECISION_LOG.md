@@ -195,3 +195,18 @@ Date basis: `Europe/Vilnius`.
 - **Authority:** No provider acquisition, OAuth expansion, World State mutation, external write, semantic Gmail, absence, LLM/model or scheduler authority is granted by this exception.
 - **Proof:** `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
 - **Reversibility:** The exception is a single closed finite policy entry and can be tightened or versioned later if the capability representation is redesigned.
+
+
+## ADR-019 — Gmail logical identity is distinct from credential-instance identity
+
+- **Status:** Accepted for offline foundation implementation
+- **Date:** 2026-09-27
+- **Context:** Gmail `sourceAccount` is intentionally derived from `connectionId + clientId + exact refreshToken`. OAuth credential replacement therefore produces a different physical source identity. Existing durable state cannot safely be inherited by operator intent or matching local configuration alone.
+- **Decision:** Preserve the existing credential-bound `sourceAccount` contract and introduce a separate non-secret `logicalSourceId` plus monotonic `bindingRevision` for explicitly enrolled Gmail logical sources. A credential generation may join a logical lineage only when trusted provider identity proof exists. Legacy replacement without continuity proof is retirement/configuration history, not lineage.
+- **Enrollment rule:** No trusted provider identity anchor -> no active production enrollment in v1.
+- **Storage rule:** Represent the bounded Gmail source identity registry as a normal replayable `jarvis_control / <instance> / gmail_source_identity_registry` complete-scope World State projection rather than a mutable sidecar or silent schema authority.
+- **Historical-state rule:** New independent enrollment inherits no checkpoint, health, query bootstrap provenance or receipts from an unproven legacy source. Historical provider facts remain under their original `sourceAccount`.
+- **Consumer rule:** Future Academic Refresh admission must bind the exact active tuple `(logicalSourceId, bindingRevision, sourceAccount)` and fail closed on retired/superseded or stale configuration.
+- **Authority:** This ADR grants no OAuth, provider network, Gmail write, semantic Teams, absence, external-write, model, scheduler or notification authority.
+- **Specification:** `docs/jarvis/GMAIL_SOURCE_IDENTITY_FOUNDATION_V1.md`
+- **Reversibility:** The logical registry is versioned and bounded. Weakening credential-instance binding or merging unrelated lineages requires a new explicit ADR and migration proof.
