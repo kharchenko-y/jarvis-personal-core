@@ -166,6 +166,32 @@ test("prepared stage gate runs one staged-live flow then independent verifier wi
   });
 });
 
+test("operator binds offline verifier to the exact live Gmail source account", async () => {
+  await withPreparedStage(async ({ stagePath, envFile }) => {
+    let verifierSourceAccount = null;
+    const result = await executePreparedGmailReadonlyStageGate({
+      stagePath,
+      envFile,
+      executeLive: liveExecutor({ zero: true }),
+      executeVerifier: async ({ stagePath: verifierStagePath, manifestPath, sourceAccount }) => {
+        verifierSourceAccount = sourceAccount;
+        return {
+          ...verifyGmailReadonlyStageAfterExecution({
+            stagePath: verifierStagePath,
+            manifestPath,
+            account: sourceAccount,
+          }),
+          sourceAccount,
+        };
+      },
+    });
+
+    assert.equal(verifierSourceAccount, ACCOUNT);
+    assert.equal(result.sourceAccount, ACCOUNT);
+    assert.equal(result.status, "verified_stage_evidence");
+  });
+});
+
 test("zero-message staged flow remains verified bounded evidence without absence authority", async () => {
   await withPreparedStage(async ({ stagePath, envFile }) => {
     const result = await executePreparedGmailReadonlyStageGate({
