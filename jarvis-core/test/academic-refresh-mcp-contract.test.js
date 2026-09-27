@@ -13,6 +13,7 @@ import {
   AcademicRefreshMcpConfigurationError,
   loadAcademicRefreshMcpConfig,
   parseAllowedHosts,
+  workerRuntimeConfig,
 } from "../src/mcp/academic-refresh-config.js";
 
 function config(overrides = {}) {
@@ -205,24 +206,109 @@ test("startup requires explicit Calendar/Gmail mode declarations", () => {
     error instanceof AcademicRefreshMcpConfigurationError && error.code === "mcp_configuration_invalid");
 });
 
-test("bound/disabled modes enforce exact non-secret account contract", () => {
+test("bound/disabled modes enforce exact non-secret Gmail registry tuple", () => {
   const bound = baseEnv();
   bound.ACADEMIC_REFRESH_CALENDAR_MODE = "bound";
   bound.ACADEMIC_REFRESH_CALENDAR_ACCOUNT = "calendar.primary";
   bound.ACADEMIC_REFRESH_GMAIL_MODE = "bound";
+  bound.ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID = "gsrc.11111111111111111111111111111111";
+  bound.ACADEMIC_REFRESH_GMAIL_BINDING_REVISION = "1";
   bound.ACADEMIC_REFRESH_GMAIL_ACCOUNT = "gmail.0123456789abcdef01234567";
   const parsed = loadAcademicRefreshMcpConfig(bound);
   assert.equal(parsed.calendarAccount, "calendar.primary");
+  assert.equal(parsed.gmailLogicalSourceId, "gsrc.11111111111111111111111111111111");
+  assert.equal(parsed.gmailBindingRevision, 1);
   assert.equal(parsed.gmailAccount, "gmail.0123456789abcdef01234567");
+  assert.deepEqual(workerRuntimeConfig(parsed), {
+    dbPath: parsed.dbPath,
+    moodleAccount: parsed.moodleAccount,
+    calendarMode: parsed.calendarMode,
+    calendarAccount: parsed.calendarAccount,
+    gmailMode: "bound",
+    gmailLogicalSourceId: parsed.gmailLogicalSourceId,
+    gmailBindingRevision: 1,
+    gmailAccount: parsed.gmailAccount,
+    storeRole: parsed.storeRole,
+    runningSha: parsed.runningSha,
+    instanceId: parsed.instanceId,
+    bindingSetId: parsed.bindingSetId,
+    horizonDays: 14,
+  });
 
-  const disabledConflict = baseEnv();
-  disabledConflict.ACADEMIC_REFRESH_GMAIL_ACCOUNT = "gmail.0123456789abcdef01234567";
-  assert.throws(() => loadAcademicRefreshMcpConfig(disabledConflict), (error) => error.code === "source_binding_invalid");
+  for (const key of [
+    "ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID",
+    "ACADEMIC_REFRESH_GMAIL_BINDING_REVISION",
+    "ACADEMIC_REFRESH_GMAIL_ACCOUNT",
+  ]) {
+    const disabledConflict = baseEnv();
+    disabledConflict[key] = key.endsWith("REVISION") ? "1"
+      : key.endsWith("ACCOUNT") ? "gmail.0123456789abcdef01234567"
+        : "gsrc.11111111111111111111111111111111";
+    assert.throws(
+      () => loadAcademicRefreshMcpConfig(disabledConflict),
+      (error) => error.code === "source_binding_invalid",
+    );
+  }
 
   const aliasInstead = baseEnv();
   aliasInstead.ACADEMIC_REFRESH_GMAIL_MODE = "bound";
   aliasInstead.GMAIL_READONLY_CONNECTION_ID = "local-alias";
   assert.throws(() => loadAcademicRefreshMcpConfig(aliasInstead), (error) => error.code === "source_binding_invalid");
+});
+
+test("bound Gmail rejects missing or malformed tuple components", () => {
+  const valid = () => ({
+    ...baseEnv(),
+    ACADEMIC_REFRESH_GMAIL_MODE: "bound",
+    ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID: "gsrc.11111111111111111111111111111111",
+    ACADEMIC_REFRESH_GMAIL_BINDING_REVISION: "1",
+    ACADEMIC_REFRESH_GMAIL_ACCOUNT: "gmail.0123456789abcdef01234567",
+  });
+
+  for (const mutate of [
+    (env) => { delete env.ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID; },
+    (env) => { env.ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID = "gsrc.INVALID"; },
+    (env) => { delete env.ACADEMIC_REFRESH_GMAIL_BINDING_REVISION; },
+    (env) => { env.ACADEMIC_REFRESH_GMAIL_BINDING_REVISION = "0"; },
+    (env) => { env.ACADEMIC_REFRESH_GMAIL_BINDING_REVISION = "65536"; },
+    (env) => { env.ACADEMIC_REFRESH_GMAIL_BINDING_REVISION = "1.5"; },
+    (env) => { delete env.ACADEMIC_REFRESH_GMAIL_ACCOUNT; },
+  ]) {
+    const env = valid();
+    mutate(env);
+    assert.throws(
+      () => loadAcademicRefreshMcpConfig(env),
+      (error) => error instanceof AcademicRefreshMcpConfigurationError
+        && ["source_binding_invalid", "mcp_configuration_invalid"].includes(error.code),
+    );
+  }
+});
+
+test("Gmail bindingSetId includes every tuple component and exposes no provider secrets", () => {
+  const make = (overrides = {}) => loadAcademicRefreshMcpConfig({
+    ...baseEnv(),
+    ACADEMIC_REFRESH_GMAIL_MODE: "bound",
+    ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID: "gsrc.11111111111111111111111111111111",
+    ACADEMIC_REFRESH_GMAIL_BINDING_REVISION: "1",
+    ACADEMIC_REFRESH_GMAIL_ACCOUNT: "gmail.0123456789abcdef01234567",
+    ...overrides,
+  });
+  const base = make();
+  const logical = make({
+    ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID: "gsrc.22222222222222222222222222222222",
+  });
+  const revision = make({ ACADEMIC_REFRESH_GMAIL_BINDING_REVISION: "2" });
+  const accountValue = make({
+    ACADEMIC_REFRESH_GMAIL_ACCOUNT: "gmail.89abcdef0123456789abcdef",
+  });
+  assert.notEqual(base.bindingSetId, logical.bindingSetId);
+  assert.notEqual(base.bindingSetId, revision.bindingSetId);
+  assert.notEqual(base.bindingSetId, accountValue.bindingSetId);
+
+  const encoded = JSON.stringify(base);
+  for (const forbidden of ["accessToken", "refreshToken", "clientSecret", "providerAnchor"]) {
+    assert.equal(encoded.includes(forbidden), false);
+  }
 });
 
 test("startup rejects provider credentials, network mode and write authority", () => {
