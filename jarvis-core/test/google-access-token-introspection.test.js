@@ -9,6 +9,8 @@ const NOW = 1_800_000_000;
 const ACCESS_TOKEN = "ACCESS_TOKEN_CANARY_123456789";
 const CLIENT_ID = "client-id.apps.googleusercontent.com";
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const OPENID = "openid";
+const IDENTITY_BOUND_SCOPE = `${OPENID} ${SCOPE}`;
 
 test("tokeninfo transport uses exact POST Bearer request with no token in URL or body", async () => {
   let observed = null;
@@ -196,17 +198,18 @@ test("timeout failures map safely", async () => {
   assert.equal(error.code, "gmail_provider_identity_timeout");
 });
 
-test("exact Gmail readonly scope is admitted", async () => {
-  const result = await introspect(validPayload({ scope: SCOPE }));
-  assert.deepEqual(result.scopeSet, [SCOPE]);
+test("exact Gmail readonly + openid scope set is admitted", async () => {
+  const result = await introspect(validPayload({ scope: IDENTITY_BOUND_SCOPE }));
+  assert.deepEqual(result.scopeSet, [SCOPE, OPENID]);
 });
 
 test("missing, broader, different, and duplicate scopes fail closed", async () => {
   for (const scope of [
     undefined,
-    `${SCOPE} openid`,
-    "https://www.googleapis.com/auth/gmail.modify",
-    `${SCOPE} ${SCOPE}`,
+    SCOPE,
+    OPENID,
+    `${IDENTITY_BOUND_SCOPE} https://www.googleapis.com/auth/gmail.modify`,
+    `${SCOPE} ${OPENID} ${OPENID}`,
   ]) {
     const payload = validPayload();
     if (scope === undefined) delete payload.scope;
@@ -357,7 +360,7 @@ async function withStatus(status) {
 function validPayload(patch = {}) {
   return {
     sub: "provider-subject-123",
-    scope: SCOPE,
+    scope: IDENTITY_BOUND_SCOPE,
     azp: CLIENT_ID,
     aud: CLIENT_ID,
     exp: NOW + 3_600,
