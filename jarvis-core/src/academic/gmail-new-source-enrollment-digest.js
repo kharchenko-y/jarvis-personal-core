@@ -93,7 +93,7 @@ export function inspectGmailSourceDurableState(dbPath, {
       counts,
     });
   });
-
+}
 
 export function inspectGmailEnrollmentNewSourceFootprint(dbPath, {
   sourceAccount,
@@ -206,7 +206,6 @@ export function inspectGmailEnrollmentSequenceGapState(dbPath) {
       scopeCommit,
     });
   });
-}
 }
 
 function readUnaffectedSnapshot(db, { newSourceAccount, instanceId }) {
