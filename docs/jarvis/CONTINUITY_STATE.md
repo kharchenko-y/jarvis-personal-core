@@ -4,7 +4,7 @@
 project: Jarvis
 updated_at: 2026-09-27
 phase: Phase 3 academic shadow / maximum-context expansion
-status: academic_refresh_chatgpt_e2e_proven_provider_freshness_recovery_next
+status: academic_refresh_provider_recovery_closed_fresh_partial
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
@@ -197,7 +197,8 @@ integrated_packages:
 
 production_world_state:
   canonical_database: smoke-fallback.sqlite
-  latest_known_replay_digest: 93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd
+  latest_known_replay_digest: not_pinned_after_2026_09_27_provider_refresh
+  latest_replay_verification: matched_after_provider_refresh
   schema_version: 3
   integrity: ok
   active_locks: 0
@@ -297,7 +298,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: academic_refresh_e2e_proven_provider_recovery_next
+    state: academic_refresh_provider_recovery_closed_fresh_partial
     final_merge_order_authority: true
   rds3:
     integration_pr: 67
@@ -331,30 +332,28 @@ verification_policy:
   - RDS3 reasoning projection does not create truth/action/LLM authority.
 
 pending_independent_work:
-  - Calendar_credential_recovery_after_expired_or_revoked_refresh_token
-  - Gmail_explicit_query_contract_rebootstrap
-  - explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
   - authoritative_ACQ_1_two_cycle_live_proof_separately_authorized
   - Academic_Refresh_secure_tunnel_persistent_autostart_hardening
+  - Moodle_source_conflict_data_quality_investigation
+  - Moodle_partial_coverage_capability_runtime_denied_characterization
   - manual_commitment_local_apply
   - Teams_missed_activity_one_message_live_semantic_proof
   - Teams_M365_coverage_expansion
   - branch_protection_issue_23_negative_test_evidence
   - future_bounded_semantic_email_live_gate_not_yet_authorized
-
 next_sequence:
   - live_sync_current_main_before_substantial_work
-  - verify_clean_local_tree_and_production_safety_state
-  - recheck_Calendar_credential_health_with_minimum_bounded_probe_and_recover_only_if_unhealthy
-  - run_explicit_Gmail_query_contract_rebootstrap_only_through_integrated_gate
-  - run_only_explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
-  - verify_refreshed_admitted_state_through_academic_refresh_read_side
+  - preserve_current_fresh_verified_provider_state_without_unnecessary_repeat_reads
+  - investigate_retained_Moodle_source_conflict_without_silent_correction
+  - characterize_Moodle_capability_unavailable_and_runtime_capability_denied_as_partial_coverage
+  - keep_Gmail_health_only_until_separately_authorized_semantic_gate
   - run_authoritative_ACQ_1_two_cycle_proof_only_with_separate_explicit_authorization
+  - harden_secure_tunnel_persistent_autostart_separately_if_still_desired
   - preserve_local_read_side_without_provider_credentials_or_write_authority
   - do_not_expand_provider_OAuth_World_State_write_semantic_Gmail_or_LLM_authority_without_explicit_gate
-
 latest_checkpoint_2026_09_27:
-  canonical_main: 58ed9709f7fc689ecf28651a5d31d57b1cedc2cc
+  canonical_main_at_provider_recovery_start: 0acefd42402d76e523279bdfa033469bba7e62a7
+  latest_substantive_runtime_process_baseline: 58ed9709f7fc689ecf28651a5d31d57b1cedc2cc
   integrated_chain:
     acq1a_world_state_ownership_pr87: 868e7a379e36fc09192d3050f02bd022fc15c570
     acq1b_coordinator_pr92: 237b287247d7de42fba7e319fca402305ca141dd
@@ -395,16 +394,29 @@ latest_checkpoint_2026_09_27:
     proof: docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md
   current_source_health:
     coverage: partial
-    fresh_verified_sources: []
-    moodle: stale_verified_expired
-    calendar: stale_verified_expired
-    gmail: stale_verified_expired
-    gmail_semantic_content: unavailable_unauthorized
+    fresh_verified_sources: [moodle, calendar, gmail]
+    moodle: fresh_verified_fresh
+    calendar: fresh_verified_fresh
+    gmail: fresh_verified_fresh
+    moodle_limitations: [capability_unavailable, runtime_capability_denied]
+    gmail_semantic_content: unavailable_unauthorized_health_only
+    global_absence_claim_allowed: false
   provider_recovery:
-    status: next_operational_problem
-    calendar: credential_health_recheck_required_recover_only_if_unhealthy
-    gmail: explicit_query_contract_rebootstrap_required
-    moodle: prior_acq1_attempt_completed_all_admitted_moodle_scopes
+    status: closed_2026_09_27
+    calendar: verified_registry_read_then_verified_publication_complete
+    moodle: verified_site_info_then_verified_generation_advance
+    gmail: fresh_verified_in_read_side_skipped_in_moodle_calendar_closeout_cycle
+    coordinated_cycle_status: completed
+    recovery_required: false
+    coordinator_retry_count: 0
+    replay_matched: true
+    ownership_cleared: true
+    lease_count: 0
+    provider_write_authorized: false
+    external_write_authorized: false
+    academic_refresh_service_restored: true
+    post_refresh_chatgpt_read_outcome: success
+    proof: docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md
     automatic_live_retry_allowed: false
     authoritative_acq1_two_cycle_proof_requires_fresh_explicit_authorization: true
 
