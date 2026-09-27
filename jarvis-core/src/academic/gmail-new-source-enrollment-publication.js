@@ -306,6 +306,37 @@ export async function prepareGmailNewSourceEnrollmentPublication({
   });
 }
 
+export function verifyGmailNewSourceEnrollmentPublicationBase({
+  publicationManifestPath,
+} = {}) {
+  const manifestPath = normalizeAbsolutePath(publicationManifestPath, "publicationManifestPath");
+  const manifest = readPublicationManifest(manifestPath);
+  const source = verifySourceBase({
+    dbPath: manifest.sourcePath,
+    manifest: {
+      sourceReplayDigest: manifest.sourceReplayDigest,
+      sourceDurableFingerprint: manifest.sourceDurableFingerprint,
+      sourceUnaffectedDigest: manifest.sourceUnaffectedDigest,
+    },
+    instanceId: manifest.instanceId,
+    newSourceAccount: manifest.newSourceAccount,
+  });
+  return deepFreeze({
+    version: GMAIL_NEW_SOURCE_ENROLLMENT_PUBLICATION_VERSION,
+    status: "verified_publication_base",
+    sourcePath: manifest.sourcePath,
+    logicalSourceId: manifest.logicalSourceId,
+    bindingRevision: manifest.bindingRevision,
+    newSourceAccount: manifest.newSourceAccount,
+    legacySourceAccount: manifest.legacySourceAccount,
+    sourceReplayDigest: source.replayDigest,
+    candidateReplayDigest: manifest.candidateReplayDigest,
+    publicationManifestPath: manifest.publicationManifestPath,
+    backupPath: manifest.backupPath,
+    originalArchivePath: manifest.originalArchivePath,
+  });
+}
+
 export function executeGmailNewSourceEnrollmentPublication({
   publicationManifestPath,
   ownerProof = null,
