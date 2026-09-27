@@ -721,3 +721,90 @@ Add tests proving:
   invariant.
 
 Do not broaden implementation scope beyond the six already authorized files.
+
+
+## 27. Main-HQ sequence-state refinement — mandatory before local verification
+
+Main-HQ review of repair HEAD
+`ff9237f1e565f881006b1ab404c874b5eea4415e`
+accepts the new-source footprint and staged-evidence tightening.
+
+One sequence-state invariant must be strengthened before local verification.
+
+### 27.1 Base sequence gaps must be exactly zero
+
+The repository's authoritative AUTOINCREMENT histories for:
+
+- `observation_event`;
+- `scope_commit`;
+
+are append-only under normal Store/replay operation. Repository-controlled code does
+not delete rows from either table.
+
+Therefore an admissible production base must satisfy:
+
+`sqlite_sequence.seq === COALESCE(MAX(id), 0)`
+
+for both tables.
+
+Equivalently:
+
+`gap === 0`
+
+A non-zero base gap is not an enrollment state to preserve. It represents sequence
+history that cannot be justified by the current append-only authority contract and
+must fail closed before the disposable enrollment stage is admitted.
+
+Required error:
+
+`gmail_enrollment_sequence_state_changed`
+
+### 27.2 Why preserving an arbitrary non-zero gap is incorrect
+
+SQLite AUTOINCREMENT allocates a new id above the historical `sqlite_sequence.seq`.
+
+If a base has:
+
+`seq > MAX(id)`
+
+then the first legitimate append sets both the new maximum id and the sequence to
+the newly allocated id, collapsing the old gap to zero.
+
+Therefore requiring an arbitrary non-zero base gap to remain constant would reject
+a legitimate append-only Gmail/registry commit.
+
+The v1 contract instead admits only a canonical zero-gap base and requires the
+candidate to remain zero-gap after all admitted appends.
+
+### 27.3 Preparation and final verification
+
+During `prepareGmailNewSourceEnrollmentCandidateBase()`:
+
+- inspect both authority tables;
+- require `gap === 0` for each;
+- otherwise fail before stage construction with
+  `gmail_enrollment_sequence_state_changed`.
+
+Preparation may continue to record the bounded zero-gap evidence.
+
+Before registry commit and during final candidate verification:
+
+- require both gaps remain exactly zero;
+- any non-zero or malformed sequence state fails with
+  `gmail_enrollment_sequence_state_changed`.
+
+No raw sequence counter equality between source and candidate is required.
+
+### 27.4 Additional required tests
+
+Add tests proving:
+
+- a production base with `observation_event` sequence artificially advanced above
+  MAX(id) is rejected during preparation;
+- a production base with `scope_commit` sequence artificially advanced above
+  MAX(id) is rejected during preparation;
+- a canonical source base reports zero gaps for both authority tables;
+- normal Gmail acquisition plus registry commit ends with zero gaps for both tables;
+- the existing post-preparation direct sequence-bump tests continue to fail closed.
+
+No implementation scope expansion is authorized.
