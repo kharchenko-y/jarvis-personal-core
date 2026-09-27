@@ -2,7 +2,7 @@
 
 Updated: **2026-09-27**
 
-Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel. ACQ-1A/1B acquisition foundations are integrated; the Academic Refresh capability payload-bound defect is fixed and production-read proven. Current admitted source state is stale/partial, so provider credential recovery and explicitly authorized bounded refresh are the next operational concern.**
+Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel. ACQ-1A/1B acquisition foundations are integrated; the Academic Refresh capability payload-bound defect is fixed and production-read proven; and the 2026-09-27 bounded provider-freshness recovery is closed. Current admitted Moodle, Calendar and Gmail freshness is fresh verified while coverage remains partial.**
 
 ## Current substantive baseline
 
@@ -59,9 +59,13 @@ After the local Windows service was synchronized and restarted on exact main `58
 
 The former `morning_payload_json_limit_exceeded` did not recur.
 
-This proves the read-side route end-to-end but does not prove freshness. The successful read itself performed no provider acquisition and reported all three represented sources as stale/expired with partial coverage.
+That earlier call proved the read-side route end-to-end but, correctly, did not prove freshness and reported stale/expired sources at that time.
 
-Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+Later on 2026-09-27, a bounded recovery session verified Calendar credentials and Moodle provider access, completed a coordinated Moodle + Calendar production refresh, restored the local Academic Refresh MCP service, and re-read current admitted state through ChatGPT. The post-refresh read reported Moodle, Calendar and Gmail as `fresh_verified / fresh` with coverage still partial.
+
+Proofs:
+- `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+- `docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
 
 ## ContextPack v1
 
@@ -180,7 +184,7 @@ PR #16, #25, #26 and #28 remain integrated. No live semantic-email materializati
 ## Workstream state after the Academic Refresh E2E milestone
 
 - `primary-development` / Main HQ — repository-side integration through PR #100 is complete; architecture/integration/merge-order authority remains with HQ.
-- `Jarvis Control Room 2` — next operational recovery surface: Calendar credential recovery, Gmail explicit query-contract rebootstrap, bounded provider refresh/promotion, and later ACQ-1 proof only under explicit authorization.
+- `Jarvis Control Room 2` — 2026-09-27 provider recovery is closed; future live provider operations remain explicitly gated.
 - `dev-lab-2` / reliability — used for narrowly scoped reliability patches; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` retain coordination/adversarial/continuity roles without independent merge authority.
 
@@ -188,17 +192,17 @@ PR #16, #25, #26 and #28 remain integrated. No live semantic-email materializati
 
 ## Next architecture work
 
-**The next work is provider recovery/freshness under the already-integrated bounded acquisition architecture.**
+**Provider recovery is no longer the active blocker.** The next work should improve confidence and usefulness without weakening source authority.
 
 Current sequence:
 
-1. re-check Google Calendar credential health with a minimum bounded probe; an earlier expired/revoked-token failure was followed by a later verified Calendar cycle, so recover only if the current probe fails;
-2. perform the explicit Gmail query-contract rebootstrap added by PR #99 rather than any implicit migration;
-3. run only explicitly authorized bounded Moodle/Calendar/Gmail acquisition and verified promotion/publication paths;
-4. use the now-proven Academic Refresh read-side to inspect refreshed admitted state;
-5. run one authoritative ACQ-1 two-cycle proof only under separate explicit authorization and without automatic retry.
+1. investigate retained Moodle source/data-quality conflicts without rewriting provider facts; first known case is `3rd Self-reflection until 21st of December` represented as `overdue_open` with `sourceConflictPresent=true`;
+2. characterize and, where repository-safe, improve the bounded Moodle `capability_unavailable` / `runtime_capability_denied` coverage path;
+3. preserve Gmail as health-only until a separately authorized semantic materialization/review path exists;
+4. run one authoritative ACQ-1 two-cycle live proof only under separate explicit authorization and without automatic retry;
+5. separately harden persistent Secure MCP Tunnel daemon autostart if still desired.
 
-The Secure MCP Tunnel daemon is currently a manual runtime process; persistent tunnel-client autostart remains separate future operational hardening.
+Current freshness is not completeness: Moodle, Calendar and Gmail are fresh verified in the admitted read-side, but semantic/permission coverage remains partial and global absence claims remain unauthorized.
 
 No provider/OAuth/World-State-write/semantic-Gmail/LLM/scheduler/notification/external-write expansion is implied by this transition. Any such expansion still requires a separate explicit Main-HQ gate.
 
