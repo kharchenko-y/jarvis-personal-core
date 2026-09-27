@@ -244,3 +244,16 @@ Date basis: `Europe/Vilnius`.
 - **Publication:** Candidate construction grants no production mutation. Production swap, crash recovery and Academic Refresh active-registry binding are a subsequent explicit package.
 - **Authority:** No real OAuth/provider access, credential overwrite, production World State mutation, Gmail write, rebind, semantic Gmail, absence, external write, model or scheduler authority is granted.
 - **Specification:** `docs/jarvis/GMAIL_NEW_SOURCE_ENROLLMENT_CANDIDATE_V1.md`
+
+
+## ADR-022 — Gmail new-source publication and Academic Refresh binding use the exact active registry tuple
+
+- **Status:** Accepted for offline implementation
+- **Date:** 2026-09-27
+- **Context:** Gmail New-Source Enrollment Candidate v1 proves a new independent Gmail source and a verified identity-registry transition, but stops before production publication. Academic Refresh currently binds Gmail only by physical `sourceAccount`, so after enrollment an old or stale physical account configuration could remain selected without proving that it is the active registry generation.
+- **Decision:** Publish an enrollment candidate only under the existing World State ownership + publication-barrier contract, with exact source/candidate replay and complete-durable binding, backup, installable candidate snapshot, in-process rollback, and post-swap verification. Academic Refresh bound Gmail configuration becomes the exact tuple `(logicalSourceId, bindingRevision, sourceAccount)`.
+- **Same-snapshot proof:** Academic Refresh must read the Gmail identity registry and assert the configured tuple is active using the same read-only SQLite transaction used for materialization. Only the proven active physical sourceAccount may be materialized.
+- **Fail closed:** Uninitialized registry maps to existing `source_binding_uninitialized`; stale/malformed registry, superseded revision, unknown logical source, or tuple mismatch map to existing `source_binding_mismatch`. No fallback to sourceAccount-only selection, newest-generation selection, alias matching or wildcard binding.
+- **Authority:** The publication module does not mint coordinator authority; apply requires an existing owner proof and ready publication barrier, while the caller completes World State publication generation. This package grants no provider network, OAuth, credential-file, Gmail write, absence, rebind, scheduler or model authority.
+- **Compatibility:** Existing ordinary same-source Gmail refresh/promotion and ACQ-1 semantics remain unchanged. Live operator configuration updates are deferred to the separately gated recovery runbook.
+- **Specification:** `docs/jarvis/GMAIL_NEW_SOURCE_ENROLLMENT_PUBLICATION_BINDING_V1.md`
