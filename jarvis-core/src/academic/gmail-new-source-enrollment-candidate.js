@@ -5,6 +5,7 @@ import { canonicalJson, sha256 } from "../canonical.js";
 import { verifyReplay } from "../replay.js";
 import { openStore } from "../store.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
+import { acquireWorldStateReadLease } from "../world-state-access-ownership.js";
 import {
   prepareGmailReadonlyStage,
 } from "./gmail-readonly-stage.js";
@@ -183,7 +184,7 @@ export async function buildGmailNewSourceEnrollmentCandidate({
   if (stageReplayBeforeRegistry.matched !== true) {
     throw failure("gmail_enrollment_replay_mismatch", "Enrollment stage replay does not match before registry transition");
   }
-  const preRegistryStructure = inspectDatabaseStructure(stage);
+  const preRegistryStructure = inspectDatabaseStructure(stage, newSourceAccount);
   assertStageStructure(preRegistryStructure);
 
   const independentGmailProof = verifyGmailReadonlyWorldState({
@@ -381,7 +382,7 @@ function verifyFinalCandidate({
   if (stageReplay.matched !== true) {
     throw failure("gmail_enrollment_replay_mismatch", "Final enrollment candidate replay does not match");
   }
-  const structure = inspectDatabaseStructure(stagePath);
+  const structure = inspectDatabaseStructure(stagePath, newSourceAccount);
   assertStageStructure(structure);
 
   const stageUnaffectedDigest = computeGmailEnrollmentUnaffectedDigest(stagePath, {
@@ -594,7 +595,8 @@ function validateAnchorForActivation(anchor, {
   }
 }
 
-function inspectDatabaseStructure(dbPath) {
+function inspectDatabaseStructure(dbPath, newSourceAccount) {
+  const lease = acquireWorldStateReadLease(dbPath);
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
@@ -609,7 +611,7 @@ function inspectDatabaseStructure(dbPath) {
       FROM scope_commit
       WHERE source_type = 'gmail' AND source_account = ? AND scope = ?
       ORDER BY id DESC LIMIT 1
-    `).get(arguments[1]);
+    `).get(newSourceAccount, GMAIL_SCOPE);
     return {
       integrity,
       schemaVersion,
@@ -622,7 +624,7 @@ function inspectDatabaseStructure(dbPath) {
       "Could not inspect enrollment candidate database structure",
     );
   } finally {
-    try { db?.close(); } catch {}
+    try { db?.close(); } finally { lease.release(); }
   }
 }
 
@@ -630,7 +632,9 @@ function assertStageStructure(value) {
   if (!value
     || value.integrity !== "ok"
     || value.schemaVersion !== EXPECTED_SCHEMA_VERSION
-    || value.activeLocks !== 0) {
+    || value.activeLocks !== 0
+    || typeof value.gmailScopeCommitRunId !== "string"
+    || value.gmailScopeCommitRunId.length === 0) {
     throw failure(
       "gmail_enrollment_stage_invalid",
       "Enrollment stage database structure is not admissible",
