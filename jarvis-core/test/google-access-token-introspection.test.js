@@ -299,11 +299,21 @@ test("zero, negative, and excessive expires_in fail closed", async () => {
   }
 });
 
-test("non-integer expiry fields fail closed", async () => {
+test("Google tokeninfo decimal-string expiry fields normalize to bounded integers", async () => {
+  const result = await introspect(validPayload({
+    exp: String(NOW + 3600),
+    expires_in: "3600",
+  }));
+  assert.equal(result.expiresAtUnix, NOW + 3600);
+  assert.equal(result.expiresInSeconds, 3600);
+});
+
+test("malformed or non-integer expiry fields fail closed", async () => {
   for (const patch of [
-    { exp: String(NOW + 3600) },
-    { expires_in: "3600" },
+    { exp: String(NOW + 3600) + ".5" },
+    { expires_in: "3600s" },
     { exp: NOW + 3600.5 },
+    { expires_in: 3600.5 },
   ]) {
     await assert.rejects(
       () => introspect(validPayload(patch)),
