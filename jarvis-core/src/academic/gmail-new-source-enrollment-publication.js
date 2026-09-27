@@ -837,14 +837,6 @@ function sourceFreshness(dbPath, sourceAccount, access = {}) {
   return withDirectReadDb(dbPath, access, (db) => inspectFreshnessDb(db, sourceAccount));
 }
 
-function inspectDatabaseHealth(dbPath, access = {}) {
-  return withDirectReadDb(dbPath, access, (db) => ({
-    integrity: db.prepare("PRAGMA integrity_check").get().integrity_check,
-    schemaVersion: Number(db.prepare("PRAGMA user_version").get().user_version),
-    activeLocks: Number(db.prepare("SELECT COUNT(*) AS count FROM ingestion_lock").get().count),
-  }));
-}
-
 function requireHealthyDatabase(db) {
   if (db.integrity !== "ok"
     || db.schemaVersion !== EXPECTED_SCHEMA_VERSION
