@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   GMAIL_READONLY_SCOPE,
+  GOOGLE_OPENID_SCOPE,
   buildGmailReadonlyAuthorizationUrl,
   exchangeGmailAuthorizationCode,
   writeGmailReadonlyEnvFile,
@@ -16,7 +17,7 @@ const CODE = "authorization-code-123456";
 const VERIFIER = "pkce-verifier-1234567890";
 const REDIRECT = "http://127.0.0.1:32123/oauth2/callback";
 
-test("Gmail OAuth authorization URL requests only gmail.readonly with offline PKCE", () => {
+test("Gmail OAuth authorization URL requests exact gmail.readonly + openid with offline PKCE", () => {
   const url = new URL(buildGmailReadonlyAuthorizationUrl({
     clientId: CLIENT_ID,
     redirectUri: REDIRECT,
@@ -26,7 +27,7 @@ test("Gmail OAuth authorization URL requests only gmail.readonly with offline PK
 
   assert.equal(url.origin, "https://accounts.google.com");
   assert.equal(url.pathname, "/o/oauth2/v2/auth");
-  assert.equal(url.searchParams.get("scope"), GMAIL_READONLY_SCOPE);
+  assert.deepEqual(new Set(url.searchParams.get("scope").split(/\s+/)), new Set([GMAIL_READONLY_SCOPE, GOOGLE_OPENID_SCOPE]));
   assert.equal(url.searchParams.get("response_type"), "code");
   assert.equal(url.searchParams.get("access_type"), "offline");
   assert.equal(url.searchParams.get("prompt"), "consent");
@@ -34,7 +35,7 @@ test("Gmail OAuth authorization URL requests only gmail.readonly with offline PK
   assert.equal(url.searchParams.getAll("scope").length, 1);
 });
 
-test("Gmail OAuth code exchange uses pinned token endpoint and accepts exact read-only scope", async () => {
+test("Gmail OAuth code exchange uses pinned token endpoint and accepts exact identity-bound read-only scope", async () => {
   let request;
   const result = await exchangeGmailAuthorizationCode({
     clientId: CLIENT_ID,
@@ -49,7 +50,7 @@ test("Gmail OAuth code exchange uses pinned token endpoint and accepts exact rea
         refresh_token: "refresh-token-123456",
         expires_in: 3600,
         token_type: "Bearer",
-        scope: GMAIL_READONLY_SCOPE,
+        scope: `${GOOGLE_OPENID_SCOPE} ${GMAIL_READONLY_SCOPE}`,
       });
     },
   });
@@ -59,7 +60,7 @@ test("Gmail OAuth code exchange uses pinned token endpoint and accepts exact rea
   assert.equal(request.options.redirect, "error");
   assert.equal(request.options.body.get("grant_type"), "authorization_code");
   assert.equal(request.options.body.get("client_secret"), CLIENT_SECRET);
-  assert.equal(result.scope, GMAIL_READONLY_SCOPE);
+  assert.deepEqual(new Set(result.scope.split(/\s+/)), new Set([GMAIL_READONLY_SCOPE, GOOGLE_OPENID_SCOPE]));
   assert.equal(result.refreshToken, "refresh-token-123456");
 });
 
@@ -76,10 +77,31 @@ test("Gmail OAuth code exchange rejects broader returned scope", async () => {
         refresh_token: "refresh-token-123456",
         expires_in: 3600,
         token_type: "Bearer",
-        scope: `${GMAIL_READONLY_SCOPE} https://www.googleapis.com/auth/gmail.modify`,
+        scope: `${GOOGLE_OPENID_SCOPE} ${GMAIL_READONLY_SCOPE} https://www.googleapis.com/auth/gmail.modify`,
       }),
     }),
     (error) => error?.code === "scope_not_read_only",
+  );
+});
+
+
+test("Gmail OAuth code exchange rejects missing openid identity scope", async () => {
+  await assert.rejects(
+    exchangeGmailAuthorizationCode({
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      code: CODE,
+      codeVerifier: VERIFIER,
+      redirectUri: REDIRECT,
+      fetchImpl: async () => jsonResponse({
+        access_token: "access-token-123456",
+        refresh_token: "refresh-token-123456",
+        expires_in: 3600,
+        token_type: "Bearer",
+        scope: GMAIL_READONLY_SCOPE,
+      }),
+    }),
+    (error) => error?.code === "identity_scope_not_granted",
   );
 });
 
