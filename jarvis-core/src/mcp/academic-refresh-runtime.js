@@ -1,5 +1,9 @@
 import { openReadOnlyStore, ReadOnlyStoreError } from "../read-only-store.js";
 import {
+  assertActiveGmailBinding,
+  readGmailSourceIdentityRegistry,
+} from "../academic/gmail-source-identity-registry.js";
+import {
   buildBoundedLocalMorningShadowReadModel,
   MorningShadowMaterializationError,
 } from "../academic/morning-shadow-materialization.js";
@@ -53,22 +57,38 @@ export function executeAcademicRefreshRuntime({
 
   let result;
   try {
-    let model;
-    try {
-      model = materialize({
-        store,
-        moodleAccount: config.moodleAccount,
-        calendarAccount: config.calendarMode === "bound" ? config.calendarAccount : null,
-        gmailAccount: config.gmailMode === "bound" ? config.gmailAccount : null,
-        manualAccount: null,
-        nowUnix,
-        horizonDays: 14,
-        calendarRoleOverrides: {},
-        calendarAcademicExplicitLinks: {},
-      });
-    } catch (error) {
-      result = adapterFailure(config, representations, mapMaterializationFailure(error));
-      model = null;
+    let provenGmailAccount = null;
+    if (config.gmailMode === "bound") {
+      try {
+        provenGmailAccount = proveConfiguredGmailRegistryBinding(store, config, representations);
+      } catch (error) {
+        if (error instanceof AcademicRefreshMcpBindingError) representations = error.representations;
+        result = adapterFailure(config, representations, {
+          stage: "binding",
+          code: error instanceof AcademicRefreshMcpBindingError ? error.code : "source_binding_mismatch",
+          domainCode: null,
+        });
+      }
+    }
+
+    let model = null;
+    if (result === undefined) {
+      try {
+        model = materialize({
+          store,
+          moodleAccount: config.moodleAccount,
+          calendarAccount: config.calendarMode === "bound" ? config.calendarAccount : null,
+          gmailAccount: config.gmailMode === "bound" ? provenGmailAccount : null,
+          manualAccount: null,
+          nowUnix,
+          horizonDays: 14,
+          calendarRoleOverrides: {},
+          calendarAcademicExplicitLinks: {},
+        });
+      } catch (error) {
+        result = adapterFailure(config, representations, mapMaterializationFailure(error));
+        model = null;
+      }
     }
 
     if (model !== null) {
@@ -119,6 +139,34 @@ export function executeAcademicRefreshRuntime({
     code: "internal_transport_error",
     domainCode: null,
   });
+}
+
+function proveConfiguredGmailRegistryBinding(store, config, representations) {
+  let registry;
+  try {
+    registry = readGmailSourceIdentityRegistry({
+      store,
+      instanceId: config.instanceId,
+    });
+  } catch {
+    binding("source_binding_mismatch", representations);
+  }
+  if (registry.entityCount === 0) {
+    representations.gmail = "unrepresented";
+    binding("source_binding_uninitialized", representations);
+  }
+
+  let active;
+  try {
+    active = assertActiveGmailBinding(registry, {
+      logicalSourceId: config.gmailLogicalSourceId,
+      bindingRevision: config.gmailBindingRevision,
+      sourceAccount: config.gmailAccount,
+    });
+  } catch {
+    binding("source_binding_mismatch", representations);
+  }
+  return active.sourceAccount;
 }
 
 export function validateConfiguredBindings(model, config) {
