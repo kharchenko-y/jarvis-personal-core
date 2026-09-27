@@ -599,3 +599,125 @@ This package is complete only when:
 - no PR/merge occurs before Main-HQ review.
 
 The next package is **Gmail New-Source Enrollment Publication + Academic Refresh Active Binding v1**.
+
+
+## 26. Main-HQ static review addendum — mandatory before local verification
+
+Main-HQ static review of implementation HEAD
+`b5846aa6e50384bfccd48681ce7b827703c66b8a`
+accepts the overall candidate architecture but identified two exact-delta gaps that
+must be closed before local verification.
+
+These requirements supersede any looser interpretation above.
+
+### 26.1 The new Gmail mutation region is account-bounded, not scope-unbounded authority
+
+The unaffected-state digest intentionally excludes the exact new Gmail
+`sourceAccount`, but candidate verification must independently prove that every
+durable row for that new source belongs only to the admitted Gmail scope:
+
+`academic_mail_receipts`
+
+No second Gmail scope under the same new credential instance is allowed merely
+because it shares `source_type="gmail"` and the admitted new `sourceAccount`.
+
+The final candidate must reject any new-source durable row in another scope,
+including audit-only `automation_run` rows.
+
+At minimum validate the complete new-source footprint across:
+
+- `automation_run`;
+- `observation_event`;
+- `source_checkpoint`;
+- `current_entity`;
+- `projection_scope`;
+- `scope_commit`;
+- `scope_commit_member` through its parent commit.
+
+For `observation_event`, `current_entity`, and `scope_commit_member`, entity
+types must remain inside the existing Gmail durable contract:
+
+- `gmail_delivery_receipt`;
+- `gmail_acquisition_health`.
+
+Unexpected scope/type state fails closed with:
+
+`gmail_enrollment_new_source_state_unexpected`
+
+This is required even when the canonical
+`academic_mail_receipts` scope itself remains independently promotable.
+
+### 26.2 Supplied staged evidence must explicitly prove no query rebootstrap
+
+For independent enrollment, the supplied staged-live evidence must contain:
+
+`queryContractRebootstrapApplied === false`
+
+Missing/undefined is not sufficient.
+
+The same evidence must explicitly contain:
+
+- `nonGmailStateUnchanged === true`;
+- `providerContentPersistedToStage === true`;
+- `providerContentPersistedToProduction === false`.
+
+These fields remain supporting evidence only; independent database verification
+is still mandatory.
+
+### 26.3 AUTOINCREMENT control state must not become an unobserved third mutation region
+
+The current enrollment unaffected digest intentionally omits raw
+`sqlite_sequence` values because legitimate new Gmail and registry commits
+advance the global `observation_event` and `scope_commit` AUTOINCREMENT
+counters.
+
+However, omission of the entire sequence state would permit unrelated sequence
+tampering to escape both allowed-delta regions.
+
+For the two current AUTOINCREMENT authority tables:
+
+- `observation_event`;
+- `scope_commit`;
+
+record at preparation time and recheck at final candidate verification the
+canonical sequence-gap invariant:
+
+`sqlite_sequence.seq - COALESCE(MAX(id), 0)`
+
+Rules:
+
+- the source/base gap must be a non-negative safe integer;
+- the final candidate gap must equal the recorded source/base gap exactly;
+- no unknown AUTOINCREMENT authority-table sequence row may silently gain
+  candidate authority;
+- raw sequence counters may advance only through admitted store operations;
+- this check supplements, not replaces, replay, complete durable fingerprint,
+  and unaffected-state digest checks.
+
+Any mismatch fails closed with:
+
+`gmail_enrollment_sequence_state_changed`
+
+This preserves legitimate append-only ID advancement while detecting an
+unrelated manual sequence bump/rewind.
+
+### 26.4 Additional required regression tests
+
+Add tests proving:
+
+- a failed/audit-only new-source run in any scope other than
+  `academic_mail_receipts` rejects the candidate;
+- a new-source checkpoint/projection/commit in another scope rejects;
+- unexpected new-source observation/current/commit-member entity type rejects;
+- exact canonical Gmail footprint remains admitted;
+- staged evidence with missing `queryContractRebootstrapApplied` rejects;
+- staged evidence with `queryContractRebootstrapApplied=true` rejects;
+- staged evidence with explicit false is admitted;
+- staged evidence with `nonGmailStateUnchanged !== true` rejects;
+- staged evidence without `providerContentPersistedToStage=true` rejects;
+- direct `sqlite_sequence` bump for `observation_event` rejects;
+- direct `sqlite_sequence` bump for `scope_commit` rejects;
+- normal new Gmail + registry commits preserve the recorded sequence-gap
+  invariant.
+
+Do not broaden implementation scope beyond the six already authorized files.
