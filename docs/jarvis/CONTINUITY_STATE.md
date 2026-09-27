@@ -333,7 +333,7 @@ verification_policy:
 
 pending_independent_work:
   - authoritative_ACQ_1_two_cycle_live_proof_separately_authorized
-  - Academic_Refresh_secure_tunnel_persistent_autostart_hardening
+  - Academic_Refresh_unattended_availability_issue_105
   - Moodle_source_conflict_data_quality_issue_102
   - Moodle_partial_coverage_capability_runtime_denied_characterization
   - manual_commitment_local_apply
