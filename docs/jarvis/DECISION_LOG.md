@@ -180,3 +180,18 @@ Date basis: `Europe/Vilnius`.
 - **Reason:** Prevents TTL logic from silently becoming autonomous account access and prevents a runner from executing a stale plan after authoritative prerequisites change.
 - **Consequences:** The first Phase 3 orchestration artifact is `current:moodle:shadow-plan`; automatic network execution remains disabled until the planner contract is verified.
 - **Reversibility:** Fully reversible; it only adds a conservative boundary.
+
+
+## ADR-018 — Closed per-entity resource exception for Moodle capability snapshots
+
+- **Status:** Accepted, integrated and production-read proven
+- **Date:** 2026-09-27
+- **Context:** The real Academic Refresh read-side failed closed because the single admitted `vu_moodle / source_capabilities / source_capability_snapshot` aggregate was 17197 UTF-8 bytes, above the ordinary 16384-byte current-entity payload ceiling. All other inspected Morning entities remained well below the ordinary ceiling.
+- **Options:** raise the global payload ceiling; truncate/clip the aggregate; bypass the preflight; add one finite semantic exception.
+- **Decision:** Keep the ordinary per-entity `payload_json` ceiling at 16384 bytes and permit 32768 bytes only for the exact admitted tuple `vu_moodle / source_capabilities / source_capability_snapshot`. Use the same closed effective-limit policy in bounded preflight and exact full-row verification.
+- **Reason:** The capability snapshot is a legitimate bounded aggregate whose representation can exceed the ordinary item size, while a global increase would weaken the resource domain for every entity.
+- **Consequences:** Unknown/unplanned types still fail closed before special-limit selection; evidence, cumulative read and JSON structural ceilings remain unchanged; no truncation, clipping, repair or empty fallback is introduced.
+- **Verification:** PR #100; local focused 26/26, Moodle 88/88, Jarvis Core 1135/1135, full verify PASS; hosted gates #729 and #730 all matrix jobs PASS; real ChatGPT `jarvis_academic_refresh` returned `outcome=success` after integration/restart and the prior payload-limit failure did not recur.
+- **Authority:** No provider acquisition, OAuth expansion, World State mutation, external write, semantic Gmail, absence, LLM/model or scheduler authority is granted by this exception.
+- **Proof:** `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+- **Reversibility:** The exception is a single closed finite policy entry and can be tightened or versioned later if the capability representation is redesigned.
