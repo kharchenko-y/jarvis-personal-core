@@ -240,7 +240,7 @@ GitHub is persistent project memory; chats are disposable workspaces.
 Current safe sequence:
 
 1. keep parent/runtime defaults `halt + network=false` outside named provider operations;
-2. recover Google Calendar credential health separately — the previous real provider attempt established an expired/revoked Calendar refresh token;
+2. re-check Google Calendar credential health with the minimum bounded auth probe: the 2026-09-23 attempt failed on an expired/revoked refresh token, while the later 2026-09-25 proof recorded Calendar verification; recover credentials only if the current health probe fails;
 3. use the integrated explicit Gmail query-contract rebootstrap path before accepting the changed Teams sender-routing query as the production checkpoint contract;
 4. run only explicitly authorized bounded Moodle/Calendar/Gmail acquisitions and verified production promotion/publication paths;
 5. re-read Academic Refresh to prove refreshed admitted state;
