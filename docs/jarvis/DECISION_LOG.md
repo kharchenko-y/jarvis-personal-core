@@ -213,3 +213,18 @@ Date basis: `Europe/Vilnius`.
 - **Authority:** This ADR grants no OAuth, provider network, Gmail write, semantic Teams, absence, external-write, model, scheduler or notification authority.
 - **Specification:** `docs/jarvis/GMAIL_SOURCE_IDENTITY_FOUNDATION_V1.md`
 - **Reversibility:** The logical registry is versioned and bounded. Weakening credential-instance binding or merging unrelated lineages requires a new explicit ADR and migration proof.
+
+
+## ADR-020 — Gmail provider identity anchors use exact token introspection and keyed subject pseudonyms
+
+- **Status:** Accepted for offline implementation
+- **Date:** 2026-09-27
+- **Context:** Gmail Source Identity Foundation v1 requires every active credential generation to carry a trusted provider identity anchor, while the existing `gmail.<24hex>` sourceAccount proves only exact credential-instance identity. A new OAuth credential must not become active merely because local aliases, client metadata or operator intent match.
+- **Decision:** Prove the exact credential generation with one short-lived Google user access token obtained from that same refresh-token credential tuple, then introspect it through the fixed Google token-info endpoint using POST + Bearer authorization. Require immutable provider subject `sub`, exact `gmail.readonly` scope, exact expected `azp` and `aud`, and coherent finite expiry evidence.
+- **Privacy:** Never persist raw `sub`, email, access token, refresh token, client secret or token-info response. Derive the durable provider-subject pseudonym as `hmac-sha256:<hex>` using a dedicated 32-byte local secret outside World State and domain-separate it by Jarvis instance, logicalSourceId and provider identity.
+- **Client binding:** Persist only a domain-separated SHA-256 client binding identifier; exact raw client comparison occurs before anchor construction.
+- **Attestation:** Persist a privacy-minimal SHA-256 attestation reference over bounded normalized proof metadata. It is an audit correlation digest, not an independent signature.
+- **Authority:** This package supplies a proof primitive only. It grants no OAuth authorization-code bootstrap, credential-file replacement, World State mutation, source enrollment, legacy retirement, receipt migration, rebind, Academic Refresh activation or external write authority.
+- **Fail closed:** Missing subject, broader/missing scope, client mismatch, expired/incoherent token evidence, oversized/malformed provider response or invalid HMAC key all reject the proof.
+- **Specification:** `docs/jarvis/GMAIL_PROVIDER_IDENTITY_ANCHOR_V1.md`
+- **Reversibility:** Provider proof method and pseudonym format are versioned. Weakening exact client/scope/subject requirements requires a new explicit ADR.
