@@ -43,11 +43,12 @@ try {
       queryContractRebootstrapApplied = live.queryContractRebootstrapApplied === true;
       return live;
     },
-    executeVerifier: ({ stagePath, manifestPath }) => runChild({
+    executeVerifier: ({ stagePath, manifestPath, sourceAccount }) => runChild({
       cliPath: verifierCli,
       childArgs: [
         "--stage", stagePath,
         ...(manifestPath ? ["--manifest", manifestPath] : []),
+        "--account", sourceAccount,
       ],
       env: sanitizedGmailStageChildEnv(process.env, { live: false }),
       phase: "verifier",
