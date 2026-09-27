@@ -11,6 +11,15 @@ const REGISTRY_SCOPE = "gmail_source_identity_registry";
 const GMAIL_SOURCE_TYPE = "gmail";
 const GMAIL_ACCOUNT = /^gmail\.[a-f0-9]{24}$/;
 const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const GMAIL_SCOPE = "academic_mail_receipts";
+const GMAIL_ENTITY_TYPES = Object.freeze([
+  "gmail_delivery_receipt",
+  "gmail_acquisition_health",
+]);
+const AUTOINCREMENT_AUTHORITY_TABLES = Object.freeze([
+  "observation_event",
+  "scope_commit",
+]);
 
 export class GmailEnrollmentDigestError extends Error {
   constructor(message, code = "gmail_enrollment_stage_invalid", cause = undefined) {
@@ -84,6 +93,120 @@ export function inspectGmailSourceDurableState(dbPath, {
       counts,
     });
   });
+
+
+export function inspectGmailEnrollmentNewSourceFootprint(dbPath, {
+  sourceAccount,
+} = {}) {
+  assertSourceAccount(sourceAccount);
+  return withReadDb(dbPath, (db) => {
+    const directTables = [
+      "automation_run",
+      "observation_event",
+      "source_checkpoint",
+      "current_entity",
+      "projection_scope",
+      "scope_commit",
+    ];
+    const unexpectedScopeCounts = Object.fromEntries(directTables.map((tableName) => [
+      tableName,
+      scalarCount(db, `
+        SELECT COUNT(*) AS count
+        FROM ${tableName}
+        WHERE source_type = ? AND source_account = ? AND scope <> ?
+      `, [GMAIL_SOURCE_TYPE, sourceAccount, GMAIL_SCOPE]),
+    ]));
+    const unexpectedMemberScopeCount = scalarCount(db, `
+      SELECT COUNT(*) AS count
+      FROM scope_commit_member m
+      JOIN scope_commit c ON c.id = m.commit_id
+      WHERE c.source_type = ? AND c.source_account = ? AND c.scope <> ?
+    `, [GMAIL_SOURCE_TYPE, sourceAccount, GMAIL_SCOPE]);
+
+    const allowedTypes = GMAIL_ENTITY_TYPES;
+    const unexpectedEntityTypeCounts = {
+      observation_event: scalarCount(db, `
+        SELECT COUNT(*) AS count
+        FROM observation_event
+        WHERE source_type = ? AND source_account = ?
+          AND entity_type NOT IN (?, ?)
+      `, [GMAIL_SOURCE_TYPE, sourceAccount, ...allowedTypes]),
+      current_entity: scalarCount(db, `
+        SELECT COUNT(*) AS count
+        FROM current_entity
+        WHERE source_type = ? AND source_account = ?
+          AND entity_type NOT IN (?, ?)
+      `, [GMAIL_SOURCE_TYPE, sourceAccount, ...allowedTypes]),
+      scope_commit_member: scalarCount(db, `
+        SELECT COUNT(*) AS count
+        FROM scope_commit_member m
+        JOIN scope_commit c ON c.id = m.commit_id
+        WHERE c.source_type = ? AND c.source_account = ?
+          AND m.entity_type NOT IN (?, ?)
+      `, [GMAIL_SOURCE_TYPE, sourceAccount, ...allowedTypes]),
+    };
+
+    const unexpectedScopeRows = Object.values(unexpectedScopeCounts)
+      .reduce((sum, value) => sum + value, 0) + unexpectedMemberScopeCount;
+    const unexpectedEntityTypeRows = Object.values(unexpectedEntityTypeCounts)
+      .reduce((sum, value) => sum + value, 0);
+
+    return deepFreeze({
+      version: "gmail-enrollment-new-source-footprint-v1",
+      sourceType: GMAIL_SOURCE_TYPE,
+      sourceAccount,
+      requiredScope: GMAIL_SCOPE,
+      allowedEntityTypes: [...GMAIL_ENTITY_TYPES],
+      valid: unexpectedScopeRows === 0 && unexpectedEntityTypeRows === 0,
+      unexpectedScopeRows,
+      unexpectedEntityTypeRows,
+      unexpectedScopeCounts: {
+        ...unexpectedScopeCounts,
+        scope_commit_member: unexpectedMemberScopeCount,
+      },
+      unexpectedEntityTypeCounts,
+    });
+  });
+}
+
+export function inspectGmailEnrollmentSequenceGapState(dbPath) {
+  return withReadDb(dbPath, (db) => {
+    const autoIncrementTables = db.prepare(`
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'table' AND sql LIKE '%AUTOINCREMENT%'
+      ORDER BY name
+    `).all().map((row) => row.name);
+    if (canonicalJson(autoIncrementTables) !== canonicalJson([...AUTOINCREMENT_AUTHORITY_TABLES].sort())) {
+      throw new GmailEnrollmentDigestError(
+        "World State AUTOINCREMENT authority tables are unexpected",
+        "gmail_enrollment_sequence_state_changed",
+      );
+    }
+
+    const sequenceRows = db.prepare(`
+      SELECT name, seq FROM sqlite_sequence ORDER BY name
+    `).all();
+    const unknownSequenceRows = sequenceRows.filter(
+      (row) => !AUTOINCREMENT_AUTHORITY_TABLES.includes(row.name),
+    );
+    if (unknownSequenceRows.length !== 0) {
+      throw new GmailEnrollmentDigestError(
+        "World State AUTOINCREMENT sequence state is unexpected",
+        "gmail_enrollment_sequence_state_changed",
+      );
+    }
+
+    const byName = new Map(sequenceRows.map((row) => [row.name, row.seq]));
+    const observationEvent = readSequenceGap(db, byName, "observation_event");
+    const scopeCommit = readSequenceGap(db, byName, "scope_commit");
+    return deepFreeze({
+      version: "gmail-enrollment-sequence-gap-state-v1",
+      observationEvent,
+      scopeCommit,
+    });
+  });
+}
 }
 
 function readUnaffectedSnapshot(db, { newSourceAccount, instanceId }) {
@@ -257,6 +380,29 @@ function withReadDb(dbPath, fn) {
   } finally {
     try { db?.close(); } finally { lease.release(); }
   }
+}
+
+function readSequenceGap(db, sequenceByName, tableName) {
+  const maxRaw = db.prepare(`SELECT COALESCE(MAX(id), 0) AS max_id FROM ${tableName}`).get().max_id;
+  const seqRaw = sequenceByName.has(tableName) ? sequenceByName.get(tableName) : 0;
+  const maxId = Number(maxRaw);
+  const seq = Number(seqRaw);
+  if (!Number.isSafeInteger(maxId)
+    || maxId < 0
+    || !Number.isSafeInteger(seq)
+    || seq < 0
+    || seq < maxId) {
+    throw new GmailEnrollmentDigestError(
+      "World State AUTOINCREMENT sequence state is malformed",
+      "gmail_enrollment_sequence_state_changed",
+    );
+  }
+  return {
+    tableName,
+    maxId,
+    seq,
+    gap: seq - maxId,
+  };
 }
 
 function rows(db, sql, args = []) {
