@@ -78,22 +78,109 @@ test("multiple independent logical Gmail sources validate without lineage crosso
   assert.notEqual(registry.logicalSources[0].logicalSourceId, registry.logicalSources[1].logicalSourceId);
 });
 
-test("read API reads exactly the jarvis_control registry scope and validates the whole result", () => {
+test("verified registry projection with matching checkpoint is accepted from exact control scope", () => {
   const rows = activeSource(logical(1), source(1));
-  let observed = null;
-  const store = {
-    getCurrentEntities(identity) {
-      observed = identity;
-      return rows;
-    },
-  };
-  const registry = readGmailSourceIdentityRegistry({ store, instanceId: INSTANCE_ID });
-  assert.deepEqual(observed, {
-    sourceType: GMAIL_SOURCE_IDENTITY_REGISTRY_SOURCE_TYPE,
-    sourceAccount: INSTANCE_ID,
-    scope: GMAIL_SOURCE_IDENTITY_REGISTRY_SCOPE,
+  const observed = [];
+  const store = authorityStore(rows, {
+    onRead(identity) { observed.push(identity); },
   });
+  const registry = readGmailSourceIdentityRegistry({ store, instanceId: INSTANCE_ID });
+  assert.equal(observed.length, 3);
+  for (const identityValue of observed) {
+    assert.deepEqual(identityValue, {
+      sourceType: GMAIL_SOURCE_IDENTITY_REGISTRY_SOURCE_TYPE,
+      sourceAccount: INSTANCE_ID,
+      scope: GMAIL_SOURCE_IDENTITY_REGISTRY_SCOPE,
+    });
+  }
   assert.equal(registry.entityCount, 2);
+});
+
+test("stale registry projection fails closed even with valid last-known rows", () => {
+  const error = capture(() => readGmailSourceIdentityRegistry({
+    store: authorityStore(activeSource(logical(1), source(1)), { status: "stale" }),
+    instanceId: INSTANCE_ID,
+  }));
+  assert.equal(error.code, "gmail_identity_registry_not_verified");
+});
+
+test("verified registry projection requires a checkpoint", () => {
+  const error = capture(() => readGmailSourceIdentityRegistry({
+    store: authorityStore(activeSource(logical(1), source(1)), { checkpoint: null }),
+    instanceId: INSTANCE_ID,
+  }));
+  assert.equal(error.code, "gmail_identity_registry_not_verified");
+});
+
+test("verified registry projection and checkpoint must name the same run", () => {
+  const error = capture(() => readGmailSourceIdentityRegistry({
+    store: authorityStore(activeSource(logical(1), source(1)), {
+      checkpoint: {
+        cursor: { version: 1 },
+        lastCompleteRunId: "run-other",
+        updatedAt: "2026-09-27T00:00:00.000Z",
+      },
+    }),
+    instanceId: INSTANCE_ID,
+  }));
+  assert.equal(error.code, "gmail_identity_registry_not_verified");
+});
+
+test("uninitialized registry with zero rows and no checkpoint is the valid empty registry", () => {
+  const registry = readGmailSourceIdentityRegistry({
+    store: authorityStore([], { status: "uninitialized", checkpoint: null }),
+    instanceId: "local",
+  });
+  assert.equal(registry.entityCount, 0);
+});
+
+test("uninitialized registry with current rows fails closed", () => {
+  const error = capture(() => readGmailSourceIdentityRegistry({
+    store: authorityStore(activeSource(logical(1), source(1)), {
+      status: "uninitialized",
+      checkpoint: null,
+    }),
+    instanceId: INSTANCE_ID,
+  }));
+  assert.equal(error.code, "gmail_identity_registry_not_verified");
+});
+
+test("verified registry rejects current rows exposed as non-verified", () => {
+  const rows = activeSource(logical(1), source(1)).map((row, index) => ({
+    ...row,
+    verificationStatus: index === 0 ? "stale" : "verified",
+  }));
+  const error = capture(() => readGmailSourceIdentityRegistry({
+    store: authorityStore(rows),
+    instanceId: INSTANCE_ID,
+  }));
+  assert.equal(error.code, "gmail_identity_registry_not_verified");
+});
+
+test("malformed projection metadata fails authoritative registry read closed", () => {
+  const store = authorityStore(activeSource(logical(1), source(1)));
+  store.getProjectionScope = () => ({ status: "verified", lastCompleteRunId: null, updatedAt: null });
+  const error = capture(() => readGmailSourceIdentityRegistry({ store, instanceId: INSTANCE_ID }));
+  assert.equal(error.code, "gmail_identity_registry_not_verified");
+});
+
+test("runtime Jarvis instance id grammar accepts local and exact 64-character boundary", () => {
+  for (const instanceId of ["local", `a${"b".repeat(63)}`]) {
+    const registry = readGmailSourceIdentityRegistry({
+      store: authorityStore([], { status: "uninitialized", checkpoint: null }),
+      instanceId,
+    });
+    assert.equal(registry.entityCount, 0);
+  }
+});
+
+test("runtime Jarvis instance id grammar rejects colon and values longer than 64 characters", () => {
+  for (const instanceId of ["local:one", `a${"b".repeat(64)}`]) {
+    assertRegistryError(() => readGmailSourceIdentityRegistry({
+      store: authorityStore([], { status: "uninitialized", checkpoint: null }),
+      instanceId,
+    }), "gmail_identity_registry_invalid");
+  }
 });
 
 test("malformed logicalSourceId fails closed", () => {
@@ -190,6 +277,43 @@ test("provider anchor rejects malformed and extension-bearing structures", () =>
   assertCanariesAbsent(String(error));
 });
 
+test("provider anchor must be verified no later than credential activation", () => {
+  const rows = activeSource(logical(1), source(1));
+  rows[1].payload.providerAnchor.verifiedAtUnix = NOW + 1;
+  assertRegistryError(() => validateGmailSourceIdentityRegistry(rows), "gmail_identity_registry_invalid");
+});
+
+test("provider anchor must remain valid through credential activation", () => {
+  const rows = activeSource(logical(1), source(1));
+  rows[1].payload.activatedAtUnix = NOW + 10;
+  rows[0].payload.createdAtUnix = NOW;
+  rows[0].payload.updatedAtUnix = NOW + 10;
+  rows[1].payload.providerAnchor.validUntilUnix = NOW + 9;
+  assertRegistryError(() => validateGmailSourceIdentityRegistry(rows), "gmail_identity_registry_invalid");
+});
+
+test("credential activation exactly at provider verification boundary is accepted", () => {
+  const rows = activeSource(logical(1), source(1));
+  rows[1].payload.providerAnchor.verifiedAtUnix = rows[1].payload.activatedAtUnix;
+  assert.equal(validateGmailSourceIdentityRegistry(rows).credentialGenerations.length, 1);
+});
+
+test("credential activation exactly at provider validity boundary is accepted", () => {
+  const rows = activeSource(logical(1), source(1), { activatedAtUnix: NOW + 20 });
+  rows[1].payload.providerAnchor.validUntilUnix = NOW + 20;
+  assert.equal(validateGmailSourceIdentityRegistry(rows).credentialGenerations.length, 1);
+});
+
+test("provider subject digest rejects unkeyed sha256 and accepts keyed hmac-sha256", () => {
+  const rejected = activeSource(logical(1), source(1));
+  rejected[1].payload.providerAnchor.subjectDigest = digest(1);
+  assertRegistryError(() => validateGmailSourceIdentityRegistry(rejected), "gmail_identity_registry_invalid");
+
+  const accepted = activeSource(logical(2), source(2));
+  accepted[1].payload.providerAnchor.subjectDigest = subjectDigest(2);
+  assert.equal(validateGmailSourceIdentityRegistry(accepted).credentialGenerations.length, 1);
+});
+
 test("provider anchor sourceAccount must equal generation sourceAccount", () => {
   const rows = activeSource(logical(1), source(1));
   rows[1].payload.providerAnchor.sourceAccount = source(2);
@@ -264,6 +388,20 @@ test("legacy retirement cannot assert lineage or coexist with the same active ge
     ...activeRows,
     forged,
   ]), "gmail_legacy_lineage_forbidden");
+});
+
+test("legacy retirement cannot overlap a superseded generation sourceAccount", () => {
+  const id = logical(1);
+  const rows = [
+    retiredBinding(id),
+    generation(id, 1, source(1), {
+      state: "superseded",
+      activatedAtUnix: NOW,
+      supersededAtUnix: NOW + 10,
+    }),
+    retirement(source(1)),
+  ];
+  assertRegistryError(() => validateGmailSourceIdentityRegistry(rows), "gmail_legacy_lineage_forbidden");
 });
 
 test("superseded binding cannot be resolved as active", () => {
@@ -491,7 +629,7 @@ function anchor(sourceAccount, index = 1) {
   return {
     version: "gmail-provider-identity-anchor-v1",
     proofMethodVersion: "provider-proof-v1",
-    subjectDigest: digest(index),
+    subjectDigest: subjectDigest(index),
     anchorKeyId: `anchor-key.${hex(index, 8)}`,
     sourceAccount,
     clientBindingId: digest(10_000 + index),
@@ -510,12 +648,48 @@ function source(index) {
   return `gmail.${hex(index, 24)}`;
 }
 
+function subjectDigest(index) {
+  return `hmac-sha256:${hex(index, 64)}`;
+}
+
 function digest(index) {
   return `sha256:${hex(index, 64)}`;
 }
 
 function hex(index, width) {
   return Number(index).toString(16).padStart(width, "0").slice(-width);
+}
+
+function authorityStore(rows, {
+  status = "verified",
+  projectionRunId = "run-1",
+  checkpoint = undefined,
+  onRead = null,
+} = {}) {
+  const projection = status === "uninitialized"
+    ? { status, lastCompleteRunId: null, updatedAt: null }
+    : { status, lastCompleteRunId: projectionRunId, updatedAt: "2026-09-27T00:00:00.000Z" };
+  const checkpointValue = checkpoint === undefined
+    ? {
+        cursor: { version: 1 },
+        lastCompleteRunId: projectionRunId,
+        updatedAt: "2026-09-27T00:00:00.000Z",
+      }
+    : checkpoint;
+  return {
+    getCurrentEntities(identityValue) {
+      onRead?.(identityValue);
+      return rows;
+    },
+    getProjectionScope(identityValue) {
+      onRead?.(identityValue);
+      return projection;
+    },
+    getCheckpoint(identityValue) {
+      onRead?.(identityValue);
+      return checkpointValue;
+    },
+  };
 }
 
 function registryAdapterFor(registry) {
