@@ -288,8 +288,9 @@ test("[G12,G15] startup config is explicit, finite, non-secret and does not repa
   assert.equal(config.gmailAccount, null);
   assert.equal(config.horizonDays, 14);
   assert.deepEqual(Object.keys(workerRuntimeConfig(config)).sort(), [
-    "bindingSetId", "calendarAccount", "calendarMode", "dbPath", "gmailAccount", "gmailMode",
-    "horizonDays", "instanceId", "moodleAccount", "runningSha", "storeRole",
+    "bindingSetId", "calendarAccount", "calendarMode", "dbPath", "gmailAccount",
+    "gmailBindingRevision", "gmailLogicalSourceId", "gmailMode", "horizonDays",
+    "instanceId", "moodleAccount", "runningSha", "storeRole",
   ]);
 
   for (const patch of [
@@ -297,6 +298,8 @@ test("[G12,G15] startup config is explicit, finite, non-secret and does not repa
     { ACADEMIC_REFRESH_GMAIL_MODE: undefined },
     { ACADEMIC_REFRESH_CALENDAR_MODE: "disabled", ACADEMIC_REFRESH_CALENDAR_ACCOUNT: CALENDAR },
     { ACADEMIC_REFRESH_GMAIL_MODE: "disabled", ACADEMIC_REFRESH_GMAIL_ACCOUNT: GMAIL },
+    { ACADEMIC_REFRESH_GMAIL_MODE: "disabled", ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID: GMAIL_LOGICAL },
+    { ACADEMIC_REFRESH_GMAIL_MODE: "disabled", ACADEMIC_REFRESH_GMAIL_BINDING_REVISION: "1" },
     { ACADEMIC_REFRESH_GMAIL_MODE: "bound", ACADEMIC_REFRESH_GMAIL_ACCOUNT: undefined, GMAIL_READONLY_CONNECTION_ID: GMAIL },
     { ACADEMIC_REFRESH_CALENDAR_MODE: "bound", ACADEMIC_REFRESH_CALENDAR_ACCOUNT: undefined, GOOGLE_CALENDAR_CONNECTION_ID: CALENDAR },
   ]) {
@@ -305,6 +308,17 @@ test("[G12,G15] startup config is explicit, finite, non-secret and does not repa
       AcademicRefreshMcpConfigurationError,
     );
   }
+
+  const boundGmail = loadAcademicRefreshMcpConfig({
+    ...env,
+    ACADEMIC_REFRESH_GMAIL_MODE: "bound",
+    ACADEMIC_REFRESH_GMAIL_LOGICAL_SOURCE_ID: GMAIL_LOGICAL,
+    ACADEMIC_REFRESH_GMAIL_BINDING_REVISION: "1",
+    ACADEMIC_REFRESH_GMAIL_ACCOUNT: GMAIL,
+  });
+  assert.equal(boundGmail.gmailLogicalSourceId, GMAIL_LOGICAL);
+  assert.equal(boundGmail.gmailBindingRevision, 1);
+  assert.equal(boundGmail.gmailAccount, GMAIL);
 
   assert.throws(
     () => loadAcademicRefreshMcpConfig({ ...env, JARVIS_ALLOW_NETWORK: "true" }),
