@@ -12,6 +12,10 @@ import {
 } from "../src/academic/gmail-new-source-enrollment-candidate.js";
 import { runGmailReadonlyStagedLive } from "../src/academic/gmail-readonly-staged-live.js";
 import {
+  inspectGmailEnrollmentNewSourceFootprint,
+  inspectGmailEnrollmentSequenceGapState,
+} from "../src/academic/gmail-new-source-enrollment-digest.js";
+import {
   readGmailSourceIdentityRegistry,
 } from "../src/academic/gmail-source-identity-registry.js";
 import {
@@ -185,6 +189,265 @@ test("missing bootstrap provenance is rejected as not promotable", async (t) => 
       `).run(JSON.stringify(cursor), NEW);
     });
     await assert.rejects(() => build(ctx), { code: "gmail_enrollment_gmail_not_promotable" });
+  });
+});
+
+test("new-source audit-only run in another scope is rejected independently", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      db.prepare(`
+        INSERT INTO automation_run
+          (id, trigger_name, source_type, source_account, scope, operation_mode,
+           status, started_at, finished_at, error_code, stats_json)
+        VALUES (?, 'synthetic', 'gmail', ?, 'unexpected_scope', 'read_only',
+                'failed', ?, ?, 'synthetic_failure', '{}')
+      `).run(
+        "unexpected-new-source-run",
+        NEW,
+        "2026-09-27T09:10:00.000Z",
+        "2026-09-27T09:10:01.000Z",
+      );
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("new-source checkpoint in another scope is rejected independently", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      const runId = latestNewGmailRunId(db);
+      db.prepare("UPDATE replay_control SET suppress_scope_commit = 1 WHERE id = 1").run();
+      try {
+        db.prepare(`
+          INSERT INTO source_checkpoint
+            (source_type, source_account, scope, cursor_json, last_complete_run_id, updated_at)
+          VALUES ('gmail', ?, 'unexpected_scope', '{}', ?, ?)
+        `).run(NEW, runId, "2026-09-27T09:11:00.000Z");
+      } finally {
+        db.prepare("UPDATE replay_control SET suppress_scope_commit = 0 WHERE id = 1").run();
+      }
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("new-source projection in another scope is rejected independently", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      const runId = latestNewGmailRunId(db);
+      db.prepare(`
+        INSERT INTO projection_scope
+          (source_type, source_account, scope, status, last_complete_run_id, updated_at)
+        VALUES ('gmail', ?, 'unexpected_scope', 'verified', ?, ?)
+      `).run(NEW, runId, "2026-09-27T09:12:00.000Z");
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("new-source scope_commit in another scope is rejected independently", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      const runId = latestNewGmailRunId(db);
+      db.prepare(`
+        INSERT INTO scope_commit
+          (source_type, source_account, scope, run_id, committed_at, cursor_json,
+           max_event_id, entity_count, commit_kind)
+        VALUES ('gmail', ?, 'unexpected_scope', ?, ?, '{}', 0, 0, 'complete_scope')
+      `).run(NEW, runId, "2026-09-27T09:13:00.000Z");
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("unexpected new-source observation_event entity type is rejected", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      db.prepare(`
+        UPDATE observation_event
+        SET entity_type = 'unexpected_gmail_entity'
+        WHERE id = (
+          SELECT id FROM observation_event
+          WHERE source_type = 'gmail' AND source_account = ?
+          ORDER BY id DESC LIMIT 1
+        )
+      `).run(NEW);
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("unexpected new-source current_entity type is rejected", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      db.prepare(`
+        UPDATE current_entity
+        SET entity_type = 'unexpected_gmail_entity'
+        WHERE source_type = 'gmail' AND source_account = ?
+      `).run(NEW);
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("unexpected new-source scope_commit_member type is rejected", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      db.prepare(`
+        UPDATE scope_commit_member
+        SET entity_type = 'unexpected_gmail_entity'
+        WHERE commit_id = (
+          SELECT id FROM scope_commit
+          WHERE source_type = 'gmail' AND source_account = ? AND scope = 'academic_mail_receipts'
+          ORDER BY id DESC LIMIT 1
+        )
+      `).run(NEW);
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_new_source_state_unexpected" },
+    );
+  });
+});
+
+test("canonical academic_mail_receipts footprint remains admitted", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    const footprint = inspectGmailEnrollmentNewSourceFootprint(ctx.stagePath, {
+      sourceAccount: NEW,
+    });
+    assert.equal(footprint.valid, true);
+    assert.equal(footprint.requiredScope, "academic_mail_receipts");
+    assert.deepEqual(footprint.allowedEntityTypes, [
+      "gmail_delivery_receipt",
+      "gmail_acquisition_health",
+    ]);
+    assert.equal((await build(ctx)).status, "verified_enrollment_candidate");
+  });
+});
+
+test("staged evidence requires explicit queryContractRebootstrapApplied=false", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    const missing = { ...ctx.gmailStageEvidence };
+    delete missing.queryContractRebootstrapApplied;
+    await assert.rejects(
+      () => build({ ...ctx, gmailStageEvidence: missing }),
+      { code: "gmail_enrollment_gmail_not_promotable" },
+    );
+    await assert.rejects(
+      () => build({
+        ...ctx,
+        gmailStageEvidence: {
+          ...ctx.gmailStageEvidence,
+          queryContractRebootstrapApplied: true,
+        },
+      }),
+      { code: "gmail_enrollment_gmail_not_promotable" },
+    );
+  });
+});
+
+test("staged evidence with explicit queryContractRebootstrapApplied=false is admitted", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    assert.equal(ctx.gmailStageEvidence.queryContractRebootstrapApplied, false);
+    assert.equal((await build(ctx)).status, "verified_enrollment_candidate");
+  });
+});
+
+test("staged evidence requires nonGmailStateUnchanged=true", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    for (const mode of ["missing", "false"]) {
+      const evidence = { ...ctx.gmailStageEvidence };
+      if (mode === "missing") delete evidence.nonGmailStateUnchanged;
+      else evidence.nonGmailStateUnchanged = false;
+      await assert.rejects(
+        () => build({ ...ctx, gmailStageEvidence: evidence }),
+        { code: "gmail_enrollment_gmail_not_promotable" },
+      );
+    }
+  });
+});
+
+test("staged evidence requires providerContentPersistedToStage=true", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    for (const mode of ["missing", "false"]) {
+      const evidence = { ...ctx.gmailStageEvidence };
+      if (mode === "missing") delete evidence.providerContentPersistedToStage;
+      else evidence.providerContentPersistedToStage = false;
+      await assert.rejects(
+        () => build({ ...ctx, gmailStageEvidence: evidence }),
+        { code: "gmail_enrollment_gmail_not_promotable" },
+      );
+    }
+  });
+});
+
+test("staged evidence rejects providerContentPersistedToProduction=true", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    await assert.rejects(
+      () => build({
+        ...ctx,
+        gmailStageEvidence: {
+          ...ctx.gmailStageEvidence,
+          providerContentPersistedToProduction: true,
+        },
+      }),
+      { code: "gmail_enrollment_gmail_not_promotable" },
+    );
+  });
+});
+
+test("observation_event sqlite_sequence gap tampering rejects candidate", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      db.prepare("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'observation_event'").run();
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_sequence_state_changed" },
+    );
+  });
+});
+
+test("scope_commit sqlite_sequence gap tampering rejects candidate", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    mutate(ctx.stagePath, (db) => {
+      db.prepare("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'scope_commit'").run();
+    });
+    await assert.rejects(
+      () => build(ctx),
+      { code: "gmail_enrollment_sequence_state_changed" },
+    );
+  });
+});
+
+test("normal Gmail acquisition and registry commit preserve both base sequence gaps", async (t) => {
+  await withCandidateStage(t, {}, async (ctx) => {
+    const base = ctx.preparation.sourceSequenceGaps;
+    assert.equal(Number.isSafeInteger(base.observationEvent), true);
+    assert.equal(Number.isSafeInteger(base.scopeCommit), true);
+    const result = await build(ctx);
+    assert.equal(result.status, "verified_enrollment_candidate");
+    const finalState = inspectGmailEnrollmentSequenceGapState(ctx.stagePath);
+    assert.equal(finalState.observationEvent.gap, base.observationEvent);
+    assert.equal(finalState.scopeCommit.gap, base.scopeCommit);
   });
 });
 
@@ -617,6 +880,17 @@ function providerAnchor(sourceAccount) {
     validUntilUnix: ACTIVATED + 3_600,
     attestationRef: `sha256:${"d".repeat(64)}`,
   };
+}
+
+function latestNewGmailRunId(db) {
+  const row = db.prepare(`
+    SELECT id
+    FROM automation_run
+    WHERE source_type = 'gmail' AND source_account = ? AND scope = 'academic_mail_receipts'
+    ORDER BY rowid DESC LIMIT 1
+  `).get(NEW);
+  assert.equal(typeof row?.id, "string");
+  return row.id;
 }
 
 function countNewProviderState(dbPath) {
