@@ -2,15 +2,15 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-21
+updated_at: 2026-09-27
 phase: Phase 3 academic shadow / maximum-context expansion
-status: teams_mail_transport_and_sender_routing_integrated_acq1a_in_review
+status: academic_refresh_chatgpt_e2e_proven_provider_freshness_recovery_next
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
   exact_head_policy: live_sync_before_substantial_work
-  latest_integrated_runtime_process_baseline: 0601c234042901a0b11a74bcb77d266190ed8150
+  latest_integrated_runtime_process_baseline: 58ed9709f7fc689ecf28651a5d31d57b1cedc2cc
   note: docs-only merges may advance main; do not recursively churn continuity to pin their SHA.
 
 verification:
@@ -297,7 +297,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: acq1a_world_state_ownership_quiescence_pr87_pending_independent_review
+    state: academic_refresh_e2e_proven_provider_recovery_next
     final_merge_order_authority: true
   rds3:
     integration_pr: 67
@@ -331,10 +331,12 @@ verification_policy:
   - RDS3 reasoning projection does not create truth/action/LLM authority.
 
 pending_independent_work:
-  - Academic_Refresh_Orchestration_Coverage_v1_issue_73
-  - source_availability_RnD_issue_65_as_basis
+  - Calendar_credential_recovery_after_expired_or_revoked_refresh_token
+  - Gmail_explicit_query_contract_rebootstrap
+  - explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
+  - authoritative_ACQ_1_two_cycle_live_proof_separately_authorized
+  - Academic_Refresh_secure_tunnel_persistent_autostart_hardening
   - manual_commitment_local_apply
-  - ACQ_1A_PR87_independent_reliability_review
   - Teams_missed_activity_one_message_live_semantic_proof
   - Teams_M365_coverage_expansion
   - branch_protection_issue_23_negative_test_evidence
@@ -342,12 +344,69 @@ pending_independent_work:
 
 next_sequence:
   - live_sync_current_main_before_substantial_work
-  - independently_review_ACQ_1A_PR87_exact_head_before_merge
-  - merge_ACQ_1A_only_after_reliability_acceptance
-  - implement_ACQ_1B_supervised_bounded_acquisition_and_two_cycle_proof
-  - preserve_local_read_side_autostart_without_provider_credentials
-  - preserve_issue_65_source_availability_semantics
+  - verify_clean_local_tree_and_production_safety_state
+  - recheck_Calendar_credential_health_with_minimum_bounded_probe_and_recover_only_if_unhealthy
+  - run_explicit_Gmail_query_contract_rebootstrap_only_through_integrated_gate
+  - run_only_explicitly_authorized_bounded_provider_acquisition_and_verified_promotion
+  - verify_refreshed_admitted_state_through_academic_refresh_read_side
+  - run_authoritative_ACQ_1_two_cycle_proof_only_with_separate_explicit_authorization
+  - preserve_local_read_side_without_provider_credentials_or_write_authority
   - do_not_expand_provider_OAuth_World_State_write_semantic_Gmail_or_LLM_authority_without_explicit_gate
+
+latest_checkpoint_2026_09_27:
+  canonical_main: 58ed9709f7fc689ecf28651a5d31d57b1cedc2cc
+  integrated_chain:
+    acq1a_world_state_ownership_pr87: 868e7a379e36fc09192d3050f02bd022fc15c570
+    acq1b_coordinator_pr92: 237b287247d7de42fba7e319fca402305ca141dd
+    acq1b_source_binding_pr93: d88dfdb89be20a0a77ecac5b91829e40a998c5eb
+    acq1_proof_telemetry_pr94: ba25aac2b92fddb3149091e7bd1b8b507dcd1215
+    acq1_cli_linkage_pr95: 60878860212f3ca5d9f834b6c27cc8f1563aaf7d
+    acq1_early_failure_evidence_pr96: 8ab0082d8bf94e27ef8be3af12653eef9845df68
+    gmail_query_contract_rebootstrap_pr99: 885c616821cc7192efab8320b1d5c0ce7037fe13
+    academic_refresh_payload_bound_pr100: 58ed9709f7fc689ecf28651a5d31d57b1cedc2cc
+  academic_refresh_payload_bound:
+    ordinary_entity_limit_bytes: 16384
+    exact_capability_snapshot_limit_bytes: 32768
+    observed_production_capability_snapshot_bytes: 17197
+    local_focused_tests: 26_pass
+    local_moodle_tests: 88_pass
+    local_core_tests: 1135_pass
+    full_verify: pass
+    pre_merge_gate_729_run_36262231013: pass_all_four_matrix_jobs
+    post_merge_gate_730_run_36263080497: pass_all_four_matrix_jobs
+  local_windows_runtime:
+    checkout_exact_main: true
+    working_tree_clean_after_sync: true
+    academic_refresh_task_running: true
+    academic_refresh_healthz: pass
+    local_mcp_endpoint: 127.0.0.1:8765
+    secure_tunnel_profile: jarvis-academic-refresh
+    secure_tunnel_running: true
+    secure_tunnel_persistent_autostart_proven: false
+  chatgpt_e2e:
+    tool: jarvis_academic_refresh
+    result_kind: academic_refresh
+    result_outcome: success
+    previous_payload_limit_failure_recurred: false
+    provider_acquisition_performed: false
+    world_state_mutation_performed: false
+    external_write_authorized: false
+    model_action_authority: none
+    proof: docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md
+  current_source_health:
+    coverage: partial
+    fresh_verified_sources: []
+    moodle: stale_verified_expired
+    calendar: stale_verified_expired
+    gmail: stale_verified_expired
+    gmail_semantic_content: unavailable_unauthorized
+  provider_recovery:
+    status: next_operational_problem
+    calendar: credential_health_recheck_required_recover_only_if_unhealthy
+    gmail: explicit_query_contract_rebootstrap_required
+    moodle: prior_acq1_attempt_completed_all_admitted_moodle_scopes
+    automatic_live_retry_allowed: false
+    authoritative_acq1_two_cycle_proof_requires_fresh_explicit_authorization: true
 
 critical_invariant: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
 ```

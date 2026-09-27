@@ -1,6 +1,6 @@
 # Jarvis — Workstream Coordination
 
-Updated: **2026-09-06**
+Updated: **2026-09-27**
 
 Status: **canonical coordination map**.
 
@@ -160,37 +160,34 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 
 ## Current workstream register
 
-### `primary-development`
+### `primary-development` / Main HQ
 
-- latest runtime/security baseline: `0288a9647761b6b53419ec2627538789c15966a6` (PR #28);
-- canonical docs reconciliation: PR #34, merge `4133b48d08087f98af29321f79cb2e70b278864d`, post-merge gate #518 success;
-- exact current `main`: always live-sync rather than relying on a pinned docs-only HEAD;
-- active posture: review returned lab packages and perform non-colliding process/integration hardening;
-- reserved surfaces: final integration order and canonical operational docs.
+- current substantive runtime baseline: `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`;
+- PR #100 Academic Refresh capability payload-bound fix is merged and real ChatGPT -> Secure MCP Tunnel -> local MCP -> production read-side success is proven;
+- ACQ-1A/1B foundations and failure-evidence hardening are integrated through PRs #87/#92/#93/#94/#95/#96;
+- Gmail explicit query-contract rebootstrap is integrated through PR #99;
+- final architecture, integration order, canonical docs and merge authority remain reserved to Main HQ.
 
-### `feature-lab-1`
+### `Jarvis Control Room 2`
 
-- package family: ContextPack v1;
-- original branch: `feature/context-pack-v1`;
-- original draft PR: #27;
-- original HEAD: `c3baefe5f599b09a68cf1519cb2788f9c567ee18`;
-- current task dispatched: pre-canonicalization resource hardening;
-- old PR #27 package is **not merge-ready unchanged** because structural resource bounds are insufficient before canonicalization;
-- hardening must also bound worst-case diagnostic output through bounded input maxima even though diagnostics are outside `maxContextBytes`;
-- scope remains standalone ContextPack package only;
-- no World State/replay/provider/email-semantic/authority integration is delegated.
+- operational recovery surface, not a second architecture authority;
+- current task family: provider freshness/recovery;
+- first dependencies: Calendar credential-health recheck/recovery-if-needed and Gmail explicit query-contract rebootstrap;
+- after those, bounded provider acquisition/promotion may proceed only with explicit live-operation authorization;
+- authoritative ACQ-1 two-cycle live proof remains separately authorized and must not auto-retry;
+- may consume Main-HQ handoffs and exact repository state but must not weaken source-specific gates.
 
 ### `dev-lab-2` / `reliability-lab`
 
-- current task: Source Health Diagnostics v1;
-- active branch: `reliability/source-health-diagnostics-v1`;
-- branch was created from `main@4133b48d08087f98af29321f79cb2e70b278864d` after live sync;
-- required posture: standalone deterministic interpretation of supplied source-state metadata;
-- must keep health, freshness, coverage/completeness and absence authority as independent axes;
-- must not become a second canonical health/freshness authority layer;
-- v1 must not touch World State schema/replay/checkpoints/providers/Morning Shadow/ContextPack integration.
+- current posture: no standing active package after PR #100;
+- owns narrowly scoped reliability/debugging work when dispatched;
+- must return exact-base/head, changed-file scope, tests and limitations to Main HQ;
+- does not independently redefine truth/authority contracts or merge substantial runtime work.
 
-Legacy `research/morning-brief-source-health-*` branches contain no unique commits relative to the modern baseline and are not an active owner of this task.
+### `feature-lab-1`
+
+- no current active package in this checkpoint;
+- remains available for isolated product/feature work only after Main-HQ dispatch.
 
 ### `research` / `security-review` / `docs-watchtower`
 
@@ -200,11 +197,14 @@ Legacy `research/morning-brief-source-health-*` branches contain no unique commi
 
 ## Integration queue
 
-1. hardened ContextPack package — after Feature Lab handoff;
-2. Source Health Diagnostics v1 — after Reliability Lab handoff;
-3. future live semantic-email gate — separate design/authority decision, not implied by current queue.
+1. docs-only reconciliation for the 2026-09-27 Academic Refresh E2E milestone;
+2. Calendar credential-health recheck, with recovery only if unhealthy — explicit operator/provider operation, not implied by docs integration;
+3. Gmail query-contract rebootstrap using the integrated explicit gate;
+4. bounded source acquisition and verified promotion/publication after explicit authorization;
+5. Academic Refresh read-only verification of refreshed admitted state;
+6. authoritative ACQ-1 two-cycle live proof only under separate explicit authorization.
 
-Main HQ may reorder, defer, adapt or reject any auxiliary package.
+Main HQ may reorder, defer, adapt or reject any auxiliary package. No live provider operation is authorized merely by appearing in this queue.
 
 ## Model / reasoning dispatch
 

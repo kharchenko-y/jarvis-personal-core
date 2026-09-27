@@ -1,6 +1,6 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-09-21**
+Updated: **2026-09-27**
 
 GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 
@@ -16,14 +16,65 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - canonical branch: `main`
-- current canonical substantive main at this handoff: `0601c234042901a0b11a74bcb77d266190ed8150`
+- current canonical substantive main at this handoff: `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
 - Academic Refresh MCP merge: PR #85 / `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`
 - TEAMS-1M-A offline foundation merge: PR #88 / `ee3dbf6c56b711fd66a1e6d1193c29aa9c885ac6`
 - Teams transport proof merge: PR #89 / `287fe9484607669fd7afc528ed5eacf71645192e`
 - Teams proven-sender routing merge: PR #90 / `0601c234042901a0b11a74bcb77d266190ed8150`
-- active implementation candidate: PR #87 `feature/acq1-world-state-ownership-v1`, pending independent Reliability review
-- current docs/continuity branch: `docs/local-mcp-autostart-continuity-2026-09-18`
+- ACQ-1A ownership/quiescence merged: PR #87 / `868e7a379e36fc09192d3050f02bd022fc15c570`
+- ACQ-1B coordinator core merged: PR #92 / `237b287247d7de42fba7e319fca402305ca141dd`
+- ACQ-1B source binding merged: PR #93 / `d88dfdb89be20a0a77ecac5b91829e40a998c5eb`
+- ACQ-1 proof telemetry merged: PR #94 / `ba25aac2b92fddb3149091e7bd1b8b507dcd1215`
+- ACQ-1 CLI linkage fix merged: PR #95 / `60878860212f3ca5d9f834b6c27cc8f1563aaf7d`
+- ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef9845df68`
+- Gmail query-contract rebootstrap merged: PR #99 / `885c616821cc7192efab8320b1d5c0ce7037fe13`
+- Academic Refresh capability-bound fix merged: PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+- current docs/continuity branch: `docs/academic-refresh-e2e-continuity-2026-09-27`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
+
+## 2026-09-27 Control Room handoff checkpoint
+
+This section is the current operational handoff and supersedes older active-task wording below when it conflicts.
+
+### Academic Refresh end-to-end state
+
+- local checkout: exact `main@58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+- working tree after sync: clean
+- local Scheduled Task: `Jarvis Academic Refresh MCP`, running
+- local MCP health: healthy at `127.0.0.1:8765`
+- Secure MCP Tunnel profile: `jarvis-academic-refresh`, restored and running
+- real ChatGPT tool call: `jarvis_academic_refresh` -> `kind=academic_refresh`, `outcome=success`
+- previous `morning_payload_json_limit_exceeded`: no longer reproduced
+- provider acquisition during this proof: false
+- production World State mutation during this proof: false
+- current coverage: partial
+- current fresh verified sources: none
+- Moodle / Calendar / Gmail: all `stale_verified / expired`
+- Gmail semantic content remains unavailable/unauthorized
+
+Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+
+### Active operational problem
+
+The active problem is now **provider recovery/freshness**, not MCP transport.
+
+Known constraints:
+
+- Calendar: the 2026-09-23 attempt proved an expired/revoked refresh token, but the later 2026-09-25 proof recorded Calendar verification. Current credential health is therefore unknown until re-probed; recover only if the bounded health probe fails.
+- Gmail: the changed Teams sender-routing query changed the query-contract fingerprint; PR #99 added an explicit operator-only rebootstrap path. No implicit migration is allowed.
+- Moodle: prior ACQ-1 proof reached and verified all admitted Moodle freshness-policy scopes before the later Calendar/Gmail blockers.
+- ACQ-1: one previous real two-cycle attempt stopped in cycle 1; no automatic retry was performed. The authoritative two-cycle proof remains a separate explicit authorization boundary.
+
+Recommended sequence in Jarvis Control Room 2:
+
+1. verify exact current `main`, clean local tree and production safety state;
+2. run the minimum bounded Google Calendar credential-health probe; repair/reauthorize only if it fails;
+3. perform explicit Gmail query-contract rebootstrap through the integrated gate, with verified promotion only;
+4. perform separately authorized bounded source acquisitions/promotion;
+5. re-run `jarvis_academic_refresh` as a read-only freshness check;
+6. only with separate explicit authorization, run one authoritative ACQ-1 two-cycle proof with no automatic retry.
+
+The separate Academic Refresh Secure MCP Tunnel process is currently manual runtime state; repository proof does not yet establish persistent tunnel-client autostart.
 
 ## Global authority
 
@@ -199,21 +250,21 @@ No new Gmail provider read is needed for this development cycle. Build and test 
 
 Proof: `docs/jarvis/TEAMS_MAIL_TRANSPORT_LIVE_PROOF_2026-09-21.md`
 
-## ACQ-1A — active integration candidate
+## ACQ-1A / ACQ-1B — integrated acquisition foundation
 
-PR #87 (`feature/acq1-world-state-ownership-v1`) implements the World State ownership/quiescence prerequisite for supervised provider acquisition:
+ACQ-1A and the ACQ-1B coordinator/source-binding/proof-telemetry chain are integrated.
 
-- repository-wide production ownership evidence;
-- true read/write access leases;
-- bounded publication quiescence barrier;
-- generation/replay binding;
-- Calendar/Gmail whole-database promotion ownership;
-- replay/snapshot/backup enforcement;
-- real-process duplicate-owner and live-reader witnesses.
+Relevant merges:
 
-The branch has passed hosted Ubuntu/Windows verification after current-main reconciliation, but **must not merge until independent Reliability reviews its exact current HEAD**.
+- PR #87 — World State Ownership & Quiescence v1: `868e7a379e36fc09192d3050f02bd022fc15c570`
+- PR #92 — supervised acquisition coordinator core: `237b287247d7de42fba7e319fca402305ca141dd`
+- PR #93 — existing academic source binding: `d88dfdb89be20a0a77ecac5b91829e40a998c5eb`
+- PR #94 — live two-cycle proof telemetry: `ba25aac2b92fddb3149091e7bd1b8b507dcd1215`
+- PR #95 — live-proof CLI module linkage: `60878860212f3ca5d9f834b6c27cc8f1563aaf7d`
+- PR #96 — early-failure evidence preservation: `8ab0082d8bf94e27ef8be3af12653eef9845df68`
 
-ACQ-1B coordinator/two-cycle acquisition remains subsequent work.
+The first real provider-backed proof attempt later established that Moodle completed its admitted scopes, while downstream provider-specific blockers prevented a verified two-cycle proof. Do not treat those blockers as permission to bypass source-specific recovery gates.
+
 ## Moodle / Teams / manual commitments
 
 - Moodle Maximum Context wave 1 complete/runtime verified
