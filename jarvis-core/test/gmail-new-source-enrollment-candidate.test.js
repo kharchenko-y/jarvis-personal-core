@@ -73,6 +73,76 @@ test("valid independent new-source enrollment candidate is accepted", async (t) 
   });
 });
 
+test("production base observation_event sequence gap blocks preparation", async (t) => {
+  const dir = createDir(t, "jarvis-enrollment-base-observation-sequence-");
+  const sourcePath = path.join(dir, "source.sqlite");
+  const stagePath = path.join(dir, "stage.sqlite");
+  initialize(sourcePath);
+  await seedGenericScope(sourcePath, {
+    sourceType: "vu_moodle",
+    sourceAccount: "emokymai.vu.lt",
+    scope: "active_courses",
+    entityType: "academic_course",
+    entityKey: "course",
+  });
+  mutate(sourcePath, (db) => {
+    db.prepare("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'observation_event'").run();
+  });
+
+  await assert.rejects(
+    () => prepareGmailNewSourceEnrollmentCandidateBase({
+      sourcePath,
+      stagePath,
+      instanceId: INSTANCE_ID,
+      newSourceAccount: NEW,
+      nowUnix: ACTIVATED - 60,
+    }),
+    { code: "gmail_enrollment_sequence_state_changed" },
+  );
+  assert.equal(fs.existsSync(stagePath), false);
+});
+
+test("production base scope_commit sequence gap blocks preparation", async (t) => {
+  const dir = createDir(t, "jarvis-enrollment-base-commit-sequence-");
+  const sourcePath = path.join(dir, "source.sqlite");
+  const stagePath = path.join(dir, "stage.sqlite");
+  initialize(sourcePath);
+  await seedGenericScope(sourcePath, {
+    sourceType: "vu_moodle",
+    sourceAccount: "emokymai.vu.lt",
+    scope: "active_courses",
+    entityType: "academic_course",
+    entityKey: "course",
+  });
+  mutate(sourcePath, (db) => {
+    db.prepare("UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'scope_commit'").run();
+  });
+
+  await assert.rejects(
+    () => prepareGmailNewSourceEnrollmentCandidateBase({
+      sourcePath,
+      stagePath,
+      instanceId: INSTANCE_ID,
+      newSourceAccount: NEW,
+      nowUnix: ACTIVATED - 60,
+    }),
+    { code: "gmail_enrollment_sequence_state_changed" },
+  );
+  assert.equal(fs.existsSync(stagePath), false);
+});
+
+test("canonical production base records exact zero sequence gaps", async (t) => {
+  await withPreparedBase(t, {}, async (ctx) => {
+    assert.deepEqual(ctx.preparation.sourceSequenceGaps, {
+      observationEvent: 0,
+      scopeCommit: 0,
+    });
+    const sourceState = inspectGmailEnrollmentSequenceGapState(ctx.sourcePath);
+    assert.equal(sourceState.observationEvent.gap, 0);
+    assert.equal(sourceState.scopeCommit.gap, 0);
+  });
+});
+
 test("new source begins with zero durable state before staged acquisition", async (t) => {
   await withPreparedBase(t, {}, async (ctx) => {
     assert.equal(ctx.preparation.newSourceFresh, true);
@@ -438,16 +508,17 @@ test("scope_commit sqlite_sequence gap tampering rejects candidate", async (t) =
   });
 });
 
-test("normal Gmail acquisition and registry commit preserve both base sequence gaps", async (t) => {
+test("normal Gmail acquisition and registry commit finish with exact zero sequence gaps", async (t) => {
   await withCandidateStage(t, {}, async (ctx) => {
-    const base = ctx.preparation.sourceSequenceGaps;
-    assert.equal(Number.isSafeInteger(base.observationEvent), true);
-    assert.equal(Number.isSafeInteger(base.scopeCommit), true);
+    assert.deepEqual(ctx.preparation.sourceSequenceGaps, {
+      observationEvent: 0,
+      scopeCommit: 0,
+    });
     const result = await build(ctx);
     assert.equal(result.status, "verified_enrollment_candidate");
     const finalState = inspectGmailEnrollmentSequenceGapState(ctx.stagePath);
-    assert.equal(finalState.observationEvent.gap, base.observationEvent);
-    assert.equal(finalState.scopeCommit.gap, base.scopeCommit);
+    assert.equal(finalState.observationEvent.gap, 0);
+    assert.equal(finalState.scopeCommit.gap, 0);
   });
 });
 
