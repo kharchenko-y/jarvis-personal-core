@@ -225,6 +225,7 @@ export async function buildGmailNewSourceEnrollmentCandidate({
   }
 
   assertNewSourceFootprint(stage, newSourceAccount);
+  assertSequenceGapsUnchanged(stage, preparation.sourceSequenceGaps);
 
   const preRegistryStructure = inspectDatabaseStructure(stage, newSourceAccount);
   assertStageStructure(preRegistryStructure);
