@@ -1,5 +1,7 @@
 const GOOGLE_TOKENINFO_ENDPOINT = "https://oauth2.googleapis.com/tokeninfo";
 const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const GOOGLE_OPENID_SCOPE = "openid";
+const REQUIRED_SCOPE_SET = Object.freeze([GMAIL_READONLY_SCOPE, GOOGLE_OPENID_SCOPE]);
 const MAX_RESPONSE_BYTES = 16 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_TIMEOUT_MS = 30_000;
@@ -204,13 +206,15 @@ function normalizeScopeSet(value) {
     || scopes.some((scope) => scope.length === 0 || Buffer.byteLength(scope, "utf8") > MAX_SCOPE_UTF8_BYTES)) {
     throw failure("gmail_provider_scope_mismatch", "Google tokeninfo scope evidence is outside bounded limits");
   }
-  if (new Set(scopes).size !== scopes.length) {
+  const scopeSet = new Set(scopes);
+  if (scopeSet.size !== scopes.length) {
     throw failure("gmail_provider_scope_mismatch", "Google tokeninfo scope evidence contains duplicates");
   }
-  if (scopes.length !== 1 || scopes[0] !== GMAIL_READONLY_SCOPE) {
-    throw failure("gmail_provider_scope_mismatch", "Google tokeninfo scope evidence is not exact Gmail read-only");
+  if (scopeSet.size !== REQUIRED_SCOPE_SET.length
+    || REQUIRED_SCOPE_SET.some((scope) => !scopeSet.has(scope))) {
+    throw failure("gmail_provider_scope_mismatch", "Google tokeninfo scope evidence is not the exact identity-bound Gmail read-only set");
   }
-  return Object.freeze([...scopes]);
+  return Object.freeze([...REQUIRED_SCOPE_SET]);
 }
 
 function normalizeClientField(value) {
