@@ -196,7 +196,7 @@ PR #16, #25, #26 and #28 remain integrated. No live semantic-email materializati
 
 Current sequence:
 
-1. investigate retained Moodle source/data-quality conflicts without rewriting provider facts; first known case is `3rd Self-reflection until 21st of December` represented as `overdue_open` with `sourceConflictPresent=true`;
+1. investigate retained Moodle source/data-quality conflicts without rewriting provider facts; Issue #102 tracks the first known case, `3rd Self-reflection until 21st of December` represented as `overdue_open` with `sourceConflictPresent=true`;
 2. characterize and, where repository-safe, improve the bounded Moodle `capability_unavailable` / `runtime_capability_denied` coverage path;
 3. preserve Gmail as health-only until a separately authorized semantic materialization/review path exists;
 4. run one authoritative ACQ-1 two-cycle live proof only under separate explicit authorization and without automatic retry;
