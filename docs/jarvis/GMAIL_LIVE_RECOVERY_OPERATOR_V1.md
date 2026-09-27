@@ -364,3 +364,35 @@ Required repair:
 The existing CLI already serializes `...result`, so no CLI semantic change is required.
 
 No other existing file is authorized by this scope expansion.
+
+
+## 16. Live provider-subject repair: exact OpenID identity scope
+
+The first real Provider Identity Anchor attempt on 2026-09-27 authenticated
+successfully but failed closed with `gmail_provider_subject_unavailable`.
+
+Google's access-token introspection only provides the immutable Google `sub`
+identity claim when the token is identity-bound. The previous bootstrap requested
+only `gmail.readonly`, while the Provider Anchor contract required `sub`. That
+made the live contract unsatisfiable.
+
+Main-HQ therefore ratifies the minimal scope repair:
+
+- Gmail content authority remains exactly
+  `https://www.googleapis.com/auth/gmail.readonly`;
+- add exactly the OIDC identity scope `openid`;
+- do not request `email`, `profile`, Gmail write/modify/send, or any other scope;
+- tokeninfo must admit exactly the two-scope set
+  `{ gmail.readonly, openid }`, independent of provider ordering;
+- Provider Anchor scopeSetId becomes `gmail-readonly-openid-v1`;
+- the raw provider `sub` remains transient and is persisted only as the existing
+  keyed HMAC subjectDigest;
+- no email address or profile field is retained or needed.
+
+This is an identity-proof compatibility repair. It does not widen Gmail data
+authority and it does not change Candidate, publication, registry lineage, or
+Academic Refresh semantics.
+
+A credential minted under the old gmail.readonly-only scope set cannot satisfy the
+Provider Anchor and must not be reused for this recovery. Start a fresh recovery
+attempt with a new credential file and new sourceAccount.
