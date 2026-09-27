@@ -1,14 +1,14 @@
 # Jarvis — Phase 3 Status
 
-Updated: **2026-09-17**
+Updated: **2026-09-27**
 
-Status: **Maximum-Context academic shadow architecture remains active. Calendar production read/correlation and Gmail production health-only consumption remain established. ContextPack v1, Source Health Diagnostics v1, Morning Brief Context Assembly v1, bounded Morning materialization and Morning Brief Reasoning Projection v1 are integrated. RDS #3 is complete. The next product-facing work is Academic Refresh Orchestration / Coverage v1, grounded in Issue #65 source-availability R&D.**
+Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel. ACQ-1A/1B acquisition foundations are integrated; the Academic Refresh capability payload-bound defect is fixed and production-read proven. Current admitted source state is stale/partial, so provider credential recovery and explicitly authorized bounded refresh are the next operational concern.**
 
 ## Current substantive baseline
 
 Always live-sync exact `main` before substantial work. The current canonical runtime/process baseline is:
 
-`8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9`
+`58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
 
 Key completed integrations:
 
@@ -29,6 +29,39 @@ RDS #2 verification remains historical proof:
 - PR #42 post-merge Gate #542 / `34038479358`: Ubuntu SUCCESS, Windows SUCCESS.
 
 Docs-only reconciliation commits may advance `main`; do not recursively churn docs merely to pin their SHA. The substantive baseline remains the latest runtime/process integration.
+
+## 2026-09-27 integration checkpoint
+
+Since the earlier RDS #3 baseline, the following runtime/reliability chain has been integrated:
+
+- PR #85 — Academic Refresh MCP Adapter v1;
+- PR #87 — ACQ-1A World State Ownership & Quiescence v1;
+- PR #92 — ACQ-1B supervised acquisition coordinator core;
+- PR #93 — existing academic source binding;
+- PR #94 — ACQ-1 live two-cycle proof telemetry;
+- PR #95 — live-proof CLI module linkage fix;
+- PR #96 — early-failure evidence preservation;
+- PR #99 — explicit Gmail query-contract rebootstrap;
+- PR #100 — closed Academic Refresh capability-snapshot payload bound.
+
+PR #100 preserved the ordinary 16384-byte per-entity payload limit and added a 32768-byte ceiling only for the exact `vu_moodle / source_capabilities / source_capability_snapshot` tuple. The observed production snapshot was 17197 bytes.
+
+Verification of PR #100:
+
+- local focused tests: 26/26;
+- Moodle: 88/88;
+- Jarvis Core: 1135/1135;
+- full verify: PASS;
+- pre-merge gate #729 / `36262231013`: all four matrix jobs PASS;
+- post-merge gate #730 / `36263080497`: all four matrix jobs PASS.
+
+After the local Windows service was synchronized and restarted on exact main `58ed9709...`, the Secure MCP Tunnel was restored and a real ChatGPT `jarvis_academic_refresh` call returned `kind=academic_refresh`, `outcome=success`.
+
+The former `morning_payload_json_limit_exceeded` did not recur.
+
+This proves the read-side route end-to-end but does not prove freshness. The successful read itself performed no provider acquisition and reported all three represented sources as stale/expired with partial coverage.
+
+Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
 
 ## ContextPack v1
 
@@ -144,23 +177,30 @@ The authority-bearing pipeline remains:
 
 PR #16, #25, #26 and #28 remain integrated. No live semantic-email materialization or real production semantic review/provenance/operator-authority event was performed by those offline security gates. Any future semantic provider operation requires a separate bounded gate.
 
-## Workstream state after RDS #3
+## Workstream state after the Academic Refresh E2E milestone
 
-- `primary-development` / Main HQ — RDS #3 integration complete; final architecture, integration and merge-order authority remains with HQ;
-- Package A/B/C and Watchtower blockers #68/#69 are completed and no longer pending prep/integration work;
-- next product-facing package: **Academic Refresh Orchestration / Coverage v1** (Issue #73);
-- source-availability R&D basis: **Issue #65**, including explicit distinction between connector installed/authenticated/exposed/current-conversation-allowed/action-allowed/provider-success states and the invariant that one source failure must not erase other successful source evidence;
+- `primary-development` / Main HQ — repository-side integration through PR #100 is complete; architecture/integration/merge-order authority remains with HQ.
+- `Jarvis Control Room 2` — next operational recovery surface: Calendar credential recovery, Gmail explicit query-contract rebootstrap, bounded provider refresh/promotion, and later ACQ-1 proof only under explicit authorization.
+- `dev-lab-2` / reliability — used for narrowly scoped reliability patches; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` retain coordination/adversarial/continuity roles without independent merge authority.
 
 `CHAT = disposable workspace`; `GITHUB = persistent project memory`.
 
 ## Next architecture work
 
-**RDS #3 is complete. The next product-facing work is Academic Refresh Orchestration / Coverage v1.**
+**The next work is provider recovery/freshness under the already-integrated bounded acquisition architecture.**
 
-That package must compose existing admitted read-only academic source state while preserving independent per-source outcomes and canonical source-health semantics. Issue #65 is the source-availability R&D basis; Issue #73 is the implementation dispatch.
+Current sequence:
 
-No provider/OAuth/World-State-write/semantic-Gmail/LLM/scheduler/notification/external-write expansion is implied by this transition. Any such expansion requires a separate explicit Main-HQ gate.
+1. repair Google Calendar credential health after the previously proven expired/revoked refresh token;
+2. perform the explicit Gmail query-contract rebootstrap added by PR #99 rather than any implicit migration;
+3. run only explicitly authorized bounded Moodle/Calendar/Gmail acquisition and verified promotion/publication paths;
+4. use the now-proven Academic Refresh read-side to inspect refreshed admitted state;
+5. run one authoritative ACQ-1 two-cycle proof only under separate explicit authorization and without automatic retry.
+
+The Secure MCP Tunnel daemon is currently a manual runtime process; persistent tunnel-client autostart remains separate future operational hardening.
+
+No provider/OAuth/World-State-write/semantic-Gmail/LLM/scheduler/notification/external-write expansion is implied by this transition. Any such expansion still requires a separate explicit Main-HQ gate.
 
 ## Non-negotiable invariants
 
