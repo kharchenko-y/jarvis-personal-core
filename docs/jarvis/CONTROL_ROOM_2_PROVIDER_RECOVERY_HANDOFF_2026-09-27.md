@@ -119,9 +119,9 @@ A prior real provider-backed ACQ-1 attempt failed on the first Calendar scope wi
 
 The root provider cause was independently confirmed as an **expired/revoked Google Calendar refresh token**.
 
-Do not rerun ACQ-1 before Calendar credential recovery.
+A later controlled proof on 2026-09-25 recorded Calendar as verified / publication complete before Gmail failed at prepare. Therefore do **not** assume the Calendar credential is currently either healthy or broken.
 
-Calendar recovery should be isolated from content acquisition as much as possible. Prefer the minimum OAuth/token-health operation required to restore the existing read-only Calendar path.
+Before another broad acquisition, run the minimum bounded Calendar credential-health probe. Perform credential recovery only if that probe fails.
 
 ### Gmail
 
@@ -180,8 +180,8 @@ Do not infer a current safe state from historical evidence; re-check before any 
 
 1. Live-sync exact GitHub `main`; confirm local exact SHA and clean tree.
 2. Re-check production World State safety/quiescence before provider-backed work.
-3. Recover Google Calendar OAuth credential health with the smallest bounded operation possible.
-4. Verify Calendar auth works before any broad acquisition.
+3. Re-check Google Calendar OAuth credential health with the smallest bounded operation possible.
+4. Recover/reauthorize Calendar only if that probe fails; otherwise preserve the existing credential path and move on.
 5. Perform explicit Gmail query-contract rebootstrap through the integrated standalone Gmail gate.
 6. Verify staged output and use only the existing verified production promotion path; no direct DB edits.
 7. Only after both source-specific recoveries are clean, perform explicitly authorized bounded provider acquisition for Moodle/Calendar/Gmail as needed.
@@ -193,7 +193,7 @@ Do not infer a current safe state from historical evidence; re-check before any 
 Do not perform without fresh explicit user authorization:
 
 - live Moodle/Calendar/Gmail provider acquisition
-- Calendar OAuth recovery if it exchanges/uses live provider credentials
+- Calendar OAuth credential-health/recovery operations that exchange/use live provider credentials
 - Gmail query-contract rebootstrap against the real provider
 - authoritative ACQ-1 two-cycle live proof
 - broader OAuth scopes
