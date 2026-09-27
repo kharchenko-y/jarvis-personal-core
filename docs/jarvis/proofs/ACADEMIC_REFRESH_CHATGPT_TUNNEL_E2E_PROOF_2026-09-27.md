@@ -90,7 +90,7 @@ This is a successful read of admitted stored state, not proof of current provide
 
 Provider recovery/freshness is now the active problem:
 
-1. Calendar credential recovery remains separate because a prior provider-backed attempt identified an expired/revoked Calendar refresh token.
+1. Calendar credential health must be re-checked separately: the 2026-09-23 provider-backed attempt identified an expired/revoked refresh token, while the later 2026-09-25 proof recorded Calendar verification. Recover only if the current bounded health probe fails.
 2. Gmail requires the integrated explicit query-contract rebootstrap before the changed Teams sender-routing query can become the current checkpoint contract.
 3. Moodle/Calendar/Gmail provider acquisition and verified promotion remain explicit live operations.
 4. The authoritative ACQ-1 two-cycle proof remains a separate explicit authorization boundary.
