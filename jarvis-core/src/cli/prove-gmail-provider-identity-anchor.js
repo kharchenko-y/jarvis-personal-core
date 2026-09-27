@@ -56,9 +56,9 @@ export async function proveGmailLiveRecoveryProviderAnchor({
     throw failure("anchor_key_invalid", "Provider-anchor key must be exactly 32 bytes");
   }
 
-  const deps = dependencies || await loadDependencies();
   let credentialEnv;
   try {
+    const deps = dependencies || await loadDependencies();
     credentialEnv = deps.loadGmailReadonlyEnvFile(args.envFile);
     const connectionId = deps.resolveGmailReadonlyConnectionId(credentialEnv);
     const binding = deps.deriveGmailCredentialSourceAccount({
