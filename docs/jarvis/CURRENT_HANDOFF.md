@@ -32,49 +32,49 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 - current docs/continuity branch: `docs/academic-refresh-e2e-continuity-2026-09-27`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
-## 2026-09-27 Control Room handoff checkpoint
+## 2026-09-27 provider recovery closeout checkpoint
 
-This section is the current operational handoff and supersedes older active-task wording below when it conflicts.
+This section is the current operational handoff and supersedes older provider-recovery wording below when it conflicts.
 
-### Academic Refresh end-to-end state
+### Current runtime and source state
 
-- local checkout: exact `main@58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- working tree after sync: clean
-- local Scheduled Task: `Jarvis Academic Refresh MCP`, running
-- local MCP health: healthy at `127.0.0.1:8765`
-- Secure MCP Tunnel profile: `jarvis-academic-refresh`, restored and running
-- real ChatGPT tool call: `jarvis_academic_refresh` -> `kind=academic_refresh`, `outcome=success`
-- previous `morning_payload_json_limit_exceeded`: no longer reproduced
-- provider acquisition during this proof: false
-- production World State mutation during this proof: false
-- current coverage: partial
-- current fresh verified sources: none
-- Moodle / Calendar / Gmail: all `stale_verified / expired`
-- Gmail semantic content remains unavailable/unauthorized
+- canonical GitHub `main` at closeout start: `0acefd42402d76e523279bdfa033469bba7e62a7`; latest substantive runtime/process integration remains PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+- local Scheduled Task: `Jarvis Academic Refresh MCP`, final state `Running`
+- local MCP health: `ok=true` at `127.0.0.1:8765`
+- process target: `jarvis-core/src/mcp/academic-refresh-server.js`
+- Calendar bounded credential/registry probe: `verified_registry_read`
+- Moodle bounded site-info probe: `verified_site_info`
+- coordinated Moodle + Calendar refresh: `completed`, no recovery required, zero retries
+- Moodle outcome: `verified / generation_advance`
+- Calendar outcome: `verified / publication_complete`
+- Gmail in that coordinated cycle: intentionally `skipped`
+- post-cycle replay: matched
+- ownership/publication: cleared
+- leases: 0
+- provider/external write authorization: false
+- post-refresh real ChatGPT `jarvis_academic_refresh`: `outcome=success`
+- fresh verified sources now represented by the read-side: Moodle, Calendar, Gmail
+- coverage remains partial
+- Moodle limitations retained: `capability_unavailable`, `runtime_capability_denied`
+- Gmail remains health-only; semantic content unavailable/unauthorized
+- global absence claims remain forbidden
 
-Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+Durable closeout proof:
+
+`docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
 
 ### Active operational problem
 
-The active problem is now **provider recovery/freshness**, not MCP transport.
+The provider-freshness recovery episode is closed. Do **not** repeat Calendar/Gmail/Moodle recovery just to refresh evidence while the read-side remains fresh.
 
-Known constraints:
+Next non-blocking concerns are:
 
-- Calendar: the 2026-09-23 attempt proved an expired/revoked refresh token, but the later 2026-09-25 proof recorded Calendar verification. Current credential health is therefore unknown until re-probed; recover only if the bounded health probe fails.
-- Gmail: the changed Teams sender-routing query changed the query-contract fingerprint; PR #99 added an explicit operator-only rebootstrap path. No implicit migration is allowed.
-- Moodle: prior ACQ-1 proof reached and verified all admitted Moodle freshness-policy scopes before the later Calendar/Gmail blockers.
-- ACQ-1: one previous real two-cycle attempt stopped in cycle 1; no automatic retry was performed. The authoritative two-cycle proof remains a separate explicit authorization boundary.
+1. retained Moodle source/data-quality conflict investigation, starting with `3rd Self-reflection until 21st of December` represented as `overdue_open` with `sourceConflictPresent=true`;
+2. characterization of Moodle capability/runtime-denied warnings as partial coverage;
+3. authoritative ACQ-1 two-cycle live proof only under separate explicit authorization;
+4. persistent Secure MCP Tunnel daemon autostart hardening if still desired.
 
-Recommended sequence in Jarvis Control Room 2:
-
-1. verify exact current `main`, clean local tree and production safety state;
-2. run the minimum bounded Google Calendar credential-health probe; repair/reauthorize only if it fails;
-3. perform explicit Gmail query-contract rebootstrap through the integrated gate, with verified promotion only;
-4. perform separately authorized bounded source acquisitions/promotion;
-5. re-run `jarvis_academic_refresh` as a read-only freshness check;
-6. only with separate explicit authorization, run one authoritative ACQ-1 two-cycle proof with no automatic retry.
-
-The separate Academic Refresh Secure MCP Tunnel process is currently manual runtime state; repository proof does not yet establish persistent tunnel-client autostart.
+Fresh != complete. Partial coverage and unavailable semantics remain explicit.
 
 ## Global authority
 
