@@ -1,6 +1,6 @@
 # Jarvis — Workstream Coordination
 
-Updated: **2026-09-27**
+Updated: **2026-09-28**
 
 Status: **canonical coordination map**.
 
@@ -170,11 +170,12 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 
 ### `Jarvis Control Room 2`
 
-- operational recovery surface, not a second architecture authority;
-- current task family: provider freshness/recovery;
-- first dependencies: Calendar credential-health recheck/recovery-if-needed and Gmail explicit query-contract rebootstrap;
-- after those, bounded provider acquisition/promotion may proceed only with explicit live-operation authorization;
+- historical/standby operational recovery surface, not a second architecture authority;
+- the 2026-09-27 Calendar/Moodle provider-freshness recovery is closed successfully;
+- Academic Refresh clean-logon Secure MCP Tunnel autostart is proven on 2026-09-28 and Issue #105 is closed;
+- any future bounded provider acquisition/promotion still requires explicit live-operation authorization;
 - authoritative ACQ-1 two-cycle live proof remains separately authorized and must not auto-retry;
+- stale-by-age source state does not itself grant standing refresh authority;
 - may consume Main-HQ handoffs and exact repository state but must not weaken source-specific gates.
 
 ### `dev-lab-2` / `reliability-lab`
