@@ -11,7 +11,7 @@ export function renderAcademicMorningShadowText(model, {
   lines.push(`Manual: ${displayText(model.manualHealth || "not_connected")}`);
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
   renderDeadlineReviewSummary(lines, model.deadlineReview);
-  const deadlineReviewTimeZone = model.deadlineReview?.academicTimeZone || "Europe/Vilnius";
+  const deadlineReviewTimeZone = "Europe/Vilnius";
 
   if (model.schedule) renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
   if (model.referenceSchedule) renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
