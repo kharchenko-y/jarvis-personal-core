@@ -362,6 +362,33 @@ test("v2 wire binds applicable counts to available review rows and enforces reso
   );
 });
 
+test("v2 wire rejects count permutation and decision-state drift visible in retained review rows", () => {
+  const swapped = coreV2();
+  swapped.currentAdmittedState.moodle.deadlineConflictReviews.rawTemporalActionRequired = {
+    overdue: 0,
+    dueWithin24Hours: 1,
+  };
+  swapped.currentAdmittedState.moodle.deadlineConflictReviews.planningApplicableReview = {
+    overdue: 0,
+    dueWithin24Hours: 1,
+  };
+  swapped.currentAdmittedState.moodle.deadlineConflictReviews.remainderNotPlanningApplicable = {
+    overdue: 0,
+    dueWithin24Hours: 0,
+  };
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: swapped, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+
+  const stateDrift = coreV2();
+  stateDrift.currentAdmittedState.moodle.deadlineConflictReviews.items[0].actionState = "manual_check";
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: stateDrift, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
 test("v2 wire rejects conflict_review on a quiz sharing assignment ids", () => {
   const value = coreV2();
   const quiz = actionItem({
