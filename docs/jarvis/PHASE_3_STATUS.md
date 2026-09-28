@@ -1,8 +1,8 @@
 # Jarvis — Phase 3 Status
 
-Updated: **2026-09-27**
+Updated: **2026-09-28**
 
-Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel. ACQ-1A/1B acquisition foundations are integrated; the Academic Refresh capability payload-bound defect is fixed and production-read proven; and the 2026-09-27 bounded provider-freshness recovery is closed. Current admitted Moodle, Calendar and Gmail freshness is fresh verified while coverage remains partial.**
+Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel. ACQ-1A/1B acquisition foundations are integrated; the Academic Refresh capability payload-bound defect is fixed and production-read proven; the 2026-09-27 bounded provider-freshness recovery is closed; and clean Windows logon tunnel autostart is proven. The recovered provider state has since aged to stale/expired under the freshness policy while coverage remains partial.**
 
 ## Current substantive baseline
 
@@ -66,6 +66,9 @@ Later on 2026-09-27, a bounded recovery session verified Calendar credentials an
 Proofs:
 - `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
 - `docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
+- `docs/jarvis/proofs/ACADEMIC_REFRESH_TUNNEL_LOGON_AUTOSTART_PROOF_2026-09-28.md`
+
+On 2026-09-28 the Secure MCP Tunnel control-plane credential was persisted with Windows DPAPI for the current user, the `Jarvis Academic Refresh Tunnel` logon task was proven running, and a clean Windows sign-out/sign-in was followed by a successful ChatGPT `jarvis_academic_refresh` call without a manual tunnel command. Issue #105 was closed for this clean-logon lifecycle. The post-logon read showed Moodle, Calendar and Gmail as `stale_verified / expired` because the prior provider verification had aged beyond its freshness window; transport remained successful and no provider acquisition was performed.
 
 ## ContextPack v1
 
@@ -200,9 +203,10 @@ Current sequence:
 2. characterize and, where repository-safe, improve the bounded Moodle `capability_unavailable` / `runtime_capability_denied` coverage path;
 3. preserve Gmail as health-only until a separately authorized semantic materialization/review path exists;
 4. run one authoritative ACQ-1 two-cycle live proof only under separate explicit authorization and without automatic retry;
-5. Issue #105 tracks unattended Secure MCP Tunnel/session availability across sleep/logon/reboot; keep 24/7 reachability unproven until that matrix passes.
+5. preserve the proven clean-logon Secure MCP Tunnel autostart; sleep/wake and reboot are optional future hardening rather than an open blocker;
+6. keep docs reconciliation PR #103 unmerged until GitHub Actions runner-admission Issue #104 clears and required checks genuinely execute and pass.
 
-Current freshness is not completeness: Moodle, Calendar and Gmail are fresh verified in the admitted read-side, but semantic/permission coverage remains partial and global absence claims remain unauthorized.
+Current transport health is not provider freshness: the 2026-09-28 post-logon read succeeded end-to-end while Moodle, Calendar and Gmail were `stale_verified / expired` by age. The successful 2026-09-27 recovery remains valid historical evidence; semantic/permission coverage is still partial and global absence claims remain unauthorized.
 
 No provider/OAuth/World-State-write/semantic-Gmail/LLM/scheduler/notification/external-write expansion is implied by this transition. Any such expansion still requires a separate explicit Main-HQ gate.
 
