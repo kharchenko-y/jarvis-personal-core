@@ -398,7 +398,7 @@ function projectAcademicRefreshV2(value) {
     coverage: projectCoverage(root.coverage),
     sourceHealthCompatibility: projectCompatibility(root.sourceHealthCompatibility),
     sources: projectSources(root.sources),
-    currentAdmittedState: projectCurrentStateV2(root.currentAdmittedState),
+    currentAdmittedState: projectCurrentStateV2(root.currentAdmittedState, generatedAtUnix),
     safetyContext: projectSafetyContext(root.safetyContext),
     warnings: projectWarnings(root.warnings),
   };
@@ -560,7 +560,7 @@ function projectCurrentState(value) {
   };
 }
 
-function projectCurrentStateV2(value) {
+function projectCurrentStateV2(value, generatedAtUnix) {
   const root = plain(value);
   exactKeys(root, ["moodle", "calendar", "gmail"]);
   const moodle = plain(root.moodle);
@@ -578,7 +578,7 @@ function projectCurrentStateV2(value) {
       nextActions: projectCollection(moodle.nextActions, projectAction),
       announcements: projectCollection(moodle.announcements, projectAnnouncement),
       signals: projectSignals(moodle.signals),
-      deadlineConflictReviews: projectDeadlineConflictReviews(moodle.deadlineConflictReviews),
+      deadlineConflictReviews: projectDeadlineConflictReviews(moodle.deadlineConflictReviews, generatedAtUnix),
     },
     calendar: {
       schedule: projectSchedule(calendar.schedule),
@@ -608,7 +608,7 @@ const DEADLINE_REVIEW_ACTION_STATES = new Set(["action_required", "manual_check"
 const DEADLINE_REVIEW_TIMINGS = new Set(["overdue_open", "due_within_24h", "upcoming", "not_open_yet", "no_due_date"]);
 const DEADLINE_REVIEW_KINDS = new Set(["due", "cutoff", "extension", null]);
 
-function projectDeadlineConflictReviews(value) {
+function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
   const root = plain(value);
   exactKeys(root, [
     "available", "version", "policyId", "generatedAtUnix", "scope", "academicTimeZone",
@@ -621,10 +621,12 @@ function projectDeadlineConflictReviews(value) {
     || root.scope !== "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot"
     || root.academicTimeZone !== "Europe/Vilnius"
     || root.absenceClaimAllowed !== false
+    || root.generatedAtUnix !== expectedGeneratedAtUnix
     || typeof root.truncated !== "boolean"
     || !Array.isArray(root.items)
     || root.items.length > 24) bad();
   const total = nonNegativeInteger(root.total);
+  if (total > 512) bad();
   const retained = nonNegativeInteger(root.retained);
   const omitted = nonNegativeInteger(root.omitted);
   if (retained !== root.items.length || retained > total || omitted !== total - retained
@@ -634,6 +636,24 @@ function projectDeadlineConflictReviews(value) {
   const remainder = projectDeadlineReviewCounts(root.remainderNotPlanningApplicable);
   if (raw.overdue !== applicable.overdue + remainder.overdue
     || raw.dueWithin24Hours !== applicable.dueWithin24Hours + remainder.dueWithin24Hours) bad();
+  const items = root.items.map(projectDeadlineReviewItem);
+  const seen = new Set();
+  for (const item of items) {
+    const identity = `${String(item.courseId)}::${String(item.assignmentId)}`;
+    if (seen.has(identity)) bad();
+    seen.add(identity);
+    if (item.planningApplicability === "applicable_current_effective_deadline") {
+      if (!["due", "cutoff"].includes(item.deadlineKind)
+        || !Number.isSafeInteger(item.effectiveDeadlineUnix)
+        || item.effectiveDeadlineUnix <= 0
+        || item.detectionConfidence !== "high") bad();
+    }
+    if (item.planningApplicability === "base_conflict_under_extension") {
+      if (item.deadlineKind !== "extension"
+        || !Number.isSafeInteger(item.effectiveDeadlineUnix)
+        || item.effectiveDeadlineUnix <= 0) bad();
+    }
+  }
   return {
     available: true,
     version: root.version,
@@ -649,7 +669,7 @@ function projectDeadlineConflictReviews(value) {
     rawTemporalActionRequired: raw,
     planningApplicableReview: applicable,
     remainderNotPlanningApplicable: remainder,
-    items: root.items.map(projectDeadlineReviewItem),
+    items,
   };
 }
 
