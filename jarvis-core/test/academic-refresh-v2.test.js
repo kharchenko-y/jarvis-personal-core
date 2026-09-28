@@ -157,7 +157,17 @@ function makeModel({
     version: "morning-shadow-read-model-v5",
     generatedAtUnix: GENERATED_AT,
     academic: {
-      brief: { deadlineReview: review },
+      brief: {
+        deadlineReview: review,
+        summary: {
+          actionRequired: Math.max(
+            review.rawTemporalActionRequired.overdue + review.rawTemporalActionRequired.dueWithin24Hours,
+            review.decisions.filter((item) => item.actionState === "action_required").length,
+          ),
+          overdueActionRequired: review.rawTemporalActionRequired.overdue,
+          dueWithin24HoursActionRequired: review.rawTemporalActionRequired.dueWithin24Hours,
+        },
+      },
     },
     sourceHealth: health,
     morning: {
@@ -239,6 +249,8 @@ test("v2 permits a validated computed zero without claiming absence", () => {
 test("v2 exposes applicable review independently of action-list capacity", () => {
   const conflict = conflictEvidence();
   const review = oneReview();
+  review.rawTemporalActionRequired.dueWithin24Hours = 2;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
   const other = action({ id: "a2" });
   const model = makeModel({
     review,
@@ -379,6 +391,130 @@ test("stale retained source health stays stale while deadline review remains vis
   assert.equal(output.sources.find((item) => item.sourceId === "moodle").status, "stale_verified");
   assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.total, 1);
   assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.absenceClaimAllowed, false);
+});
+
+test("v2 rejects a coherently dropped retained review row below the cap", () => {
+  const review = oneReview();
+  review.items = [];
+  review.retained = 0;
+  review.omitted = 1;
+  review.truncated = true;
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel({ review }) });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects review counts that are arithmetically balanced but disagree with producer decisions", () => {
+  const review = oneReview();
+  review.rawTemporalActionRequired.dueWithin24Hours = 0;
+  review.planningApplicableReview.dueWithin24Hours = 0;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 0;
+  const model = makeModel({ review });
+  model.academic.brief.summary.dueWithin24HoursActionRequired = 0;
+  model.academic.brief.summary.actionRequired = 1;
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects raw temporal counts that disagree with the full Academic Brief work snapshot", () => {
+  const review = oneReview();
+  review.rawTemporalActionRequired.dueWithin24Hours = 2;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+  const model = makeModel({ review });
+  model.academic.brief.summary.dueWithin24HoursActionRequired = 1;
+  model.academic.brief.summary.actionRequired = 2;
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects quiz conflict_review qualifier even when quiz ids collide with an applicable assignment", () => {
+  const conflict = conflictEvidence();
+  const review = oneReview();
+  const quiz = {
+    ...action({ sourceQueue: "conflict_review", sourceConflict: null }),
+    kind: "quiz",
+  };
+  delete quiz.actionState;
+  delete quiz.effectiveDeadlineUnix;
+  delete quiz.deadlineKind;
+  delete quiz.completionState;
+  delete quiz.providerStatus;
+  quiz.closesUnix = 20_500;
+  quiz.timeLimitSeconds = null;
+  quiz.attemptsAllowed = null;
+
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review,
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: [quiz],
+      nextActions: [quiz],
+    }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects visible assignment action fields that contradict the retained review decision", () => {
+  const conflict = conflictEvidence();
+  const review = oneReview();
+  const mismatched = action({ sourceQueue: "conflict_review", sourceConflict: conflict });
+  mismatched.actionState = "manual_check";
+  mismatched.timing = "upcoming";
+
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review,
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: [mismatched],
+      nextActions: [mismatched],
+    }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects base-extension review without preserved high-confidence representable base evidence", () => {
+  const conflict = conflictEvidence();
+  conflict.providerFactPreserved = false;
+  const review = oneReview();
+  review.decisions[0].planningApplicability = "base_conflict_under_extension";
+  review.items[0].planningApplicability = "base_conflict_under_extension";
+  review.decisions[0].deadlineKind = "extension";
+  review.items[0].deadlineKind = "extension";
+  review.decisions[0].effectiveDeadlineUnix = 9_000_000_000_000;
+  review.items[0].effectiveDeadlineUnix = 9_000_000_000_000;
+  review.planningApplicableReview.dueWithin24Hours = 0;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review,
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+    }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
 });
 
 test("legacy v1 ignores the additive nested review capability and does not expose v2 field", () => {
