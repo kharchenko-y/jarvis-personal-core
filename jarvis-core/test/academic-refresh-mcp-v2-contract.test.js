@@ -445,3 +445,160 @@ test("v2 adapter failures carry v2 wire version with no v1 downgrade", () => {
   assert.equal(wire.kind, "adapter_failure");
   assert.deepEqual(validatePublicWireObjectV2(wire), wire);
 });
+
+
+test("v2 wire rejects computed zero when an untruncated visible assignment still carries warning evidence", () => {
+  const value = coreV2();
+  value.currentAdmittedState.moodle.deadlineConflictReviews = {
+    ...value.currentAdmittedState.moodle.deadlineConflictReviews,
+    total: 0,
+    retained: 0,
+    omitted: 0,
+    truncated: false,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    items: [],
+  };
+  const visible = actionItem({
+    sourceQueue: "dated",
+    sourceConflictPresent: true,
+  });
+  value.currentAdmittedState.moodle.urgentItems = actionCollection([visible]);
+  value.currentAdmittedState.moodle.nextActions = actionCollection([visible]);
+
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire permits zero review when no visible assignment carries warning evidence", () => {
+  const value = coreV2();
+  value.currentAdmittedState.moodle.deadlineConflictReviews = {
+    ...value.currentAdmittedState.moodle.deadlineConflictReviews,
+    total: 0,
+    retained: 0,
+    omitted: 0,
+    truncated: false,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    items: [],
+  };
+  value.currentAdmittedState.moodle.urgentItems = actionCollection([
+    actionItem({ sourceQueue: "dated", sourceConflictPresent: false }),
+  ]);
+  value.currentAdmittedState.moodle.nextActions = emptyCollection();
+
+  const wire = buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() });
+  assert.equal(wire.academicRefresh.currentAdmittedState.moodle.deadlineConflictReviews.total, 0);
+});
+
+test("v2 wire rejects zero raw/remainder counts for retained action-required non-applicable rows", () => {
+  const value = coreV2();
+  const review = value.currentAdmittedState.moodle.deadlineConflictReviews;
+  review.items[0].planningApplicability = "not_applicable_invalid_hint";
+  review.rawTemporalActionRequired = { overdue: 0, dueWithin24Hours: 0 };
+  review.planningApplicableReview = { overdue: 0, dueWithin24Hours: 0 };
+  review.remainderNotPlanningApplicable = { overdue: 0, dueWithin24Hours: 0 };
+
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire rejects truncated applicable residual larger than omitted rows", () => {
+  const value = coreV2();
+  const review = value.currentAdmittedState.moodle.deadlineConflictReviews;
+  const template = review.items[0];
+  review.total = 25;
+  review.retained = 24;
+  review.omitted = 1;
+  review.truncated = true;
+  review.items = Array.from({ length: 24 }, (_, index) => ({
+    ...template,
+    assignmentId: index + 1,
+    courseId: 100 + index,
+    actionState: "manual_check",
+    rawTiming: "upcoming",
+    planningApplicability: "not_applicable_invalid_hint",
+  }));
+  review.rawTemporalActionRequired = { overdue: 25, dueWithin24Hours: 0 };
+  review.planningApplicableReview = { overdue: 25, dueWithin24Hours: 0 };
+  review.remainderNotPlanningApplicable = { overdue: 0, dueWithin24Hours: 0 };
+
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire permits at most one hidden applicable row when exactly one row is omitted", () => {
+  const value = coreV2();
+  const review = value.currentAdmittedState.moodle.deadlineConflictReviews;
+  const template = review.items[0];
+  review.total = 25;
+  review.retained = 24;
+  review.omitted = 1;
+  review.truncated = true;
+  review.items = Array.from({ length: 24 }, (_, index) => ({
+    ...template,
+    assignmentId: index + 1,
+    courseId: 100 + index,
+    actionState: "manual_check",
+    rawTiming: "upcoming",
+    planningApplicability: "not_applicable_invalid_hint",
+  }));
+  review.rawTemporalActionRequired = { overdue: 1, dueWithin24Hours: 0 };
+  review.planningApplicableReview = { overdue: 1, dueWithin24Hours: 0 };
+  review.remainderNotPlanningApplicable = { overdue: 0, dueWithin24Hours: 0 };
+
+  const wire = buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() });
+  assert.equal(wire.academicRefresh.currentAdmittedState.moodle.deadlineConflictReviews.omitted, 1);
+});
+
+test("v2 wire rejects displayed timestamp drift for retained applicable review", () => {
+  const value = coreV2();
+  const visible = actionItem({
+    sourceQueue: "conflict_review",
+    sourceConflictPresent: true,
+  });
+  visible.timestampUnix = 999_999;
+  value.currentAdmittedState.moodle.urgentItems = actionCollection([visible]);
+  value.currentAdmittedState.moodle.nextActions = actionCollection([visible]);
+
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire rejects displayed timestamp drift for retained base-extension and non-applicable rows", () => {
+  for (const planningApplicability of ["base_conflict_under_extension", "not_applicable_invalid_hint"]) {
+    const value = coreV2();
+    const review = value.currentAdmittedState.moodle.deadlineConflictReviews;
+    review.items[0].planningApplicability = planningApplicability;
+    review.planningApplicableReview.overdue = 0;
+    review.remainderNotPlanningApplicable.overdue = 1;
+    if (planningApplicability === "base_conflict_under_extension") {
+      review.items[0].deadlineKind = "extension";
+    }
+
+    const visible = actionItem({
+      sourceQueue: "dated",
+      sourceConflictPresent: true,
+      deadlineKind: planningApplicability === "base_conflict_under_extension" ? "extension" : "due",
+    });
+    visible.timestampUnix = 999_999;
+    value.currentAdmittedState.moodle.urgentItems = actionCollection([visible]);
+    value.currentAdmittedState.moodle.nextActions = actionCollection([visible]);
+
+    assert.throws(
+      () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+      AcademicRefreshMcpContractError,
+      planningApplicability,
+    );
+  }
+});
