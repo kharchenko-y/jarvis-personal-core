@@ -240,6 +240,70 @@ test("field mismatch and timestamp mismatch are distinct deterministic classific
   assert.equal(planningApplicabilityFor({ assignment: item, workItem, conflict: staleConflict }), "not_applicable_timestamp_mismatch");
 });
 
+test("valid extension classifies as base-only even when title hint is invalid, ambiguous, or yearless leap-day", () => {
+  const due = unix("2026-09-21T20:59:00Z");
+  const extension = unix("2026-10-01T20:59:00Z");
+  const cases = [
+    { name: "Submit until 31st February", day: 31, month: 2 },
+    { name: "Old until 20th September; final until 21st December", day: 20, month: 9 },
+    { name: "Submit until 29th February", day: 29, month: 2 },
+  ];
+
+  for (const [index, itemCase] of cases.entries()) {
+    const item = assignment(index + 1, { name: itemCase.name, dueUnix: due });
+    const workItem = buildAcademicWorkState({
+      assignments: [item],
+      submissionStates: [submission(item.id, { extensionDueUnix: extension })],
+      nowUnix: NOW,
+    }).outstanding[0];
+    const conflict = {
+      kind: "title_structured_deadline_conflict",
+      confidence: "high",
+      providerFactPreserved: true,
+      titleHint: { day: itemCase.day, month: itemCase.month, text: itemCase.name },
+      structured: { field: "due", unix: due, iso: new Date(due * 1000).toISOString() },
+    };
+
+    assert.equal(
+      planningApplicabilityFor({ assignment: item, workItem, conflict }),
+      "base_conflict_under_extension",
+      itemCase.name,
+    );
+  }
+});
+
+test("every Unicode Bidi_Control code point blocks current-effective applicability", () => {
+  const due = unix("2026-09-21T20:59:00Z");
+  const bidiControls = [
+    0x061c, 0x200e, 0x200f,
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+    0x2066, 0x2067, 0x2068, 0x2069,
+  ];
+
+  for (const codePoint of bidiControls) {
+    const control = String.fromCodePoint(codePoint);
+    const item = assignment(1, { name: `${control}Assignment until 21st December`, dueUnix: due });
+    const workItem = buildAcademicWorkState({
+      assignments: [item],
+      submissionStates: [submission(1)],
+      nowUnix: NOW,
+    }).outstanding[0];
+    const conflict = {
+      kind: "title_structured_deadline_conflict",
+      confidence: "high",
+      providerFactPreserved: true,
+      titleHint: { day: 21, month: 12, text: "until 21st December" },
+      structured: { field: "due", unix: due, iso: new Date(due * 1000).toISOString() },
+    };
+
+    assert.equal(
+      planningApplicabilityFor({ assignment: item, workItem, conflict }),
+      "not_applicable_ambiguous_hint",
+      `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`,
+    );
+  }
+});
+
 test("malformed conflict contract is rejected before extension classification", () => {
   const due = unix("2026-09-21T20:59:00Z");
   const item = assignment(1, { dueUnix: due });
