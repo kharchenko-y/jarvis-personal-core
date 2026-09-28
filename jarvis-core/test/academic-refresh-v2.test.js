@@ -331,6 +331,27 @@ test("v2 rejects conflict_review queue when full producer decision is not applic
   assert.equal(output.failure.code, "inconsistent_snapshot");
 });
 
+test("canonical conflict safety overflow remains a bounded v2 failure", () => {
+  const sourceConflicts = Array.from({ length: 25 }, (_, index) => ({
+    assignmentId: `item-${index}`,
+    courseId: `course-${index}`,
+    courseName: `Course ${index}`,
+    name: `Assignment ${index}`,
+    conflict: {
+      kind: "title_structured_deadline_conflict",
+      confidence: "high",
+      providerFactPreserved: true,
+      titleHint: { day: 21, month: 12, text: "until 21st December" },
+      structured: { field: "due", unix: 20_500 + index, iso: new Date((20_500 + index) * 1000).toISOString() },
+    },
+  }));
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({ review: zeroReview(), sourceConflicts }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "resource_limit_exceeded");
+});
+
 test("legacy v1 ignores the additive nested review capability and does not expose v2 field", () => {
   const output = buildAcademicRefreshV1({ morningShadowReadModel: makeModel() });
   assert.equal(output.version, "academic-refresh-v1");
