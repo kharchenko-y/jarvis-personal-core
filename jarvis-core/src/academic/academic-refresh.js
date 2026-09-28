@@ -286,6 +286,7 @@ function buildSuccessEnvelopeV2(modelValue) {
   const academicReview = validateDeadlineReview(academicBrief.deadlineReview, model.generatedAtUnix, academicSummary);
   const morningReview = validateDeadlineReview(morning.deadlineReview, model.generatedAtUnix, academicSummary);
   if (canonicalJson(academicReview) !== canonicalJson(morningReview)) fail("inconsistent_snapshot");
+  validateDeadlineReviewSummaryMirrors(academicReview, academicSummary, morning.summary);
 
   const sourceHealth = validateSourceHealthEnvelope(model.sourceHealth, model.generatedAtUnix);
   if (morning.sourceHealthVersion !== SOURCE_HEALTH_VERSION) fail("inconsistent_snapshot");
@@ -419,6 +420,17 @@ function validateDeadlineReview(value, generatedAtUnix, academicSummary) {
     fail("inconsistent_snapshot");
   }
   return root;
+}
+
+function validateDeadlineReviewSummaryMirrors(review, academicSummaryValue, morningSummaryValue) {
+  const academicSummary = requirePlainObject(academicSummaryValue, "academicBrief.summary");
+  const morningSummary = requirePlainObject(morningSummaryValue, "morning.summary");
+  const actionRequired = reviewCount(academicSummary.actionRequired);
+  if (reviewCount(morningSummary.actionRequired) !== actionRequired
+    || reviewCount(morningSummary.overdue) !== review.rawTemporalActionRequired.overdue
+    || reviewCount(morningSummary.dueWithin24Hours) !== review.rawTemporalActionRequired.dueWithin24Hours) {
+    fail("inconsistent_snapshot");
+  }
 }
 
 function validateReviewCounts(value) {
