@@ -230,7 +230,7 @@ The first production Morning Shadow verification additionally proved:
 
 ## Historical development note — email semantic review authority v1
 
-The section below records an earlier workstream and is not the current active task. The current active task is the bounded freshness/provider-acquisition boundary described in `CURRENT_OPERATION_STATE.md`.
+The section below records an earlier workstream and is not the current active task. Current priorities and authority boundaries are defined by the 2026-09-28 checkpoint in `CURRENT_OPERATION_STATE.md`; provider acquisition remains explicit rather than a standing active task.
 
 
 Branch:
