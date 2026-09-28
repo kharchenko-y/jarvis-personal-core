@@ -61,6 +61,46 @@ function reviewCollection() {
   };
 }
 
+function actionItem({
+  kind = "assignment",
+  id = 1,
+  courseId = 10,
+  actionState = "action_required",
+  timing = "overdue_open",
+  effectiveDeadlineUnix = 9_000,
+  deadlineKind = "due",
+  sourceQueue = "dated",
+  sourceConflictPresent = false,
+} = {}) {
+  return {
+    kind,
+    id,
+    courseId,
+    courseName: "Arqus",
+    name: kind === "assignment" ? "3rd Self-reflection until 21st of December" : "Quiz collision",
+    actionState: kind === "assignment" ? actionState : null,
+    timing,
+    timestampUnix: effectiveDeadlineUnix,
+    opensUnix: null,
+    effectiveDeadlineUnix: kind === "assignment" ? effectiveDeadlineUnix : null,
+    deadlineKind: kind === "assignment" ? deadlineKind : null,
+    completionState: kind === "assignment" ? "not_submitted" : null,
+    providerStatus: kind === "assignment" ? "new" : null,
+    sourceQueue,
+    sourceConflictPresent,
+  };
+}
+
+function actionCollection(items) {
+  return {
+    available: true,
+    total: items.length,
+    retained: items.length,
+    truncated: false,
+    items,
+  };
+}
+
 function source(sourceId, coverageClaim) {
   return {
     sourceId,
@@ -266,6 +306,103 @@ test("v2 wire enforces the producer total ceiling even when retained rows remain
   oversized.currentAdmittedState.moodle.deadlineConflictReviews.truncated = true;
   assert.throws(
     () => buildAcademicWireObjectV2({ academicRefresh: oversized, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire rejects coherently dropped retained rows below the review cap", () => {
+  const one = coreV2();
+  one.currentAdmittedState.moodle.deadlineConflictReviews.items = [];
+  one.currentAdmittedState.moodle.deadlineConflictReviews.retained = 0;
+  one.currentAdmittedState.moodle.deadlineConflictReviews.omitted = 1;
+  one.currentAdmittedState.moodle.deadlineConflictReviews.truncated = true;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: one, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+
+  const twentyFour = coreV2();
+  const template = twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.items[0];
+  const items = Array.from({ length: 23 }, (_, index) => ({
+    ...template,
+    assignmentId: index + 1,
+    courseId: 100 + index,
+    planningApplicability: "not_applicable_invalid_hint",
+  }));
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.total = 24;
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.retained = 23;
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.omitted = 1;
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.truncated = true;
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.items = items;
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.planningApplicableReview.overdue = 0;
+  twentyFour.currentAdmittedState.moodle.deadlineConflictReviews.remainderNotPlanningApplicable.overdue = 1;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: twentyFour, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire binds applicable counts to available review rows and enforces resource ceilings", () => {
+  const zeroed = coreV2();
+  zeroed.currentAdmittedState.moodle.deadlineConflictReviews.rawTemporalActionRequired.overdue = 0;
+  zeroed.currentAdmittedState.moodle.deadlineConflictReviews.planningApplicableReview.overdue = 0;
+  zeroed.currentAdmittedState.moodle.deadlineConflictReviews.remainderNotPlanningApplicable.overdue = 0;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: zeroed, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+
+  const oversized = coreV2();
+  oversized.currentAdmittedState.moodle.deadlineConflictReviews.rawTemporalActionRequired.overdue = 999;
+  oversized.currentAdmittedState.moodle.deadlineConflictReviews.planningApplicableReview.overdue = 1;
+  oversized.currentAdmittedState.moodle.deadlineConflictReviews.remainderNotPlanningApplicable.overdue = 998;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: oversized, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire rejects conflict_review on a quiz sharing assignment ids", () => {
+  const value = coreV2();
+  const quiz = actionItem({
+    kind: "quiz",
+    sourceQueue: "conflict_review",
+    sourceConflictPresent: false,
+  });
+  value.currentAdmittedState.moodle.urgentItems = actionCollection([quiz]);
+  value.currentAdmittedState.moodle.nextActions = actionCollection([quiz]);
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire rejects visible assignment fields that contradict a retained review item", () => {
+  const value = coreV2();
+  const action = actionItem({
+    sourceQueue: "conflict_review",
+    sourceConflictPresent: true,
+    actionState: "manual_check",
+    timing: "upcoming",
+  });
+  value.currentAdmittedState.moodle.urgentItems = actionCollection([action]);
+  value.currentAdmittedState.moodle.nextActions = actionCollection([action]);
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire rejects non-representable base-extension review timestamps", () => {
+  const value = coreV2();
+  const item = value.currentAdmittedState.moodle.deadlineConflictReviews.items[0];
+  item.planningApplicability = "base_conflict_under_extension";
+  item.deadlineKind = "extension";
+  item.effectiveDeadlineUnix = 9_000_000_000_000;
+  value.currentAdmittedState.moodle.deadlineConflictReviews.planningApplicableReview.overdue = 0;
+  value.currentAdmittedState.moodle.deadlineConflictReviews.remainderNotPlanningApplicable.overdue = 1;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: value, runtimeBoundary: runtimeBoundary() }),
     AcademicRefreshMcpContractError,
   );
 });
