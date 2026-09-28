@@ -352,6 +352,35 @@ test("canonical conflict safety overflow remains a bounded v2 failure", () => {
   assert.equal(output.failure.code, "resource_limit_exceeded");
 });
 
+test("stale retained source health stays stale while deadline review remains visible", () => {
+  const conflict = conflictEvidence();
+  const review = oneReview();
+  const model = makeModel({
+    review,
+    sourceConflicts: [{
+      assignmentId: "a1",
+      courseId: "c1",
+      courseName: "Synthetic Course",
+      name: "Assignment until 21st of December",
+      conflict,
+    }],
+    urgentItems: [action({ sourceQueue: "conflict_review", sourceConflict: conflict })],
+    nextActions: [action({ sourceQueue: "conflict_review", sourceConflict: conflict })],
+  });
+  for (const target of [model.sourceHealth.sources.moodle, model.morning.sourceHealth.moodle]) {
+    target.status = "stale_verified";
+    target.freshnessState = "expired";
+    target.limitations = ["verified_state_stale"];
+  }
+  model.sourceHealth.overallHealth = "degraded";
+
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "success");
+  assert.equal(output.sources.find((item) => item.sourceId === "moodle").status, "stale_verified");
+  assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.total, 1);
+  assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.absenceClaimAllowed, false);
+});
+
 test("legacy v1 ignores the additive nested review capability and does not expose v2 field", () => {
   const output = buildAcademicRefreshV1({ morningShadowReadModel: makeModel() });
   assert.equal(output.version, "academic-refresh-v1");
