@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  ACADEMIC_REFRESH_V2_VERSION,
+  buildAcademicRefreshV1,
+  buildAcademicRefreshV2,
+} from "../src/academic/academic-refresh.js";
+
+const GENERATED_AT = 20_000;
+const SOURCE_KEYS = ["moodle", "gmail", "calendar", "manual"];
+const COVERAGE = {
+  moodle: "moodle_world_state_bounded_scopes",
+  calendar: "calendar_world_state_bounded_scopes",
+  gmail: "gmail_query_scope_only",
+  manual: "manual_commitments_world_state",
+};
+
+function record(sourceId) {
+  return {
+    sourceId,
+    status: sourceId === "manual" ? "not_connected" : "fresh_verified",
+    refreshAttempted: false,
+    refreshSucceeded: false,
+    lastVerifiedAtUnix: sourceId === "manual" ? null : 19_900,
+    ageSeconds: sourceId === "manual" ? null : 100,
+    freshnessState: sourceId === "manual" ? "unknown" : "fresh",
+    coverageClaim: sourceId === "manual" ? null : COVERAGE[sourceId],
+    absenceClaimAllowed: false,
+    teamsAbsenceClaimAllowed: false,
+    limitations: sourceId === "manual" ? ["source_not_connected"] : [],
+  };
+}
+
+function sourceHealth() {
+  const sources = Object.fromEntries(SOURCE_KEYS.map((sourceId) => [sourceId, record(sourceId)]));
+  return {
+    version: "morning-source-health-v1",
+    generatedAtUnix: GENERATED_AT,
+    overallHealth: "healthy",
+    sources,
+  };
+}
+
+function zeroReview() {
+  return {
+    version: "academic-deadline-review-v1",
+    policyId: "academic-deadline-review-policy-v1",
+    generatedAtUnix: GENERATED_AT,
+    scope: "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot",
+    academicTimeZone: "Europe/Vilnius",
+    maxRetainedItems: 24,
+    absenceClaimAllowed: false,
+    total: 0,
+    retained: 0,
+    omitted: 0,
+    truncated: false,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    decisions: [],
+    items: [],
+  };
+}
+
+function conflictEvidence() {
+  return {
+    kind: "title_structured_deadline_conflict",
+    confidence: "high",
+    providerFactPreserved: true,
+    titleHint: { day: 21, month: 12, text: "until 21st of December" },
+    structured: { field: "due", unix: 20_500, iso: new Date(20_500 * 1000).toISOString() },
+  };
+}
+
+function oneReview() {
+  const item = {
+    assignmentId: "a1",
+    courseId: "c1",
+    courseName: "Synthetic Course",
+    name: "Assignment until 21st of December",
+    actionState: "action_required",
+    rawTiming: "due_within_24h",
+    effectiveDeadlineUnix: 20_500,
+    deadlineKind: "due",
+    sourceConflictKind: "title_structured_deadline_conflict",
+    detectionConfidence: "high",
+    planningApplicability: "applicable_current_effective_deadline",
+    reviewRequired: true,
+    winnerSelected: false,
+    urgencyAdjustmentAuthorized: false,
+  };
+  return {
+    version: "academic-deadline-review-v1",
+    policyId: "academic-deadline-review-policy-v1",
+    generatedAtUnix: GENERATED_AT,
+    scope: "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot",
+    academicTimeZone: "Europe/Vilnius",
+    maxRetainedItems: 24,
+    absenceClaimAllowed: false,
+    total: 1,
+    retained: 1,
+    omitted: 0,
+    truncated: false,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 1 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 1 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    decisions: [{ identity: "c1::a1", ...item }],
+    items: [item],
+  };
+}
+
+function action({
+  id = "a1",
+  sourceQueue = "dated",
+  sourceConflict = null,
+} = {}) {
+  return {
+    kind: "assignment",
+    id,
+    courseId: "c1",
+    courseName: "Synthetic Course",
+    name: id === "a1" ? "Assignment until 21st of December" : "Other assignment",
+    actionState: "action_required",
+    timing: "due_within_24h",
+    timestampUnix: 20_500,
+    opensUnix: null,
+    effectiveDeadlineUnix: 20_500,
+    deadlineKind: "due",
+    completionState: "not_submitted",
+    providerStatus: "new",
+    sourceQueue,
+    sourceConflict,
+  };
+}
+
+function emptySchedule() {
+  return {
+    timed: [],
+    allDay: [],
+    conflicts: [],
+    totalTimed: 0,
+    totalAllDay: 0,
+    totalConflicts: 0,
+  };
+}
+
+function makeModel({
+  review = zeroReview(),
+  morningReview = undefined,
+  sourceConflicts = [],
+  urgentItems = [],
+  nextActions = [],
+} = {}) {
+  const health = sourceHealth();
+  const mirroredReview = morningReview === undefined ? structuredClone(review) : morningReview;
+  return {
+    version: "morning-shadow-read-model-v5",
+    generatedAtUnix: GENERATED_AT,
+    academic: {
+      brief: { deadlineReview: review },
+    },
+    sourceHealth: health,
+    morning: {
+      version: "morning-shadow-v5",
+      generatedAtUnix: GENERATED_AT,
+      freshness: "fresh",
+      sourceHealthVersion: "morning-source-health-v1",
+      sourceHealth: structuredClone(health.sources),
+      calendarFreshness: null,
+      sourceConflicts,
+      deadlineReview: mirroredReview,
+      limitations: [],
+      urgentItems,
+      nextActions,
+      crossSourceAcademic: null,
+      schedule: null,
+      referenceSchedule: null,
+      manualCommitments: null,
+      announcements: [],
+      summary: {
+        activeCourses: 1,
+        actionRequired: nextActions.length,
+        studentComplete: 0,
+        overdue: 0,
+        dueWithin24Hours: nextActions.length,
+        quizClosingWithin24Hours: 0,
+        undatedActions: 0,
+        sourceConflicts: sourceConflicts.length,
+        announcementsWithin24Hours: 0,
+        calendarTimedVisible: null,
+        calendarAllDayVisible: null,
+        calendarTimedConflicts: null,
+        calendarReferenceTimedVisible: null,
+        calendarReferenceAllDayVisible: null,
+        manualRequired: null,
+        manualOptional: null,
+        manualUnknownObligation: null,
+        crossSourceLinkedOccurrences: null,
+        crossSourceConflicts: null,
+        crossSourceCritical: null,
+        crossSourceHigh: null,
+        crossSourceUnresolved: null,
+      },
+      signals: { activityCompletion: null, courseUpdates: null },
+    },
+    gmail: {
+      version: "gmail-readonly-read-model-v1",
+      semanticContentAvailable: false,
+      semanticRecognitionAuthorized: false,
+      instructionAuthority: "none",
+      externalWriteAuthorized: false,
+    },
+  };
+}
+
+test("v2 permits a validated computed zero without claiming absence", () => {
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel() });
+  assert.equal(output.version, ACADEMIC_REFRESH_V2_VERSION);
+  assert.equal(output.outcome, "success");
+  assert.deepEqual(output.currentAdmittedState.moodle.deadlineConflictReviews, {
+    available: true,
+    version: "academic-deadline-review-v1",
+    policyId: "academic-deadline-review-policy-v1",
+    generatedAtUnix: GENERATED_AT,
+    scope: "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot",
+    academicTimeZone: "Europe/Vilnius",
+    total: 0,
+    retained: 0,
+    omitted: 0,
+    truncated: false,
+    absenceClaimAllowed: false,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    items: [],
+  });
+});
+
+test("v2 exposes applicable review independently of action-list capacity", () => {
+  const conflict = conflictEvidence();
+  const review = oneReview();
+  const other = action({ id: "a2" });
+  const model = makeModel({
+    review,
+    sourceConflicts: [{
+      assignmentId: "a1",
+      courseId: "c1",
+      courseName: "Synthetic Course",
+      name: "Assignment until 21st of December",
+      conflict,
+    }],
+    urgentItems: [
+      action({ id: "a1", sourceQueue: "conflict_review", sourceConflict: conflict }),
+      other,
+    ],
+    nextActions: [other],
+  });
+
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "success");
+  assert.equal(output.currentAdmittedState.moodle.nextActions.items.some((item) => item.id === "a1"), false);
+  assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.total, 1);
+  assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.items[0].assignmentId, "a1");
+  assert.equal(output.currentAdmittedState.moodle.urgentItems.items[0].sourceQueue, "conflict_review");
+});
+
+test("v2 missing deadlineReview capability is bounded failure, never empty success", () => {
+  const model = makeModel();
+  delete model.academic.brief.deadlineReview;
+  delete model.morning.deadlineReview;
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.deepEqual(output, {
+    version: "academic-refresh-v2",
+    outcome: "failed",
+    failure: { code: "invalid_input" },
+  });
+});
+
+test("v2 rejects divergent Academic Brief and Morning review copies", () => {
+  const review = zeroReview();
+  const morningReview = structuredClone(review);
+  morningReview.rawTemporalActionRequired.overdue = 1;
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel({ review, morningReview }) });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects tampered review arithmetic", () => {
+  const review = zeroReview();
+  review.rawTemporalActionRequired.overdue = 1;
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel({ review }) });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects a producer decision without canonical conflict correspondence", () => {
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review: oneReview(),
+      sourceConflicts: [],
+      urgentItems: [],
+      nextActions: [],
+    }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects conflict_review queue when full producer decision is not applicable", () => {
+  const conflict = conflictEvidence();
+  const review = oneReview();
+  review.decisions[0].planningApplicability = "not_applicable_invalid_hint";
+  review.items[0].planningApplicability = "not_applicable_invalid_hint";
+  review.planningApplicableReview.dueWithin24Hours = 0;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review,
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: [action({ sourceQueue: "conflict_review", sourceConflict: conflict })],
+      nextActions: [action({ sourceQueue: "conflict_review", sourceConflict: conflict })],
+    }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("legacy v1 ignores the additive nested review capability and does not expose v2 field", () => {
+  const output = buildAcademicRefreshV1({ morningShadowReadModel: makeModel() });
+  assert.equal(output.version, "academic-refresh-v1");
+  assert.equal(output.outcome, "success");
+  assert.equal(Object.hasOwn(output.currentAdmittedState.moodle, "deadlineConflictReviews"), false);
+});
