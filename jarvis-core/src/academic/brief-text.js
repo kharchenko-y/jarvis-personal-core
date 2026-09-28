@@ -10,6 +10,7 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   lines.push("");
   lines.push(`Courses: ${brief.summary.activeCourses} | Assignments: ${brief.summary.totalAssignments} | Action required: ${brief.summary.actionRequired} | Complete: ${brief.summary.studentComplete} | Active quizzes: ${brief.summary.activeQuizzes}`);
   lines.push(`Attention: overdue ${brief.attention.overdueAssignments}, due within 24h ${brief.attention.assignmentsDueWithin24Hours}, undated ${brief.attention.undatedActions}, quiz closing within 24h ${brief.attention.quizzesClosingWithin24Hours}, announcements within 24h ${brief.attention.announcementsWithin24Hours ?? 0}, source conflicts ${brief.attention.sourceConflicts}`);
+  renderDeadlineReviewSummary(lines, brief.deadlineReview);
 
   if (brief.activityCompletion && brief.coverage?.activityCompletion) {
     const c = brief.activityCompletion;
@@ -31,7 +32,8 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
   if (brief.nextItems.length === 0) {
     lines.push("  None in this horizon.");
   } else {
-    for (const item of brief.nextItems) lines.push(`  ${datedItemLine(item, locale)}`);
+    const reviewByIdentity = deadlineReviewByIdentity(brief.deadlineReview);
+    for (const item of brief.nextItems) lines.push(`  ${datedItemLine(item, locale, reviewByIdentity)}`);
   }
 
   lines.push("");
@@ -61,8 +63,9 @@ export function renderAcademicBriefText(brief, { locale = "en-GB" } = {}) {
     for (const item of brief.sourceConflicts) {
       const conflict = item.conflict;
       const hinted = conflict?.titleHint ? `${conflict.titleHint.day}/${conflict.titleHint.month}` : "title date";
-      const structured = conflict?.structured?.iso ? formatIso(conflict.structured.iso, locale) : "structured deadline";
-      lines.push(`  ! ${item.courseName}: ${item.name} - title suggests ${hinted}, Moodle ${conflict?.structured?.field || "deadline"} is ${structured}. Provider fact preserved.`);
+      const timeZone = brief.deadlineReview?.academicTimeZone || "Europe/Vilnius";
+      const structured = conflict?.structured?.iso ? formatIso(conflict.structured.iso, locale, timeZone) : "structured deadline";
+      lines.push(`  ! ${item.courseName}: ${item.name} - title suggests ${hinted}, Moodle ${conflict?.structured?.field || "deadline"} is ${structured}. Provider fact preserved; winner not selected.`);
     }
   }
 
@@ -99,10 +102,27 @@ function ageLabel(seconds) {
   return hours > 0 ? `${days}d${hours}h` : `${days}d`;
 }
 
-function datedItemLine(item, locale) {
+function datedItemLine(item, locale, reviewByIdentity = new Map()) {
   const when = item.timestampUnix ? formatUnix(item.timestampUnix, locale) : "no timestamp";
   const label = item.kind === "quiz" ? "QUIZ" : "ASSIGNMENT";
-  return `- ${when} | ${label} | ${item.courseName}: ${item.name}`;
+  if (item.kind !== "assignment") return `- ${when} | ${label} | ${item.courseName}: ${item.name}`;
+
+  const review = reviewByIdentity.get(reviewIdentity(item.courseId, item.id));
+  if (!review) return `- ${when} | ${label} | ${item.courseName}: ${item.name}`;
+
+  const timeZone = "Europe/Vilnius";
+  const reviewWhen = Number.isInteger(item.timestampUnix)
+    ? formatUnix(item.timestampUnix, locale, timeZone)
+    : "no timestamp";
+  const rawTiming = item.timing || "unknown";
+  if (review.planningApplicability === "base_conflict_under_extension") {
+    return `- BASE DEADLINE CONFLICT — REVIEW REQUIRED | effective extension ${reviewWhen} | base deadline evidence disputed | raw timing ${rawTiming} | ${label} | ${item.courseName}: ${item.name}`;
+  }
+  if (review.planningApplicability === "applicable_current_effective_deadline") {
+    const kind = item.deadlineKind === "cutoff" ? "cutoff" : "due";
+    return `- DEADLINE CONFLICT — REVIEW REQUIRED | structured/effective ${kind} ${reviewWhen} | raw timing ${rawTiming} | ${label} | ${item.courseName}: ${item.name}`;
+  }
+  return `- DEADLINE WARNING — REVIEW REQUIRED | effective deadline ${reviewWhen} | raw timing ${rawTiming} | ${label} | ${item.courseName}: ${item.name}`;
 }
 
 function futureOpenText(item, generatedAtUnix, locale) {
@@ -110,18 +130,42 @@ function futureOpenText(item, generatedAtUnix, locale) {
   return item.opensUnix > generatedAtUnix ? ` (opens ${formatUnix(item.opensUnix, locale)})` : "";
 }
 
-function formatUnix(unix, locale) {
-  return formatDate(new Date(unix * 1000), locale);
+function formatUnix(unix, locale, timeZone = undefined) {
+  return formatDate(new Date(unix * 1000), locale, timeZone);
 }
 
-function formatIso(iso, locale) {
-  return formatDate(new Date(iso), locale);
+function formatIso(iso, locale, timeZone = undefined) {
+  return formatDate(new Date(iso), locale, timeZone);
 }
 
-function formatDate(date, locale) {
+function formatDate(date, locale, timeZone = undefined) {
   if (!Number.isFinite(date.getTime())) return "invalid date";
   return new Intl.DateTimeFormat(locale, {
+    ...(timeZone ? { timeZone } : {}),
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
+}
+
+function renderDeadlineReviewSummary(lines, review) {
+  if (!review || review.version !== "academic-deadline-review-v1") return;
+  const raw = review.rawTemporalActionRequired || {};
+  const applicable = review.planningApplicableReview || {};
+  const remainder = review.remainderNotPlanningApplicable || {};
+  lines.push(
+    `Deadline review: raw overdue ${raw.overdue ?? 0}; applicable deadline reviews ${applicable.overdue ?? 0}; remainder ${remainder.overdue ?? 0}; `
+    + `raw due within 24h ${raw.dueWithin24Hours ?? 0}; applicable reviews ${applicable.dueWithin24Hours ?? 0}; remainder ${remainder.dueWithin24Hours ?? 0}. `
+    + "Remainder is not a conflict-free or date-confirmed claim.",
+  );
+}
+
+function deadlineReviewByIdentity(review) {
+  const map = new Map();
+  if (!review || review.version !== "academic-deadline-review-v1" || !Array.isArray(review.decisions)) return map;
+  for (const record of review.decisions) map.set(reviewIdentity(record.courseId, record.assignmentId), record);
+  return map;
+}
+
+function reviewIdentity(courseId, assignmentId) {
+  return `${String(courseId)}::${String(assignmentId)}`;
 }
