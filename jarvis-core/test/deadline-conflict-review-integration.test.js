@@ -122,6 +122,23 @@ test("Calendar correlation is unchanged by additive deadline-review material", (
   assert.equal(after.summary.critical, 1);
 });
 
+test("sourceQueue uses the full pre-cap review decision set, not only retained review rows", () => {
+  const assignments = Array.from({ length: 25 }, (_, index) =>
+    assignment(index + 1, `Assignment ${index + 1} until 21st of December`, DUE + index, 5000 + index));
+  const brief = build(assignments, assignments.map((item) => state(item.id)), 100);
+  const morning = buildAcademicMorningShadowBrief({ academicBrief: brief, maxActions: 10 });
+
+  assert.equal(brief.deadlineReview.total, 25);
+  assert.equal(brief.deadlineReview.retained, 24);
+  const retainedIds = new Set(brief.deadlineReview.items.map((item) => item.assignmentId));
+  const outsideRetained = brief.deadlineReview.decisions.find((item) => !retainedIds.has(item.assignmentId));
+  assert.ok(outsideRetained);
+
+  const action = morning.urgentItems.find((item) => item.id === outsideRetained.assignmentId);
+  assert.ok(action);
+  assert.equal(action.sourceQueue, "conflict_review");
+});
+
 test("review scope includes out-of-horizon outstanding warnings independently of nextItems", () => {
   const far = Math.floor(Date.parse("2026-12-20T20:59:00Z") / 1000);
   const item = assignment(1, "Assignment until 21st of November", far, 101);
