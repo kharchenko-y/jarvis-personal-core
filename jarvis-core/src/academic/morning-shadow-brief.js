@@ -34,7 +34,9 @@ export function buildAcademicMorningShadowBrief({
   const applicableReviewIds = applicableDeadlineReviewIdentities(deadlineReview);
   const dated = (academicBrief.nextItems || []).map((item) => ({
     ...item,
-    sourceQueue: applicableReviewIds.has(actionIdentity(item)) ? "conflict_review" : "dated",
+    sourceQueue: item.kind === "assignment" && applicableReviewIds.has(actionIdentity(item))
+      ? "conflict_review"
+      : "dated",
   }));
   const undated = (academicBrief.undatedActions || []).map((item) => ({ ...item, sourceQueue: "undated" }));
   const nextActions = [...dated, ...undated].slice(0, maxActions);
