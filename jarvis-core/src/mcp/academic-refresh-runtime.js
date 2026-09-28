@@ -3,10 +3,12 @@ import {
   buildBoundedLocalMorningShadowReadModel,
   MorningShadowMaterializationError,
 } from "../academic/morning-shadow-materialization.js";
-import { buildAcademicRefreshV1 } from "../academic/academic-refresh.js";
+import { buildAcademicRefreshV1, buildAcademicRefreshV2 } from "../academic/academic-refresh.js";
 import {
   buildAcademicWireObject,
+  buildAcademicWireObjectV2,
   buildAdapterFailureWireObject,
+  buildAdapterFailureWireObjectV2,
   buildRuntimeBoundary,
 } from "./academic-refresh-contract.js";
 
@@ -115,6 +117,96 @@ export function executeAcademicRefreshRuntime({
   }
 
   return result ?? adapterFailure(config, representations, {
+    stage: "transport",
+    code: "internal_transport_error",
+    domainCode: null,
+  });
+}
+
+export function executeAcademicRefreshRuntimeV2({
+  config,
+  nowUnix,
+  dependencies = {},
+  testLifecycleControl = null,
+} = {}) {
+  const openStore = dependencies.openReadOnlyStore || openReadOnlyStore;
+  const materialize = dependencies.buildBoundedLocalMorningShadowReadModel || buildBoundedLocalMorningShadowReadModel;
+  const buildCore = dependencies.buildAcademicRefreshV2 || buildAcademicRefreshV2;
+  let representations = initialRepresentations(config);
+  let store = null;
+
+  try {
+    store = openStore(config.dbPath);
+  } catch (error) {
+    return adapterFailureV2(config, representations, mapStoreFailure(error));
+  }
+
+  applyTestLifecycleControl(testLifecycleControl);
+
+  let result;
+  try {
+    let model;
+    try {
+      model = materialize({
+        store,
+        moodleAccount: config.moodleAccount,
+        calendarAccount: config.calendarMode === "bound" ? config.calendarAccount : null,
+        gmailAccount: config.gmailMode === "bound" ? config.gmailAccount : null,
+        manualAccount: null,
+        nowUnix,
+        horizonDays: 14,
+        calendarRoleOverrides: {},
+        calendarAcademicExplicitLinks: {},
+      });
+    } catch (error) {
+      result = adapterFailureV2(config, representations, mapMaterializationFailure(error));
+      model = null;
+    }
+
+    if (model !== null) {
+      try {
+        representations = validateConfiguredBindings(model, config);
+      } catch (error) {
+        if (error instanceof AcademicRefreshMcpBindingError) representations = error.representations;
+        result = adapterFailureV2(config, representations, {
+          stage: "binding",
+          code: error instanceof AcademicRefreshMcpBindingError ? error.code : "source_binding_mismatch",
+          domainCode: null,
+        });
+      }
+    }
+
+    if (model !== null && result === undefined) {
+      let academicRefresh;
+      try {
+        academicRefresh = buildCore({ morningShadowReadModel: model });
+      } catch {
+        result = adapterFailureV2(config, representations, {
+          stage: "core",
+          code: "internal_transport_error",
+          domainCode: null,
+        });
+      }
+      if (result === undefined) {
+        result = buildAcademicWireObjectV2({
+          academicRefresh,
+          runtimeBoundary: buildRuntimeBoundary(config, { representations }),
+        });
+      }
+    }
+  } finally {
+    try {
+      store.close();
+    } catch {
+      result = adapterFailureV2(config, representations, {
+        stage: "database",
+        code: "database_unavailable",
+        domainCode: "database_read_failed",
+      });
+    }
+  }
+
+  return result ?? adapterFailureV2(config, representations, {
     stage: "transport",
     code: "internal_transport_error",
     domainCode: null,
@@ -238,6 +330,13 @@ function mapMaterializationFailure(error) {
 
 function adapterFailure(config, representations, failure) {
   return buildAdapterFailureWireObject({
+    runtimeBoundary: buildRuntimeBoundary(config, { representations }),
+    ...failure,
+  });
+}
+
+function adapterFailureV2(config, representations, failure) {
+  return buildAdapterFailureWireObjectV2({
     runtimeBoundary: buildRuntimeBoundary(config, { representations }),
     ...failure,
   });
