@@ -679,6 +679,9 @@ test("v2 rejects summary actionRequired below the known action-required review s
 
 test("v2 allows raw counts above the review subset for outstanding work without warning evidence", () => {
   const review = oneReview();
+  review.rawTemporalActionRequired.dueWithin24Hours = 2;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+
   const other = action({ id: "a2" });
   const conflict = conflictEvidence();
   const model = makeModel({
@@ -699,8 +702,6 @@ test("v2 allows raw counts above the review subset for outstanding work without 
       other,
     ],
   });
-  review.rawTemporalActionRequired.dueWithin24Hours = 2;
-  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
   model.academic.brief.summary.actionRequired = 2;
   model.academic.brief.summary.dueWithin24HoursActionRequired = 2;
   model.morning.summary.actionRequired = 2;
