@@ -282,8 +282,9 @@ function buildSuccessEnvelopeV2(modelValue) {
 
   const academic = requirePlainObject(model.academic, "morningShadowReadModel.academic");
   const academicBrief = requirePlainObject(academic.brief, "morningShadowReadModel.academic.brief");
-  const academicReview = validateDeadlineReview(academicBrief.deadlineReview, model.generatedAtUnix);
-  const morningReview = validateDeadlineReview(morning.deadlineReview, model.generatedAtUnix);
+  const academicSummary = requirePlainObject(academicBrief.summary, "morningShadowReadModel.academic.brief.summary");
+  const academicReview = validateDeadlineReview(academicBrief.deadlineReview, model.generatedAtUnix, academicSummary);
+  const morningReview = validateDeadlineReview(morning.deadlineReview, model.generatedAtUnix, academicSummary);
   if (canonicalJson(academicReview) !== canonicalJson(morningReview)) fail("inconsistent_snapshot");
 
   const sourceHealth = validateSourceHealthEnvelope(model.sourceHealth, model.generatedAtUnix);
@@ -350,7 +351,7 @@ const DEADLINE_REVIEW_ACTION_STATES = new Set(["action_required", "manual_check"
 const DEADLINE_REVIEW_TIMINGS = new Set(["overdue_open", "due_within_24h", "upcoming", "not_open_yet", "no_due_date"]);
 const DEADLINE_REVIEW_KINDS = new Set(["due", "cutoff", "extension", null]);
 
-function validateDeadlineReview(value, generatedAtUnix) {
+function validateDeadlineReview(value, generatedAtUnix, academicSummary) {
   const root = requirePlainObject(value, "deadlineReview");
   assertExactKeys(root, [
     "version", "policyId", "generatedAtUnix", "scope", "academicTimeZone", "maxRetainedItems",
@@ -376,24 +377,45 @@ function validateDeadlineReview(value, generatedAtUnix) {
   const total = reviewCount(root.total);
   const retained = reviewCount(root.retained);
   const omitted = reviewCount(root.omitted);
+  const expectedRetained = Math.min(total, ACADEMIC_DEADLINE_REVIEW_LIMITS.maxRetainedItems);
   if (total !== root.decisions.length
     || retained !== root.items.length
-    || retained > total
-    || omitted !== total - retained
-    || root.truncated !== (omitted > 0)) fail("inconsistent_snapshot");
+    || retained !== expectedRetained
+    || omitted !== total - expectedRetained
+    || root.truncated !== (total > ACADEMIC_DEADLINE_REVIEW_LIMITS.maxRetainedItems)) {
+    fail("inconsistent_snapshot");
+  }
 
   const raw = validateReviewCounts(root.rawTemporalActionRequired);
   const applicable = validateReviewCounts(root.planningApplicableReview);
   const remainder = validateReviewCounts(root.remainderNotPlanningApplicable);
   if (raw.overdue !== applicable.overdue + remainder.overdue
-    || raw.dueWithin24Hours !== applicable.dueWithin24Hours + remainder.dueWithin24Hours) {
+    || raw.dueWithin24Hours !== applicable.dueWithin24Hours + remainder.dueWithin24Hours
+    || raw.overdue + raw.dueWithin24Hours > ACADEMIC_DEADLINE_REVIEW_LIMITS.maxDecisions) {
+    fail("inconsistent_snapshot");
+  }
+
+  const expectedRawOverdue = reviewCount(academicSummary.overdueActionRequired);
+  const expectedRawDueWithin24Hours = reviewCount(academicSummary.dueWithin24HoursActionRequired);
+  const actionRequired = reviewCount(academicSummary.actionRequired);
+  if (raw.overdue !== expectedRawOverdue
+    || raw.dueWithin24Hours !== expectedRawDueWithin24Hours
+    || raw.overdue + raw.dueWithin24Hours > actionRequired
+    || actionRequired > ACADEMIC_DEADLINE_REVIEW_LIMITS.maxDecisions) {
     fail("inconsistent_snapshot");
   }
 
   const decisions = root.decisions.map((record, index) => validateReviewRecord(record, `deadlineReview.decisions[${index}]`, true));
   assertUniqueReviewIdentities(decisions);
+
+  const expectedApplicable = countsFromApplicableDecisions(decisions);
+  if (applicable.overdue !== expectedApplicable.overdue
+    || applicable.dueWithin24Hours !== expectedApplicable.dueWithin24Hours) {
+    fail("inconsistent_snapshot");
+  }
+
   const items = root.items.map((record, index) => validateReviewRecord(record, `deadlineReview.items[${index}]`, false));
-  if (canonicalJson(items) !== canonicalJson(decisions.slice(0, retained).map(publicReviewRecordFromValidated))) {
+  if (canonicalJson(items) !== canonicalJson(decisions.slice(0, expectedRetained).map(publicReviewRecordFromValidated))) {
     fail("inconsistent_snapshot");
   }
   return root;
@@ -434,6 +456,24 @@ function validateReviewRecord(value, field, includeIdentity) {
   return root;
 }
 
+function countsFromApplicableDecisions(records) {
+  let overdue = 0;
+  let dueWithin24Hours = 0;
+  for (const record of records) {
+    if (record.actionState !== "action_required"
+      || record.planningApplicability !== "applicable_current_effective_deadline") continue;
+    if (record.rawTiming === "overdue_open") overdue += 1;
+    if (record.rawTiming === "due_within_24h") dueWithin24Hours += 1;
+  }
+  return { overdue, dueWithin24Hours };
+}
+
+function validReviewUnix(value) {
+  if (!Number.isSafeInteger(value) || value <= 0) return false;
+  const milliseconds = value * 1000;
+  return Number.isSafeInteger(milliseconds) && Number.isFinite(new Date(milliseconds).getTime());
+}
+
 function assertUniqueReviewIdentities(records) {
   const seen = new Set();
   for (const record of records) {
@@ -466,8 +506,21 @@ function validateDeadlineReviewCanonicalParity(review, candidateById) {
       if (conflict.providerFactPreserved !== true
         || conflict.confidence !== "high"
         || !conflict.structured
+        || !validReviewUnix(conflict.structured.unix)
+        || !validReviewUnix(record.effectiveDeadlineUnix)
         || conflict.structured.field !== record.deadlineKind
         || conflict.structured.unix !== record.effectiveDeadlineUnix) {
+        fail("inconsistent_snapshot");
+      }
+    }
+    if (record.planningApplicability === "base_conflict_under_extension") {
+      if (conflict.providerFactPreserved !== true
+        || conflict.confidence !== "high"
+        || !conflict.structured
+        || !["due", "cutoff"].includes(conflict.structured.field)
+        || !validReviewUnix(conflict.structured.unix)
+        || record.deadlineKind !== "extension"
+        || !validReviewUnix(record.effectiveDeadlineUnix)) {
         fail("inconsistent_snapshot");
       }
     }
@@ -480,13 +533,30 @@ function validateDeadlineReviewActionQualifiers(review, candidateById) {
       .filter((record) => record.planningApplicability === "applicable_current_effective_deadline")
       .map((record) => reviewIdentity(record.courseId, record.assignmentId)),
   );
+  const decisionByIdentity = new Map(review.decisions.map((record) => [
+    reviewIdentity(record.courseId, record.assignmentId),
+    record,
+  ]));
   for (const family of [MATERIAL_FAMILIES.urgentItems, MATERIAL_FAMILIES.nextActions]) {
     const content = candidateContent(candidateById, family);
     if (!Array.isArray(content.items)) fail("canonical_delta_rejected");
     for (const item of content.items) {
+      if (item.kind !== "assignment") {
+        if (item.sourceQueue === "conflict_review") fail("inconsistent_snapshot");
+        continue;
+      }
       const identity = reviewIdentity(item.courseId, item.id);
       const expectedConflictQueue = applicable.has(identity);
       if (expectedConflictQueue !== (item.sourceQueue === "conflict_review")) fail("inconsistent_snapshot");
+      const decision = decisionByIdentity.get(identity);
+      if (!decision) continue;
+      if (item.actionState !== decision.actionState
+        || item.timing !== decision.rawTiming
+        || item.effectiveDeadlineUnix !== decision.effectiveDeadlineUnix
+        || item.deadlineKind !== decision.deadlineKind
+        || item.sourceConflictPresent !== true) {
+        fail("inconsistent_snapshot");
+      }
     }
   }
 }
