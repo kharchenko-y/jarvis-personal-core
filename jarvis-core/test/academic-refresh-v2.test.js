@@ -446,6 +446,25 @@ test("v2 rejects review counts that are arithmetically balanced but disagree wit
   assert.equal(output.failure.code, "inconsistent_snapshot");
 });
 
+test("v2 rejects overdue/due-within-24h count permutation against decision timing", () => {
+  const review = oneReview();
+  review.rawTemporalActionRequired = { overdue: 1, dueWithin24Hours: 0 };
+  review.planningApplicableReview = { overdue: 1, dueWithin24Hours: 0 };
+  review.remainderNotPlanningApplicable = { overdue: 0, dueWithin24Hours: 0 };
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel({ review }) });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects applicable counts when the classified decision is no longer action_required", () => {
+  const review = oneReview();
+  review.decisions[0].actionState = "manual_check";
+  review.items[0].actionState = "manual_check";
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel({ review }) });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
 test("v2 rejects raw temporal counts that disagree with the full Academic Brief work snapshot", () => {
   const review = oneReview();
   review.rawTemporalActionRequired.dueWithin24Hours = 2;
