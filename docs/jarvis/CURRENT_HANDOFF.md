@@ -1,6 +1,6 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-09-27**
+Updated: **2026-09-28**
 
 GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 
@@ -29,19 +29,16 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 - ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef9845df68`
 - Gmail query-contract rebootstrap merged: PR #99 / `885c616821cc7192efab8320b1d5c0ce7037fe13`
 - Academic Refresh capability-bound fix merged: PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- current docs/continuity branch: `docs/academic-refresh-e2e-continuity-2026-09-27`
+- current docs/continuity branch: `docs/provider-recovery-closeout-2026-09-27` / PR #103
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
-## 2026-09-27 provider recovery closeout checkpoint
+## 2026-09-28 provider recovery + tunnel autostart checkpoint
 
-This section is the current operational handoff and supersedes older provider-recovery wording below when it conflicts.
+This section is the current operational handoff and supersedes older provider-recovery/tunnel-runtime wording below when it conflicts.
 
-### Current runtime and source state
+### Provider recovery state
 
-- canonical GitHub `main` at closeout start: `0acefd42402d76e523279bdfa033469bba7e62a7`; latest substantive runtime/process integration remains PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- local Scheduled Task: `Jarvis Academic Refresh MCP`, final state `Running`
-- local MCP health: `ok=true` at `127.0.0.1:8765`
-- process target: `jarvis-core/src/mcp/academic-refresh-server.js`
+- canonical GitHub `main` at recovery-closeout start: `0acefd42402d76e523279bdfa033469bba7e62a7`; latest substantive runtime/process integration remains PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
 - Calendar bounded credential/registry probe: `verified_registry_read`
 - Moodle bounded site-info probe: `verified_site_info`
 - coordinated Moodle + Calendar refresh: `completed`, no recovery required, zero retries
@@ -52,29 +49,54 @@ This section is the current operational handoff and supersedes older provider-re
 - ownership/publication: cleared
 - leases: 0
 - provider/external write authorization: false
-- post-refresh real ChatGPT `jarvis_academic_refresh`: `outcome=success`
-- fresh verified sources now represented by the read-side: Moodle, Calendar, Gmail
-- coverage remains partial
-- Moodle limitations retained: `capability_unavailable`, `runtime_capability_denied`
-- Gmail remains health-only; semantic content unavailable/unauthorized
-- global absence claims remain forbidden
+- post-refresh ChatGPT read: `outcome=success`
+- at that proof moment Moodle, Calendar and Gmail were `fresh_verified / fresh`
+- coverage remained partial; Gmail remained health-only
 
-Durable closeout proof:
+Durable recovery proof:
 
 `docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
 
-### Active operational problem
+### Academic Refresh transport and autostart state
 
-The provider-freshness recovery episode is closed. Do **not** repeat Calendar/Gmail/Moodle recovery just to refresh evidence while the read-side remains fresh.
+- local Scheduled Task: `Jarvis Academic Refresh MCP`
+- local endpoint: `127.0.0.1:8765`
+- Secure MCP Tunnel profile: `jarvis-academic-refresh`
+- persistent tunnel task: `Jarvis Academic Refresh Tunnel`
+- tunnel control-plane key storage: Windows DPAPI under the current Windows user
+- plaintext control-plane key is not stored in the launcher or GitHub
+- tunnel launcher: `%LOCALAPPDATA%\Jarvis\start-academic-refresh-tunnel.ps1`
+- task policy: at-logon, limited interactive user, restart up to 5 times at 1-minute intervals
+- current-session proof: task `Running`, `LastTaskResult=267009`, exactly one matching `tunnel-client.exe`, doctor exit 0
+- clean Windows sign-out -> sign-in proof: no manual tunnel command; a fresh ChatGPT `jarvis_academic_refresh` call returned `outcome=success`
+- Issue #105: closed/completed for clean-logon autostart
+- sleep/wake and reboot are not independently proven by this closeout and remain optional future hardening
 
-Next non-blocking concerns are:
+Durable tunnel proof:
 
-1. retained Moodle source/data-quality conflict investigation, starting with `3rd Self-reflection until 21st of December` represented as `overdue_open` with `sourceConflictPresent=true`;
-2. characterization of Moodle capability/runtime-denied warnings as partial coverage;
-3. authoritative ACQ-1 two-cycle live proof only under separate explicit authorization;
-4. persistent Secure MCP Tunnel daemon autostart hardening if still desired.
+`docs/jarvis/proofs/ACADEMIC_REFRESH_TUNNEL_LOGON_AUTOSTART_PROOF_2026-09-28.md`
 
-Fresh != complete. Partial coverage and unavailable semantics remain explicit.
+### Current source-health interpretation
+
+The 2026-09-27 recovery was successful. By the 2026-09-28 post-logon read, the same admitted state had naturally aged beyond its freshness window:
+
+- Moodle: `stale_verified / expired`
+- Calendar: `stale_verified / expired`
+- Gmail: `stale_verified / expired`
+- coverage: partial
+- Moodle retains `capability_unavailable` and `runtime_capability_denied`
+- Gmail remains health-only; semantic content unavailable/unauthorized
+- global absence claims remain forbidden
+
+This is expected data aging, not evidence that provider recovery or the tunnel failed.
+
+### Current blockers / follow-up
+
+1. PR #103 is docs-only and remains unmerged while GitHub Actions runner-admission incident #104 prevents required jobs from executing; do not bypass `main-protection`.
+2. Issue #102 tracks the Moodle title-vs-structured deadline conflict for `3rd Self-reflection until 21st of December`; preserve both facts and do not silently choose a winner.
+3. Characterize Moodle capability/runtime-denied warnings as partial coverage, not emptiness.
+4. The authoritative ACQ-1 two-cycle live proof still requires separate explicit authorization.
+5. Any future provider refresh remains a separate live-operation boundary; stale age alone is not standing authority to refresh.
 
 ## Global authority
 
