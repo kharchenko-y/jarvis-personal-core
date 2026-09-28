@@ -30,7 +30,12 @@ export function buildAcademicMorningShadowBrief({
   if (crossSourceAcademic !== null && typeof crossSourceAcademic !== "object") throw new TypeError("crossSourceAcademic must be an object or null");
   if (sourceHealth !== null && typeof sourceHealth !== "object") throw new TypeError("sourceHealth must be an object or null");
 
-  const dated = (academicBrief.nextItems || []).map((item) => ({ ...item, sourceQueue: "dated" }));
+  const deadlineReview = academicBrief.deadlineReview ?? null;
+  const applicableReviewIds = applicableDeadlineReviewIdentities(deadlineReview);
+  const dated = (academicBrief.nextItems || []).map((item) => ({
+    ...item,
+    sourceQueue: applicableReviewIds.has(actionIdentity(item)) ? "conflict_review" : "dated",
+  }));
   const undated = (academicBrief.undatedActions || []).map((item) => ({ ...item, sourceQueue: "undated" }));
   const nextActions = [...dated, ...undated].slice(0, maxActions);
   const urgent = dated.filter((item) => [
@@ -73,6 +78,7 @@ export function buildAcademicMorningShadowBrief({
     calendarRoles: Object.freeze([...calendarRoles]),
     manualCommitments,
     crossSourceAcademic: crossSourceView,
+    deadlineReview,
     summary: Object.freeze({
       activeCourses: academicBrief.summary?.activeCourses ?? 0,
       actionRequired: academicBrief.summary?.actionRequired ?? 0,
@@ -109,6 +115,27 @@ export function buildAcademicMorningShadowBrief({
     }),
     limitations: Object.freeze(limitations),
   });
+}
+
+function applicableDeadlineReviewIdentities(value) {
+  const result = new Set();
+  if (!value || value.version !== "academic-deadline-review-v1" || !Array.isArray(value.decisions)) return result;
+  for (const record of value.decisions) {
+    if (record?.planningApplicability !== "applicable_current_effective_deadline") continue;
+    const identity = reviewIdentity(record.courseId, record.assignmentId);
+    if (identity !== null) result.add(identity);
+  }
+  return result;
+}
+
+function actionIdentity(item) {
+  return reviewIdentity(item?.courseId, item?.id);
+}
+
+function reviewIdentity(courseId, assignmentId) {
+  if ((typeof courseId !== "string" && typeof courseId !== "number")
+    || (typeof assignmentId !== "string" && typeof assignmentId !== "number")) return null;
+  return `${String(courseId)}::${String(assignmentId)}`;
 }
 
 function deriveAcademicHealth(brief) {
