@@ -415,6 +415,15 @@ function validateDeadlineReview(value, generatedAtUnix, academicSummary) {
     fail("inconsistent_snapshot");
   }
 
+  const known = countsFromKnownActionRequiredDecisions(decisions);
+  if (actionRequired < known.actionRequired
+    || raw.overdue < known.raw.overdue
+    || raw.dueWithin24Hours < known.raw.dueWithin24Hours
+    || remainder.overdue < known.remainder.overdue
+    || remainder.dueWithin24Hours < known.remainder.dueWithin24Hours) {
+    fail("inconsistent_snapshot");
+  }
+
   const items = root.items.map((record, index) => validateReviewRecord(record, `deadlineReview.items[${index}]`, false));
   if (canonicalJson(items) !== canonicalJson(decisions.slice(0, expectedRetained).map(publicReviewRecordFromValidated))) {
     fail("inconsistent_snapshot");
@@ -478,6 +487,30 @@ function countsFromApplicableDecisions(records) {
     if (record.rawTiming === "due_within_24h") dueWithin24Hours += 1;
   }
   return { overdue, dueWithin24Hours };
+}
+
+function countsFromKnownActionRequiredDecisions(records) {
+  const counts = {
+    actionRequired: 0,
+    raw: { overdue: 0, dueWithin24Hours: 0 },
+    remainder: { overdue: 0, dueWithin24Hours: 0 },
+  };
+  for (const record of records) {
+    if (record.actionState !== "action_required") continue;
+    counts.actionRequired += 1;
+    const key = record.rawTiming === "overdue_open"
+      ? "overdue"
+      : record.rawTiming === "due_within_24h"
+        ? "dueWithin24Hours"
+        : null;
+    if (key !== null) {
+      counts.raw[key] += 1;
+      if (record.planningApplicability !== "applicable_current_effective_deadline") {
+        counts.remainder[key] += 1;
+      }
+    }
+  }
+  return counts;
 }
 
 function validReviewUnix(value) {
@@ -549,6 +582,19 @@ function validateDeadlineReviewActionQualifiers(review, candidateById) {
     reviewIdentity(record.courseId, record.assignmentId),
     record,
   ]));
+
+  const canonicalCandidate = candidateById.get("morning.conflicts");
+  if (!canonicalCandidate || !Array.isArray(canonicalCandidate.conflicts)) fail("canonical_delta_rejected");
+  const canonicalTitleConflictsByIdentity = new Map();
+  for (const conflict of canonicalCandidate.conflicts) {
+    if (conflict.kind !== "title_structured_deadline_conflict") continue;
+    const identity = reviewIdentity(conflict.courseId, conflict.assignmentId);
+    canonicalTitleConflictsByIdentity.set(
+      identity,
+      (canonicalTitleConflictsByIdentity.get(identity) || 0) + 1,
+    );
+  }
+
   for (const family of [MATERIAL_FAMILIES.urgentItems, MATERIAL_FAMILIES.nextActions]) {
     const content = candidateContent(candidateById, family);
     if (!Array.isArray(content.items)) fail("canonical_delta_rejected");
@@ -557,13 +603,21 @@ function validateDeadlineReviewActionQualifiers(review, candidateById) {
         if (item.sourceQueue === "conflict_review") fail("inconsistent_snapshot");
         continue;
       }
+
       const identity = reviewIdentity(item.courseId, item.id);
+      const canonicalCount = canonicalTitleConflictsByIdentity.get(identity) || 0;
+      if (canonicalCount > 1) fail("inconsistent_snapshot");
+
+      const decision = decisionByIdentity.get(identity);
+      if (canonicalCount === 1 && !decision) fail("inconsistent_snapshot");
+
       const expectedConflictQueue = applicable.has(identity);
       if (expectedConflictQueue !== (item.sourceQueue === "conflict_review")) fail("inconsistent_snapshot");
-      const decision = decisionByIdentity.get(identity);
       if (!decision) continue;
+
       if (item.actionState !== decision.actionState
         || item.timing !== decision.rawTiming
+        || item.timestampUnix !== decision.effectiveDeadlineUnix
         || item.effectiveDeadlineUnix !== decision.effectiveDeadlineUnix
         || item.deadlineKind !== decision.deadlineKind
         || item.sourceConflictPresent !== true) {
