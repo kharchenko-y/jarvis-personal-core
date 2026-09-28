@@ -189,10 +189,13 @@ function makeModel({
       announcements: [],
       summary: {
         activeCourses: 1,
-        actionRequired: nextActions.length,
+        actionRequired: Math.max(
+          review.rawTemporalActionRequired.overdue + review.rawTemporalActionRequired.dueWithin24Hours,
+          review.decisions.filter((item) => item.actionState === "action_required").length,
+        ),
         studentComplete: 0,
-        overdue: 0,
-        dueWithin24Hours: nextActions.length,
+        overdue: review.rawTemporalActionRequired.overdue,
+        dueWithin24Hours: review.rawTemporalActionRequired.dueWithin24Hours,
         quizClosingWithin24Hours: 0,
         undatedActions: 0,
         sourceConflicts: sourceConflicts.length,
