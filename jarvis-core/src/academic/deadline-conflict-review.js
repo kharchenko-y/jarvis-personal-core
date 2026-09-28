@@ -25,7 +25,7 @@ const SUPPORTED_HINT = new RegExp(
   String.raw`\buntil\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?\s+(${MONTH_PATTERN})(?:\s+(\d{4}))?`,
   "ig",
 );
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const CONTROL_OR_BIDI = /[\p{Cc}\p{Bidi_Control}]/u;
 const QUOTES = /["'“”‘’«»]/u;
 const TRAILING_ALLOWED = /^[\s.,;:!?)]*$/u;
 
@@ -143,9 +143,6 @@ export function planningApplicabilityFor({
   }
 
   if (workItem.deadlineKind === "extension") {
-    const hint = strictTitleHint(assignment.name, workItem.effectiveDeadlineUnix);
-    if (hint.state === "invalid") return "not_applicable_invalid_hint";
-    if (hint.state === "ambiguous") return "not_applicable_ambiguous_hint";
     return "base_conflict_under_extension";
   }
 
