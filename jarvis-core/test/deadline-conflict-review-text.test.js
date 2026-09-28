@@ -170,6 +170,32 @@ test("base-extension review timestamp also uses Europe/Vilnius under UTC overrid
   assert.doesNotMatch(text, /effective extension 28 Sept 2026, 22:00/);
 });
 
+test("base-only wording is preserved when the underlying title hint itself is invalid", () => {
+  const d = decision({
+    planningApplicability: "base_conflict_under_extension",
+    rawTiming: "upcoming",
+  });
+  const deadlineReview = review(d);
+  const model = morningFixture(deadlineReview, {
+    name: "Submit until 31st February",
+    timing: "upcoming",
+    timestampUnix: EXTENSION,
+    effectiveDeadlineUnix: EXTENSION,
+    deadlineKind: "extension",
+  });
+  model.sourceConflicts[0].name = "Submit until 31st February";
+  model.sourceConflicts[0].conflict.titleHint = { day: 31, month: 2 };
+
+  const text = renderAcademicMorningShadowText(model, {
+    locale: "en-GB",
+    timeZone: "Europe/Vilnius",
+  });
+
+  assert.match(text, /BASE DEADLINE CONFLICT — REVIEW REQUIRED/);
+  assert.match(text, /base deadline evidence disputed/);
+  assert.doesNotMatch(text, /extension disputed|extension conflict/i);
+});
+
 test("base conflict under extension identifies the extension as effective without claiming it is disputed", () => {
   const d = decision({
     planningApplicability: "base_conflict_under_extension",
