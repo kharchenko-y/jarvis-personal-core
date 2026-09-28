@@ -674,13 +674,24 @@ function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
     }
   }
 
-  const retainedApplicable = countsFromPublicReviewItems(items);
-  if (!root.truncated) {
-    if (applicable.overdue !== retainedApplicable.overdue
-      || applicable.dueWithin24Hours !== retainedApplicable.dueWithin24Hours) bad();
-  } else if (applicable.overdue < retainedApplicable.overdue
-    || applicable.dueWithin24Hours < retainedApplicable.dueWithin24Hours) {
+  const retainedKnown = countsFromPublicReviewItems(items);
+  if (raw.overdue < retainedKnown.raw.overdue
+    || raw.dueWithin24Hours < retainedKnown.raw.dueWithin24Hours
+    || remainder.overdue < retainedKnown.remainder.overdue
+    || remainder.dueWithin24Hours < retainedKnown.remainder.dueWithin24Hours
+    || applicable.overdue < retainedKnown.applicable.overdue
+    || applicable.dueWithin24Hours < retainedKnown.applicable.dueWithin24Hours) {
     bad();
+  }
+
+  if (!root.truncated) {
+    if (applicable.overdue !== retainedKnown.applicable.overdue
+      || applicable.dueWithin24Hours !== retainedKnown.applicable.dueWithin24Hours) bad();
+  } else {
+    const hiddenApplicableOverdue = applicable.overdue - retainedKnown.applicable.overdue;
+    const hiddenApplicableDueWithin24Hours =
+      applicable.dueWithin24Hours - retainedKnown.applicable.dueWithin24Hours;
+    if (hiddenApplicableOverdue + hiddenApplicableDueWithin24Hours > omitted) bad();
   }
   return {
     available: true,
@@ -702,15 +713,28 @@ function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
 }
 
 function countsFromPublicReviewItems(items) {
-  let overdue = 0;
-  let dueWithin24Hours = 0;
+  const counts = {
+    raw: { overdue: 0, dueWithin24Hours: 0 },
+    applicable: { overdue: 0, dueWithin24Hours: 0 },
+    remainder: { overdue: 0, dueWithin24Hours: 0 },
+  };
   for (const item of items) {
-    if (item.actionState !== "action_required"
-      || item.planningApplicability !== "applicable_current_effective_deadline") continue;
-    if (item.rawTiming === "overdue_open") overdue += 1;
-    if (item.rawTiming === "due_within_24h") dueWithin24Hours += 1;
+    if (item.actionState !== "action_required") continue;
+    const key = item.rawTiming === "overdue_open"
+      ? "overdue"
+      : item.rawTiming === "due_within_24h"
+        ? "dueWithin24Hours"
+        : null;
+    if (key === null) continue;
+
+    counts.raw[key] += 1;
+    if (item.planningApplicability === "applicable_current_effective_deadline") {
+      counts.applicable[key] += 1;
+    } else {
+      counts.remainder[key] += 1;
+    }
   }
-  return { overdue, dueWithin24Hours };
+  return counts;
 }
 
 function validPublicReviewUnix(value) {
@@ -735,7 +759,8 @@ function validatePublicReviewActionRelations(review, collections) {
       const record = reviewByIdentity.get(identity);
 
       if (!record) {
-        if (!review.truncated && action.sourceQueue === "conflict_review") bad();
+        if (!review.truncated && action.sourceConflictPresent === true) bad();
+        if (action.sourceQueue === "conflict_review") bad();
         continue;
       }
 
@@ -743,6 +768,7 @@ function validatePublicReviewActionRelations(review, collections) {
       if (expectedConflictQueue !== (action.sourceQueue === "conflict_review")
         || action.actionState !== record.actionState
         || action.timing !== record.rawTiming
+        || action.timestampUnix !== record.effectiveDeadlineUnix
         || action.effectiveDeadlineUnix !== record.effectiveDeadlineUnix
         || action.deadlineKind !== record.deadlineKind
         || action.sourceConflictPresent !== true) {
