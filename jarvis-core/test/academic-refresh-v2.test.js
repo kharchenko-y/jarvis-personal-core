@@ -404,6 +404,35 @@ test("v2 rejects a coherently dropped retained review row below the cap", () => 
   assert.equal(output.failure.code, "inconsistent_snapshot");
 });
 
+test("v2 rejects a dropped retained row when total exactly fills the 24-item cap", () => {
+  const base = oneReview();
+  const templateDecision = base.decisions[0];
+  const templateItem = base.items[0];
+  const decisions = Array.from({ length: 24 }, (_, index) => ({
+    ...templateDecision,
+    identity: `c${index}::a${index}`,
+    assignmentId: `a${index}`,
+    courseId: `c${index}`,
+    planningApplicability: "not_applicable_invalid_hint",
+  }));
+  const items = decisions.slice(0, 23).map(({ identity, ...item }) => ({ ...item }));
+  const review = {
+    ...base,
+    total: 24,
+    retained: 23,
+    omitted: 1,
+    truncated: true,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    decisions,
+    items,
+  };
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: makeModel({ review }) });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
 test("v2 rejects review counts that are arithmetically balanced but disagree with producer decisions", () => {
   const review = oneReview();
   review.rawTemporalActionRequired.dueWithin24Hours = 0;
