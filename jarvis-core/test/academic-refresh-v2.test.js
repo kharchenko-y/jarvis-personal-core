@@ -574,3 +574,197 @@ test("legacy v1 ignores the additive nested review capability and does not expos
   assert.equal(output.outcome, "success");
   assert.equal(Object.hasOwn(output.currentAdmittedState.moodle, "deadlineConflictReviews"), false);
 });
+
+
+test("v2 rejects computed zero when a visible outstanding assignment has canonical warning evidence", () => {
+  const conflict = conflictEvidence();
+  const visible = action({ sourceQueue: "dated", sourceConflict: conflict });
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review: zeroReview(),
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: [visible],
+      nextActions: [visible],
+    }),
+  });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects missing decisions for visible manual_check and unknown warning assignments", () => {
+  const conflict = conflictEvidence();
+  for (const actionState of ["manual_check", "unknown"]) {
+    const visible = action({ sourceQueue: "dated", sourceConflict: conflict });
+    visible.actionState = actionState;
+    visible.timing = "upcoming";
+    const model = makeModel({
+      review: zeroReview(),
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: [visible],
+      nextActions: [visible],
+    });
+    const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+    assert.equal(output.outcome, "failed", actionState);
+    assert.equal(output.failure.code, "inconsistent_snapshot", actionState);
+  }
+});
+
+test("v2 still permits computed zero when canonical conflicts have no visible outstanding assignment", () => {
+  const output = buildAcademicRefreshV2({
+    morningShadowReadModel: makeModel({
+      review: zeroReview(),
+      sourceConflicts: [{
+        assignmentId: "completed-a1",
+        courseId: "c9",
+        courseName: "Completed Course",
+        name: "Completed warning",
+        conflict: conflictEvidence(),
+      }],
+      urgentItems: [],
+      nextActions: [],
+    }),
+  });
+  assert.equal(output.outcome, "success");
+  assert.equal(output.currentAdmittedState.moodle.deadlineConflictReviews.total, 0);
+});
+
+test("v2 rejects zero raw/remainder counts for a known action-required non-applicable decision", () => {
+  const review = oneReview();
+  for (const record of [review.decisions[0], review.items[0]]) {
+    record.planningApplicability = "not_applicable_invalid_hint";
+  }
+  review.rawTemporalActionRequired = { overdue: 0, dueWithin24Hours: 0 };
+  review.planningApplicableReview = { overdue: 0, dueWithin24Hours: 0 };
+  review.remainderNotPlanningApplicable = { overdue: 0, dueWithin24Hours: 0 };
+
+  const model = makeModel({ review });
+  model.academic.brief.summary.actionRequired = 1;
+  model.academic.brief.summary.dueWithin24HoursActionRequired = 0;
+  model.morning.summary.actionRequired = 1;
+  model.morning.summary.dueWithin24Hours = 0;
+
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 rejects summary actionRequired below the known action-required review subset", () => {
+  const review = oneReview();
+  for (const record of [review.decisions[0], review.items[0]]) {
+    record.planningApplicability = "not_applicable_ambiguous_hint";
+  }
+  review.planningApplicableReview.dueWithin24Hours = 0;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+
+  const model = makeModel({ review });
+  model.academic.brief.summary.actionRequired = 0;
+  model.morning.summary.actionRequired = 0;
+
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "failed");
+  assert.equal(output.failure.code, "inconsistent_snapshot");
+});
+
+test("v2 allows raw counts above the review subset for outstanding work without warning evidence", () => {
+  const review = oneReview();
+  const other = action({ id: "a2" });
+  const conflict = conflictEvidence();
+  const model = makeModel({
+    review,
+    sourceConflicts: [{
+      assignmentId: "a1",
+      courseId: "c1",
+      courseName: "Synthetic Course",
+      name: "Assignment until 21st of December",
+      conflict,
+    }],
+    urgentItems: [
+      action({ sourceQueue: "conflict_review", sourceConflict: conflict }),
+      other,
+    ],
+    nextActions: [
+      action({ sourceQueue: "conflict_review", sourceConflict: conflict }),
+      other,
+    ],
+  });
+  review.rawTemporalActionRequired.dueWithin24Hours = 2;
+  review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+  model.academic.brief.summary.actionRequired = 2;
+  model.academic.brief.summary.dueWithin24HoursActionRequired = 2;
+  model.morning.summary.actionRequired = 2;
+  model.morning.summary.dueWithin24Hours = 2;
+
+  const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(output.outcome, "success");
+});
+
+test("v2 rejects displayed timestamp drift from the validated effective deadline", () => {
+  const conflict = conflictEvidence();
+  for (const lane of ["urgentItems", "nextActions"]) {
+    const visible = action({ sourceQueue: "conflict_review", sourceConflict: conflict });
+    visible.timestampUnix = 999_999;
+    const model = makeModel({
+      review: oneReview(),
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: lane === "urgentItems" ? [visible] : [],
+      nextActions: lane === "nextActions" ? [visible] : [],
+    });
+    const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+    assert.equal(output.outcome, "failed", lane);
+    assert.equal(output.failure.code, "inconsistent_snapshot", lane);
+  }
+});
+
+test("v2 rejects timestamp drift for base-extension and non-applicable warning decisions", () => {
+  const conflict = conflictEvidence();
+  for (const planningApplicability of ["base_conflict_under_extension", "not_applicable_invalid_hint"]) {
+    const review = oneReview();
+    for (const record of [review.decisions[0], review.items[0]]) {
+      record.planningApplicability = planningApplicability;
+      if (planningApplicability === "base_conflict_under_extension") {
+        record.deadlineKind = "extension";
+      }
+    }
+    review.planningApplicableReview.dueWithin24Hours = 0;
+    review.remainderNotPlanningApplicable.dueWithin24Hours = 1;
+
+    const visible = action({ sourceQueue: "dated", sourceConflict: conflict });
+    if (planningApplicability === "base_conflict_under_extension") visible.deadlineKind = "extension";
+    visible.timestampUnix = 999_999;
+
+    const model = makeModel({
+      review,
+      sourceConflicts: [{
+        assignmentId: "a1",
+        courseId: "c1",
+        courseName: "Synthetic Course",
+        name: "Assignment until 21st of December",
+        conflict,
+      }],
+      urgentItems: [visible],
+      nextActions: [visible],
+    });
+
+    const output = buildAcademicRefreshV2({ morningShadowReadModel: model });
+    assert.equal(output.outcome, "failed", planningApplicability);
+    assert.equal(output.failure.code, "inconsistent_snapshot", planningApplicability);
+  }
+});
