@@ -652,6 +652,7 @@ function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
     || raw.overdue + raw.dueWithin24Hours > 512
     || applicable.overdue > raw.overdue
     || applicable.dueWithin24Hours > raw.dueWithin24Hours
+    || applicable.overdue + applicable.dueWithin24Hours > total
     || raw.overdue !== applicable.overdue + remainder.overdue
     || raw.dueWithin24Hours !== applicable.dueWithin24Hours + remainder.dueWithin24Hours) bad();
 
