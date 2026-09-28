@@ -572,13 +572,21 @@ function projectCurrentStateV2(value, generatedAtUnix) {
   if (gmail.mode !== "health_only" || gmail.semanticContentAvailable !== false
     || gmail.semanticRecognitionAuthorized !== false || !Array.isArray(gmail.semanticItems)
     || gmail.semanticItems.length !== 0) bad();
+  const deadlineConflictReviews = projectDeadlineConflictReviews(
+    moodle.deadlineConflictReviews,
+    generatedAtUnix,
+  );
+  const urgentItems = projectCollection(moodle.urgentItems, projectAction);
+  const nextActions = projectCollection(moodle.nextActions, projectAction);
+  validatePublicReviewActionRelations(deadlineConflictReviews, [urgentItems, nextActions]);
+
   return {
     moodle: {
-      urgentItems: projectCollection(moodle.urgentItems, projectAction),
-      nextActions: projectCollection(moodle.nextActions, projectAction),
+      urgentItems,
+      nextActions,
       announcements: projectCollection(moodle.announcements, projectAnnouncement),
       signals: projectSignals(moodle.signals),
-      deadlineConflictReviews: projectDeadlineConflictReviews(moodle.deadlineConflictReviews, generatedAtUnix),
+      deadlineConflictReviews,
     },
     calendar: {
       schedule: projectSchedule(calendar.schedule),
@@ -629,13 +637,24 @@ function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
   if (total > 512) bad();
   const retained = nonNegativeInteger(root.retained);
   const omitted = nonNegativeInteger(root.omitted);
-  if (retained !== root.items.length || retained > total || omitted !== total - retained
-    || root.truncated !== (omitted > 0)) bad();
+  const expectedRetained = Math.min(total, 24);
+  if (retained !== root.items.length
+    || retained !== expectedRetained
+    || omitted !== total - expectedRetained
+    || root.truncated !== (total > 24)) bad();
+
   const raw = projectDeadlineReviewCounts(root.rawTemporalActionRequired);
   const applicable = projectDeadlineReviewCounts(root.planningApplicableReview);
   const remainder = projectDeadlineReviewCounts(root.remainderNotPlanningApplicable);
-  if (raw.overdue !== applicable.overdue + remainder.overdue
+  if (raw.overdue > 512 || raw.dueWithin24Hours > 512
+    || applicable.overdue > 512 || applicable.dueWithin24Hours > 512
+    || remainder.overdue > 512 || remainder.dueWithin24Hours > 512
+    || raw.overdue + raw.dueWithin24Hours > 512
+    || applicable.overdue > raw.overdue
+    || applicable.dueWithin24Hours > raw.dueWithin24Hours
+    || raw.overdue !== applicable.overdue + remainder.overdue
     || raw.dueWithin24Hours !== applicable.dueWithin24Hours + remainder.dueWithin24Hours) bad();
+
   const items = root.items.map(projectDeadlineReviewItem);
   const seen = new Set();
   for (const item of items) {
@@ -644,15 +663,23 @@ function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
     seen.add(identity);
     if (item.planningApplicability === "applicable_current_effective_deadline") {
       if (!["due", "cutoff"].includes(item.deadlineKind)
-        || !Number.isSafeInteger(item.effectiveDeadlineUnix)
-        || item.effectiveDeadlineUnix <= 0
+        || !validPublicReviewUnix(item.effectiveDeadlineUnix)
         || item.detectionConfidence !== "high") bad();
     }
     if (item.planningApplicability === "base_conflict_under_extension") {
       if (item.deadlineKind !== "extension"
-        || !Number.isSafeInteger(item.effectiveDeadlineUnix)
-        || item.effectiveDeadlineUnix <= 0) bad();
+        || !validPublicReviewUnix(item.effectiveDeadlineUnix)
+        || item.detectionConfidence !== "high") bad();
     }
+  }
+
+  const retainedApplicable = countsFromPublicReviewItems(items);
+  if (!root.truncated) {
+    if (applicable.overdue !== retainedApplicable.overdue
+      || applicable.dueWithin24Hours !== retainedApplicable.dueWithin24Hours) bad();
+  } else if (applicable.overdue < retainedApplicable.overdue
+    || applicable.dueWithin24Hours < retainedApplicable.dueWithin24Hours) {
+    bad();
   }
   return {
     available: true,
@@ -671,6 +698,57 @@ function projectDeadlineConflictReviews(value, expectedGeneratedAtUnix) {
     remainderNotPlanningApplicable: remainder,
     items,
   };
+}
+
+function countsFromPublicReviewItems(items) {
+  let overdue = 0;
+  let dueWithin24Hours = 0;
+  for (const item of items) {
+    if (item.actionState !== "action_required"
+      || item.planningApplicability !== "applicable_current_effective_deadline") continue;
+    if (item.rawTiming === "overdue_open") overdue += 1;
+    if (item.rawTiming === "due_within_24h") dueWithin24Hours += 1;
+  }
+  return { overdue, dueWithin24Hours };
+}
+
+function validPublicReviewUnix(value) {
+  if (!Number.isSafeInteger(value) || value <= 0) return false;
+  const milliseconds = value * 1000;
+  return Number.isSafeInteger(milliseconds) && Number.isFinite(new Date(milliseconds).getTime());
+}
+
+function validatePublicReviewActionRelations(review, collections) {
+  const reviewByIdentity = new Map(
+    review.items.map((item) => [`${String(item.courseId)}::${String(item.assignmentId)}`, item]),
+  );
+
+  for (const collection of collections) {
+    for (const action of collection.items) {
+      if (action.kind !== "assignment") {
+        if (action.sourceQueue === "conflict_review") bad();
+        continue;
+      }
+
+      const identity = `${String(action.courseId)}::${String(action.id)}`;
+      const record = reviewByIdentity.get(identity);
+
+      if (!record) {
+        if (!review.truncated && action.sourceQueue === "conflict_review") bad();
+        continue;
+      }
+
+      const expectedConflictQueue = record.planningApplicability === "applicable_current_effective_deadline";
+      if (expectedConflictQueue !== (action.sourceQueue === "conflict_review")
+        || action.actionState !== record.actionState
+        || action.timing !== record.rawTiming
+        || action.effectiveDeadlineUnix !== record.effectiveDeadlineUnix
+        || action.deadlineKind !== record.deadlineKind
+        || action.sourceConflictPresent !== true) {
+        bad();
+      }
+    }
+  }
 }
 
 function projectDeadlineReviewCounts(value) {
