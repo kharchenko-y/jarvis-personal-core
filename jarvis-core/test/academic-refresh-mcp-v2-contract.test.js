@@ -230,6 +230,46 @@ test("v2 wire validates review arithmetic and exact retained/omitted semantics",
   );
 });
 
+test("v2 wire rejects review snapshot drift, duplicate identities and impossible applicable relations", () => {
+  const drift = coreV2();
+  drift.currentAdmittedState.moodle.deadlineConflictReviews.generatedAtUnix += 1;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: drift, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+
+  const duplicate = coreV2();
+  const original = duplicate.currentAdmittedState.moodle.deadlineConflictReviews.items[0];
+  duplicate.currentAdmittedState.moodle.deadlineConflictReviews.total = 2;
+  duplicate.currentAdmittedState.moodle.deadlineConflictReviews.retained = 2;
+  duplicate.currentAdmittedState.moodle.deadlineConflictReviews.items = [
+    original,
+    { ...original },
+  ];
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: duplicate, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+
+  const impossible = coreV2();
+  impossible.currentAdmittedState.moodle.deadlineConflictReviews.items[0].deadlineKind = "extension";
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: impossible, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
+test("v2 wire enforces the producer total ceiling even when retained rows remain bounded", () => {
+  const oversized = coreV2();
+  oversized.currentAdmittedState.moodle.deadlineConflictReviews.total = 513;
+  oversized.currentAdmittedState.moodle.deadlineConflictReviews.omitted = 512;
+  oversized.currentAdmittedState.moodle.deadlineConflictReviews.truncated = true;
+  assert.throws(
+    () => buildAcademicWireObjectV2({ academicRefresh: oversized, runtimeBoundary: runtimeBoundary() }),
+    AcademicRefreshMcpContractError,
+  );
+});
+
 test("v2 adapter failures carry v2 wire version with no v1 downgrade", () => {
   const wire = buildAdapterFailureWireObjectV2({
     runtimeBoundary: runtimeBoundary(),
