@@ -11,6 +11,7 @@ export function renderAcademicMorningShadowText(model, {
   lines.push(`Manual: ${displayText(model.manualHealth || "not_connected")}`);
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
   renderDeadlineReviewSummary(lines, model.deadlineReview);
+  const deadlineReviewTimeZone = model.deadlineReview?.academicTimeZone || "Europe/Vilnius";
 
   if (model.schedule) renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
   if (model.referenceSchedule) renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
@@ -23,14 +24,14 @@ export function renderAcademicMorningShadowText(model, {
     lines.push("  None visible in the current academic horizon.");
   } else {
     const reviewByIdentity = deadlineReviewByIdentity(model.deadlineReview);
-    model.nextActions.forEach((item, index) => lines.push(`  ${index + 1}. ${actionLine(item, locale, timeZone, reviewByIdentity)}`));
+    model.nextActions.forEach((item, index) => lines.push(`  ${index + 1}. ${actionLine(item, locale, timeZone, reviewByIdentity, deadlineReviewTimeZone)}`));
   }
 
   if ((model.urgentItems || []).length > 0) {
     lines.push("");
     lines.push("Urgent:");
     const reviewByIdentity = deadlineReviewByIdentity(model.deadlineReview);
-    for (const item of model.urgentItems) lines.push(`  ! ${actionLine(item, locale, timeZone, reviewByIdentity)}`);
+    for (const item of model.urgentItems) lines.push(`  ! ${actionLine(item, locale, timeZone, reviewByIdentity, deadlineReviewTimeZone)}`);
   }
 
   if ((model.announcements || []).length > 0) {
@@ -65,7 +66,7 @@ export function renderAcademicMorningShadowText(model, {
         ? `${Number.isInteger(conflict.titleHint.day) ? conflict.titleHint.day : "?"}/${Number.isInteger(conflict.titleHint.month) ? conflict.titleHint.month : "?"}`
         : "title date";
       const structured = Number.isInteger(conflict?.structured?.unix)
-        ? formatDateTime(conflict.structured.unix, locale, model.deadlineReview?.academicTimeZone || timeZone)
+        ? formatDateTime(conflict.structured.unix, locale, deadlineReviewTimeZone)
         : "unknown structured deadline";
       lines.push(
         `  ! ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")} | title suggests ${hinted} | structured ${displayText(conflict?.structured?.field, "deadline")} ${structured} | review required; winner not selected`,
@@ -171,18 +172,21 @@ function renderSchedule(lines, heading, schedule, locale, timeZone, referenceOnl
   }
 }
 
-function actionLine(item, locale, timeZone, reviewByIdentity = new Map()) {
+function actionLine(item, locale, timeZone, reviewByIdentity = new Map(), reviewTimeZone = "Europe/Vilnius") {
   const label = item.kind === "quiz" ? "QUIZ" : "ASSIGNMENT";
-  const when = Number.isInteger(item.timestampUnix) ? formatDateTime(item.timestampUnix, locale, timeZone) : "UNDATED";
+  const ordinaryWhen = Number.isInteger(item.timestampUnix) ? formatDateTime(item.timestampUnix, locale, timeZone) : "UNDATED";
   if (item.kind !== "assignment") {
-    return `${when} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+    return `${ordinaryWhen} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
   }
 
   const review = reviewByIdentity.get(reviewIdentity(item.courseId, item.id));
   if (!review) {
-    return `${when} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+    return `${ordinaryWhen} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
   }
 
+  const when = Number.isInteger(item.timestampUnix)
+    ? formatDateTime(item.timestampUnix, locale, reviewTimeZone)
+    : "UNDATED";
   const rawTiming = displayText(item.timing, "unknown");
   if (review.planningApplicability === "base_conflict_under_extension") {
     return `BASE DEADLINE CONFLICT — REVIEW REQUIRED | effective extension ${when} | base deadline evidence disputed | raw timing ${rawTiming} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
