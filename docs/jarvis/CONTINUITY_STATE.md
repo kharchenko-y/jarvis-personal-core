@@ -2,9 +2,9 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-27
+updated_at: 2026-09-28
 phase: Phase 3 academic shadow / maximum-context expansion
-status: academic_refresh_provider_recovery_closed_fresh_partial
+status: academic_refresh_recovery_closed_tunnel_logon_autostart_proven_stale_partial
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
@@ -39,6 +39,22 @@ verification:
       autostart_task: running
       clean_logon_autostart_proof: verified
       proof: docs/jarvis/proofs/ACADEMIC_REFRESH_MCP_LOCAL_AUTOSTART_PROOF_2026-09-18.md
+  academic_refresh_secure_tunnel_logon_autostart_2026_09_28:
+    profile: jarvis-academic-refresh
+    tunnel_task: Jarvis Academic Refresh Tunnel
+    trigger: interactive_user_logon
+    control_plane_key_storage: windows_dpapi_current_user
+    plaintext_key_persisted_in_launcher_or_github: false
+    current_session_task_running: true
+    current_session_last_task_result: 267009
+    current_session_matching_tunnel_processes: 1
+    tunnel_doctor_exit_code: 0
+    clean_signout_signin_no_manual_tunnel_command: verified
+    post_logon_chatgpt_tool_call: success
+    provider_acquisition_performed_by_proof: false
+    external_write_authorized: false
+    issue_105: closed_completed
+    proof: docs/jarvis/proofs/ACADEMIC_REFRESH_TUNNEL_LOGON_AUTOSTART_PROOF_2026-09-28.md
   rds3_pr67:
     integration_head: 97d5b2b321320e26998ad40b933bf4e441b7b20b
     merge_commit: 8fbe0c67aa3496ea1462a560a60a0b1f626f5cf9
@@ -298,7 +314,7 @@ workstreams:
   principle: CHAT_IS_DISPOSABLE_GITHUB_IS_PERSISTENT_MEMORY
   primary-development:
     owner: Main_HQ
-    state: academic_refresh_provider_recovery_closed_fresh_partial
+    state: academic_refresh_recovery_closed_tunnel_logon_autostart_proven_stale_partial
     final_merge_order_authority: true
   rds3:
     integration_pr: 67
@@ -333,7 +349,8 @@ verification_policy:
 
 pending_independent_work:
   - authoritative_ACQ_1_two_cycle_live_proof_separately_authorized
-  - Academic_Refresh_unattended_availability_issue_105
+  - github_actions_runner_admission_issue_104
+  - secure_tunnel_sleep_wake_reboot_optional_hardening
   - Moodle_source_conflict_data_quality_issue_102
   - Moodle_partial_coverage_capability_runtime_denied_characterization
   - manual_commitment_local_apply
@@ -343,12 +360,13 @@ pending_independent_work:
   - future_bounded_semantic_email_live_gate_not_yet_authorized
 next_sequence:
   - live_sync_current_main_before_substantial_work
-  - preserve_current_fresh_verified_provider_state_without_unnecessary_repeat_reads
+  - treat_current_stale_verified_age_as_expected_aging_not_recovery_regression
   - investigate_retained_Moodle_source_conflict_without_silent_correction
   - characterize_Moodle_capability_unavailable_and_runtime_capability_denied_as_partial_coverage
   - keep_Gmail_health_only_until_separately_authorized_semantic_gate
   - run_authoritative_ACQ_1_two_cycle_proof_only_with_separate_explicit_authorization
-  - harden_secure_tunnel_persistent_autostart_separately_if_still_desired
+  - preserve_proven_clean_logon_tunnel_autostart_without_manual_start
+  - keep_pr103_unmerged_until_required_CI_jobs_actually_execute_and_pass
   - preserve_local_read_side_without_provider_credentials_or_write_authority
   - do_not_expand_provider_OAuth_World_State_write_semantic_Gmail_or_LLM_authority_without_explicit_gate
 latest_checkpoint_2026_09_27:
@@ -419,6 +437,51 @@ latest_checkpoint_2026_09_27:
     proof: docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md
     automatic_live_retry_allowed: false
     authoritative_acq1_two_cycle_proof_requires_fresh_explicit_authorization: true
+
+latest_checkpoint_2026_09_28:
+  canonical_main_live_checked: 0acefd42402d76e523279bdfa033469bba7e62a7
+  docs_reconciliation:
+    pr: 103
+    branch: docs/provider-recovery-closeout-2026-09-27
+    runtime_code_changed: false
+    merge_state: blocked
+    blocker_issue: 104
+    blocker_reason: hosted_runner_admission_failed_before_any_workflow_step
+    merge_bypass_allowed: false
+  secure_tunnel:
+    profile: jarvis-academic-refresh
+    local_mcp_task: Jarvis Academic Refresh MCP
+    tunnel_task: Jarvis Academic Refresh Tunnel
+    tunnel_logon_autostart: proven
+    dpapi_control_plane_credential: proven
+    post_logon_chatgpt_e2e: success
+    issue_105: closed_completed
+    sleep_wake_proven: false
+    reboot_logon_proven: false
+    proof: docs/jarvis/proofs/ACADEMIC_REFRESH_TUNNEL_LOGON_AUTOSTART_PROOF_2026-09-28.md
+  current_read_side:
+    outcome: success
+    coverage: partial
+    fresh_verified_sources: []
+    moodle: stale_verified_expired
+    calendar: stale_verified_expired
+    gmail: stale_verified_expired
+    stale_reason: age_crossed_freshness_window_after_successful_recovery
+    transport_failure: false
+    provider_recovery_regression_proven: false
+    provider_acquisition_performed_by_read: false
+    gmail_semantic_content: unavailable_unauthorized_health_only
+    global_absence_claim_allowed: false
+  provider_recovery_2026_09_27_remains:
+    status: successfully_closed
+    proof_snapshot_was_fresh_verified: true
+    repeat_refresh_standing_authority: false
+  data_quality:
+    moodle_deadline_conflict_issue_102: open
+  ci:
+    hosted_runner_incident_issue_104: open
+    required_checks_currently_genuine_green: false
+
 
 critical_invariant: Read broadly, correlate deeply, write narrowly, never hide uncertainty.
 ```
