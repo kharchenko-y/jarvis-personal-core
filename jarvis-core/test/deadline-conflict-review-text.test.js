@@ -5,6 +5,7 @@ import { renderAcademicMorningShadowText } from "../src/academic/morning-shadow-
 
 const DUE = Math.floor(Date.parse("2026-09-21T20:59:00Z") / 1000);
 const EXTENSION = Math.floor(Date.parse("2026-10-01T20:59:00Z") / 1000);
+const LOCAL_MIDNIGHT_EDGE = Math.floor(Date.parse("2026-09-28T22:00:00Z") / 1000);
 
 function review(decision) {
   return {
@@ -127,6 +128,46 @@ test("Morning Shadow applies the same trusted qualifier in next and urgent actio
   assert.match(text, /raw timing overdue_open/);
   assert.match(text, /winner not selected/);
   assert.match(text, /Remainder may still contain unresolved warning evidence/);
+});
+
+test("review-qualified timestamps ignore caller UTC override and use Europe/Vilnius consistently", () => {
+  const model = morningFixture(review(decision()), {
+    timestampUnix: LOCAL_MIDNIGHT_EDGE,
+    effectiveDeadlineUnix: LOCAL_MIDNIGHT_EDGE,
+  });
+  model.sourceConflicts[0].conflict.structured.unix = LOCAL_MIDNIGHT_EDGE;
+
+  const text = renderAcademicMorningShadowText(model, {
+    locale: "en-GB",
+    timeZone: "UTC",
+  });
+
+  assert.match(text, /DEADLINE CONFLICT — REVIEW REQUIRED/);
+  assert.match(text, /29 Sept 2026, 01:00/);
+  assert.doesNotMatch(text, /DEADLINE CONFLICT[^\n]*28 Sept 2026, 22:00/);
+  assert.doesNotMatch(text, /structured due 28 Sept 2026, 22:00/);
+});
+
+test("base-extension review timestamp also uses Europe/Vilnius under UTC override", () => {
+  const d = decision({
+    planningApplicability: "base_conflict_under_extension",
+    rawTiming: "upcoming",
+  });
+  const model = morningFixture(review(d), {
+    timing: "upcoming",
+    timestampUnix: LOCAL_MIDNIGHT_EDGE,
+    effectiveDeadlineUnix: LOCAL_MIDNIGHT_EDGE,
+    deadlineKind: "extension",
+  });
+
+  const text = renderAcademicMorningShadowText(model, {
+    locale: "en-GB",
+    timeZone: "UTC",
+  });
+
+  assert.match(text, /BASE DEADLINE CONFLICT — REVIEW REQUIRED/);
+  assert.match(text, /effective extension 29 Sept 2026, 01:00/);
+  assert.doesNotMatch(text, /effective extension 28 Sept 2026, 22:00/);
 });
 
 test("base conflict under extension identifies the extension as effective without claiming it is disputed", () => {
