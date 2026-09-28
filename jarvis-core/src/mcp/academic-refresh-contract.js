@@ -1,5 +1,7 @@
 export const ACADEMIC_REFRESH_MCP_ADAPTER_VERSION = "academic-refresh-mcp-adapter-v1";
 export const ACADEMIC_REFRESH_MCP_WIRE_VERSION = "academic-refresh-mcp-wire-v1";
+export const ACADEMIC_REFRESH_MCP_ADAPTER_V2_VERSION = "academic-refresh-mcp-adapter-v2";
+export const ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION = "academic-refresh-mcp-wire-v2";
 export const ACADEMIC_REFRESH_MCP_TOOL_NAME = "jarvis_academic_refresh";
 
 export const ACADEMIC_REFRESH_MCP_LIMITS = Object.freeze({
@@ -167,6 +169,33 @@ export function buildAcademicWireObject({ academicRefresh, runtimeBoundary }) {
   });
 }
 
+export function buildAcademicWireObjectV2({ academicRefresh, runtimeBoundary }) {
+  const publicCore = projectAcademicRefreshV2(academicRefresh);
+  const publicRuntime = projectRuntimeBoundary(runtimeBoundary);
+  return deepFreeze({
+    version: ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION,
+    kind: "academic_refresh",
+    contentBoundary: { ...ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY },
+    runtimeBoundary: publicRuntime,
+    academicRefresh: publicCore,
+  });
+}
+
+export function buildAdapterFailureWireObjectV2({ runtimeBoundary, stage, code, domainCode = null }) {
+  if (!FAILURE_STAGES.has(stage) || !FAILURE_CODES.has(code) || !(domainCode === null || DOMAIN_CODES.has(domainCode))) {
+    stage = "transport";
+    code = "internal_transport_error";
+    domainCode = null;
+  }
+  return deepFreeze({
+    version: ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION,
+    kind: "adapter_failure",
+    contentBoundary: { ...ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY },
+    runtimeBoundary: projectRuntimeBoundary(runtimeBoundary),
+    failure: { stage, code, domainCode },
+  });
+}
+
 export function buildAdapterFailureWireObject({ runtimeBoundary, stage, code, domainCode = null }) {
   if (!FAILURE_STAGES.has(stage) || !FAILURE_CODES.has(code) || !(domainCode === null || DOMAIN_CODES.has(domainCode))) {
     stage = "transport";
@@ -209,6 +238,50 @@ export function validatePublicWireObject(value) {
     runtimeBoundary,
     failure: { stage: failure.stage, code: failure.code, domainCode: failure.domainCode },
   });
+}
+
+export function validatePublicWireObjectV2(value) {
+  const root = plain(value);
+  exactKeys(root, ["version", "kind", "contentBoundary", "runtimeBoundary", root.kind === "academic_refresh" ? "academicRefresh" : "failure"]);
+  if (root.version !== ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION) bad();
+  assertContentBoundary(root.contentBoundary);
+  const runtimeBoundary = projectRuntimeBoundary(root.runtimeBoundary);
+  if (root.kind === "academic_refresh") {
+    return deepFreeze({
+      version: root.version,
+      kind: root.kind,
+      contentBoundary: { ...ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY },
+      runtimeBoundary,
+      academicRefresh: projectAcademicRefreshV2(root.academicRefresh),
+    });
+  }
+  if (root.kind !== "adapter_failure") bad();
+  const failure = plain(root.failure);
+  exactKeys(failure, ["stage", "code", "domainCode"]);
+  if (!FAILURE_STAGES.has(failure.stage) || !FAILURE_CODES.has(failure.code)
+    || !(failure.domainCode === null || DOMAIN_CODES.has(failure.domainCode))) bad();
+  return deepFreeze({
+    version: root.version,
+    kind: root.kind,
+    contentBoundary: { ...ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY },
+    runtimeBoundary,
+    failure: { stage: failure.stage, code: failure.code, domainCode: failure.domainCode },
+  });
+}
+
+export function toolResultFromPublicObjectV2(value) {
+  const publicObject = validatePublicWireObjectV2(value);
+  const text = JSON.stringify(publicObject);
+  const result = {
+    isError: publicObject.kind === "adapter_failure"
+      || (publicObject.kind === "academic_refresh" && publicObject.academicRefresh.outcome === "failed"),
+    content: [{ type: "text", text }],
+    structuredContent: publicObject,
+  };
+  if (Buffer.byteLength(JSON.stringify(result), "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes) {
+    throw new AcademicRefreshMcpContractError("response_limit_exceeded");
+  }
+  return result;
 }
 
 export function toolResultFromPublicObject(value) {
@@ -295,6 +368,37 @@ function projectAcademicRefresh(value) {
     sourceHealthCompatibility: projectCompatibility(root.sourceHealthCompatibility),
     sources: projectSources(root.sources),
     currentAdmittedState: projectCurrentState(root.currentAdmittedState),
+    safetyContext: projectSafetyContext(root.safetyContext),
+    warnings: projectWarnings(root.warnings),
+  };
+}
+
+function projectAcademicRefreshV2(value) {
+  const root = plain(value);
+  if (root.version !== "academic-refresh-v2" || !["success", "failed"].includes(root.outcome)) bad();
+  if (root.outcome === "failed") {
+    exactKeys(root, ["version", "outcome", "failure"]);
+    const failure = plain(root.failure);
+    exactKeys(failure, ["code"]);
+    if (!CORE_FAILURE_CODES.has(failure.code)) bad();
+    return { version: root.version, outcome: root.outcome, failure: { code: failure.code } };
+  }
+
+  exactKeys(root, [
+    "version", "outcome", "generatedAtUnix", "readSemantics", "sourceSnapshot", "coverage",
+    "sourceHealthCompatibility", "sources", "currentAdmittedState", "safetyContext", "warnings",
+  ]);
+  const generatedAtUnix = nonNegativeInteger(root.generatedAtUnix);
+  return {
+    version: root.version,
+    outcome: root.outcome,
+    generatedAtUnix,
+    readSemantics: projectReadSemantics(root.readSemantics),
+    sourceSnapshot: projectSourceSnapshot(root.sourceSnapshot),
+    coverage: projectCoverage(root.coverage),
+    sourceHealthCompatibility: projectCompatibility(root.sourceHealthCompatibility),
+    sources: projectSources(root.sources),
+    currentAdmittedState: projectCurrentStateV2(root.currentAdmittedState),
     safetyContext: projectSafetyContext(root.safetyContext),
     warnings: projectWarnings(root.warnings),
   };
@@ -453,6 +557,143 @@ function projectCurrentState(value) {
       semanticRecognitionAuthorized: false,
       semanticItems: [],
     },
+  };
+}
+
+function projectCurrentStateV2(value) {
+  const root = plain(value);
+  exactKeys(root, ["moodle", "calendar", "gmail"]);
+  const moodle = plain(root.moodle);
+  exactKeys(moodle, ["urgentItems", "nextActions", "announcements", "signals", "deadlineConflictReviews"]);
+  const calendar = plain(root.calendar);
+  exactKeys(calendar, ["schedule", "referenceSchedule"]);
+  const gmail = plain(root.gmail);
+  exactKeys(gmail, ["mode", "semanticContentAvailable", "semanticRecognitionAuthorized", "semanticItems"]);
+  if (gmail.mode !== "health_only" || gmail.semanticContentAvailable !== false
+    || gmail.semanticRecognitionAuthorized !== false || !Array.isArray(gmail.semanticItems)
+    || gmail.semanticItems.length !== 0) bad();
+  return {
+    moodle: {
+      urgentItems: projectCollection(moodle.urgentItems, projectAction),
+      nextActions: projectCollection(moodle.nextActions, projectAction),
+      announcements: projectCollection(moodle.announcements, projectAnnouncement),
+      signals: projectSignals(moodle.signals),
+      deadlineConflictReviews: projectDeadlineConflictReviews(moodle.deadlineConflictReviews),
+    },
+    calendar: {
+      schedule: projectSchedule(calendar.schedule),
+      referenceSchedule: projectSchedule(calendar.referenceSchedule),
+    },
+    gmail: {
+      mode: "health_only",
+      semanticContentAvailable: false,
+      semanticRecognitionAuthorized: false,
+      semanticItems: [],
+    },
+  };
+}
+
+const DEADLINE_REVIEW_APPLICABILITY = new Set([
+  "applicable_current_effective_deadline",
+  "base_conflict_under_extension",
+  "not_applicable_field_mismatch",
+  "not_applicable_timestamp_mismatch",
+  "not_applicable_invalid_hint",
+  "not_applicable_ambiguous_hint",
+  "not_applicable_within_calendar_tolerance",
+  "not_applicable_invalid_current_deadline",
+  "not_applicable_conflict_contract",
+]);
+const DEADLINE_REVIEW_ACTION_STATES = new Set(["action_required", "manual_check", "unknown"]);
+const DEADLINE_REVIEW_TIMINGS = new Set(["overdue_open", "due_within_24h", "upcoming", "not_open_yet", "no_due_date"]);
+const DEADLINE_REVIEW_KINDS = new Set(["due", "cutoff", "extension", null]);
+
+function projectDeadlineConflictReviews(value) {
+  const root = plain(value);
+  exactKeys(root, [
+    "available", "version", "policyId", "generatedAtUnix", "scope", "academicTimeZone",
+    "total", "retained", "omitted", "truncated", "absenceClaimAllowed",
+    "rawTemporalActionRequired", "planningApplicableReview", "remainderNotPlanningApplicable", "items",
+  ]);
+  if (root.available !== true
+    || root.version !== "academic-deadline-review-v1"
+    || root.policyId !== "academic-deadline-review-policy-v1"
+    || root.scope !== "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot"
+    || root.academicTimeZone !== "Europe/Vilnius"
+    || root.absenceClaimAllowed !== false
+    || typeof root.truncated !== "boolean"
+    || !Array.isArray(root.items)
+    || root.items.length > 24) bad();
+  const total = nonNegativeInteger(root.total);
+  const retained = nonNegativeInteger(root.retained);
+  const omitted = nonNegativeInteger(root.omitted);
+  if (retained !== root.items.length || retained > total || omitted !== total - retained
+    || root.truncated !== (omitted > 0)) bad();
+  const raw = projectDeadlineReviewCounts(root.rawTemporalActionRequired);
+  const applicable = projectDeadlineReviewCounts(root.planningApplicableReview);
+  const remainder = projectDeadlineReviewCounts(root.remainderNotPlanningApplicable);
+  if (raw.overdue !== applicable.overdue + remainder.overdue
+    || raw.dueWithin24Hours !== applicable.dueWithin24Hours + remainder.dueWithin24Hours) bad();
+  return {
+    available: true,
+    version: root.version,
+    policyId: root.policyId,
+    generatedAtUnix: nonNegativeInteger(root.generatedAtUnix),
+    scope: root.scope,
+    academicTimeZone: root.academicTimeZone,
+    total,
+    retained,
+    omitted,
+    truncated: root.truncated,
+    absenceClaimAllowed: false,
+    rawTemporalActionRequired: raw,
+    planningApplicableReview: applicable,
+    remainderNotPlanningApplicable: remainder,
+    items: root.items.map(projectDeadlineReviewItem),
+  };
+}
+
+function projectDeadlineReviewCounts(value) {
+  const root = plain(value);
+  exactKeys(root, ["overdue", "dueWithin24Hours"]);
+  return {
+    overdue: nonNegativeInteger(root.overdue),
+    dueWithin24Hours: nonNegativeInteger(root.dueWithin24Hours),
+  };
+}
+
+function projectDeadlineReviewItem(value) {
+  const root = plain(value);
+  exactKeys(root, [
+    "assignmentId", "courseId", "courseName", "name", "actionState", "rawTiming",
+    "effectiveDeadlineUnix", "deadlineKind", "sourceConflictKind", "detectionConfidence",
+    "planningApplicability", "reviewRequired", "winnerSelected", "urgencyAdjustmentAuthorized",
+  ]);
+  if (!DEADLINE_REVIEW_ACTION_STATES.has(root.actionState)
+    || !DEADLINE_REVIEW_TIMINGS.has(root.rawTiming)
+    || !DEADLINE_REVIEW_KINDS.has(root.deadlineKind)
+    || root.sourceConflictKind !== "title_structured_deadline_conflict"
+    || typeof root.detectionConfidence !== "string"
+    || Buffer.byteLength(root.detectionConfidence, "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxPublicStringUtf8Bytes
+    || !DEADLINE_REVIEW_APPLICABILITY.has(root.planningApplicability)
+    || root.reviewRequired !== true
+    || root.winnerSelected !== false
+    || root.urgencyAdjustmentAuthorized !== false) bad();
+  return {
+    assignmentId: publicScalarId(root.assignmentId),
+    courseId: publicScalarId(root.courseId),
+    courseName: publicTextOrNull(root.courseName),
+    name: publicTextOrNull(root.name),
+    actionState: root.actionState,
+    rawTiming: root.rawTiming,
+    effectiveDeadlineUnix: nullableInteger(root.effectiveDeadlineUnix),
+    deadlineKind: root.deadlineKind,
+    sourceConflictKind: root.sourceConflictKind,
+    detectionConfidence: root.detectionConfidence,
+    planningApplicability: root.planningApplicability,
+    reviewRequired: true,
+    winnerSelected: false,
+    urgencyAdjustmentAuthorized: false,
   };
 }
 
