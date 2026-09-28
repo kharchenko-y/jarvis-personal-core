@@ -149,6 +149,48 @@ test("one local civil day across year boundary stays within tolerance", () => {
   assert.equal(result.decisions[0].planningApplicability, "not_applicable_within_calendar_tolerance");
 });
 
+test("DST 23-hour spring transition is compared by civil calendar day, not elapsed seconds", () => {
+  const due = unix("2026-03-29T21:30:00Z"); // 30 Mar 00:30 Europe/Vilnius after DST jump
+  const item = assignment(1, { name: "Submit until 29th March", dueUnix: due });
+  const conflict = {
+    kind: "title_structured_deadline_conflict",
+    confidence: "high",
+    providerFactPreserved: true,
+    titleHint: { day: 29, month: 3, text: "until 29th March" },
+    structured: { field: "due", unix: due, iso: new Date(due * 1000).toISOString() },
+  };
+  const workItem = buildAcademicWorkState({ assignments: [item], submissionStates: [submission(1)], nowUnix: NOW }).outstanding[0];
+  assert.equal(planningApplicabilityFor({ assignment: item, workItem, conflict }), "not_applicable_within_calendar_tolerance");
+});
+
+test("DST 25-hour autumn transition is compared by civil calendar day, not elapsed seconds", () => {
+  const due = unix("2026-10-25T22:30:00Z"); // 26 Oct 00:30 Europe/Vilnius
+  const item = assignment(1, { name: "Submit until 25th October", dueUnix: due });
+  const conflict = {
+    kind: "title_structured_deadline_conflict",
+    confidence: "high",
+    providerFactPreserved: true,
+    titleHint: { day: 25, month: 10, text: "until 25th October" },
+    structured: { field: "due", unix: due, iso: new Date(due * 1000).toISOString() },
+  };
+  const workItem = buildAcademicWorkState({ assignments: [item], submissionStates: [submission(1)], nowUnix: NOW }).outstanding[0];
+  assert.equal(planningApplicabilityFor({ assignment: item, workItem, conflict }), "not_applicable_within_calendar_tolerance");
+});
+
+test("control or bidi-bearing title cannot become planning-applicable", () => {
+  const due = unix("2026-09-21T20:59:00Z");
+  const item = assignment(1, { name: "Submit \u202Euntil 21st December", dueUnix: due });
+  const conflict = {
+    kind: "title_structured_deadline_conflict",
+    confidence: "high",
+    providerFactPreserved: true,
+    titleHint: { day: 21, month: 12, text: "until 21st December" },
+    structured: { field: "due", unix: due, iso: new Date(due * 1000).toISOString() },
+  };
+  const workItem = buildAcademicWorkState({ assignments: [item], submissionStates: [submission(1)], nowUnix: NOW }).outstanding[0];
+  assert.equal(planningApplicabilityFor({ assignment: item, workItem, conflict }), "not_applicable_ambiguous_hint");
+});
+
 test("unsupported suffix is ambiguous rather than partially promoted", () => {
   const due = unix("2026-09-21T20:59:00Z");
   const item = assignment(1, { name: "Submit until 21st December next year", dueUnix: due });
