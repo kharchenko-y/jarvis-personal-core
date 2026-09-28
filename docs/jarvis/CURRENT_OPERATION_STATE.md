@@ -1,6 +1,6 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-09-27**
+Updated: **2026-09-28**
 
 This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work; do not recursively edit continuity merely to pin a docs-only merge SHA.
 
@@ -33,11 +33,15 @@ This checkpoint supersedes older task-status statements below when they conflict
 - A post-refresh real ChatGPT `jarvis_academic_refresh` call returned `outcome=success` and current `fresh_verified / fresh` state for Moodle, Calendar and Gmail. Coverage remains **partial**; fresh does not mean complete.
 - Moodle still reports bounded limitations `capability_unavailable` and `runtime_capability_denied`; Gmail remains health-only with semantic content unavailable/unauthorized.
 - The provider-freshness recovery episode is therefore **closed**. The authoritative ACQ-1 two-cycle proof remains a separate unproven milestone.
-- The Secure MCP Tunnel daemon persistent autostart remains separate future operational hardening unless proven elsewhere.
+- On 2026-09-28, persistent Academic Refresh Secure MCP Tunnel logon autostart was proven end-to-end: the tunnel runtime key is stored DPAPI-protected for the current Windows user, Scheduled Task `Jarvis Academic Refresh Tunnel` starts the profile `jarvis-academic-refresh`, and a clean Windows sign-out/sign-in followed by a fresh ChatGPT `jarvis_academic_refresh` call returned `outcome=success` without a manual tunnel command.
+- Issue #105 is closed as completed for the clean-logon lifecycle. Sleep/wake and reboot are future hardening, not proven by that closeout.
+- By the 2026-09-28 post-logon read, the previously fresh provider state had naturally aged back to `stale_verified / expired` for Moodle, Calendar and Gmail. This is freshness-window aging, not a transport or recovery regression.
+- PR #103 is still blocked from merge by GitHub Actions runner-admission incident #104: required jobs are failing before any workflow step executes. Main-HQ must not bypass repository protection.
 
 Proofs:
 - `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
 - `docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
+- `docs/jarvis/proofs/ACADEMIC_REFRESH_TUNNEL_LOGON_AUTOSTART_PROOF_2026-09-28.md`
 
 It contains:
 
@@ -241,17 +245,18 @@ GitHub is persistent project memory; chats are disposable workspaces.
 
 ## Next substantive work
 
-**Academic Refresh transport, bounded read-side materialization, and the 2026-09-27 provider-freshness recovery are now proven end-to-end. Current admitted Moodle, Calendar and Gmail health/freshness is fresh verified, while semantic/permission coverage remains deliberately partial.**
+**Academic Refresh transport, bounded read-side materialization, the 2026-09-27 provider-freshness recovery, and clean-logon tunnel autostart are proven end-to-end. Provider freshness from the recovery has since aged to `stale_verified / expired`; coverage remains deliberately partial.**
 
 Current safe sequence:
 
 1. keep parent/runtime defaults `halt + network=false` outside named provider operations;
-2. do not repeat provider recovery merely to refresh proof while current state is fresh;
+2. do not interpret the current stale/expired age state as a recovery failure; any new provider acquisition remains an explicit live-operation boundary;
 3. investigate retained data-quality/conflict signals without silently correcting provider facts — Issue #102 tracks the first known example: Moodle `3rd Self-reflection until 21st of December` surfaced with `timing=overdue_open` and `sourceConflictPresent=true`;
 4. characterize Moodle `capability_unavailable` / `runtime_capability_denied` as coverage limitations, not empty data;
 5. keep Gmail semantic content unavailable/unauthorized until a separately reviewed semantic gate exists;
 6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization and without automatic retry;
-7. Issue #105 tracks unattended Secure MCP Tunnel/session availability across sleep/logon/reboot; do not claim 24/7 reachability until that matrix is proven.
+7. keep clean-logon tunnel autostart as proven; treat sleep/wake and reboot lifecycle testing as optional future hardening rather than reopening Issue #105;
+8. keep PR #103 unmerged until Issue #104 / hosted-runner admission recovers and the required Ubuntu + Windows checks genuinely execute and pass.
 
 Do not infer completeness from freshness. Do not turn source conflicts into guessed corrections. Do not silently expand OAuth, semantic Gmail, provider-write, World-State-write, model-action, scheduler, notification or global-absence authority.
 
