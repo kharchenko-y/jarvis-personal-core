@@ -1,14 +1,14 @@
 # Jarvis — Phase 3 Status
 
-Updated: **2026-09-28**
+Updated: **2026-10-01**
 
-Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel. ACQ-1A/1B acquisition foundations are integrated; the Academic Refresh capability payload-bound defect is fixed and production-read proven; the 2026-09-27 bounded provider-freshness recovery is closed; and clean Windows logon tunnel autostart is proven. The recovered provider state has since aged to stale/expired under the freshness policy while coverage remains partial.**
+Status: **Phase 3 academic read-side is end-to-end reachable from ChatGPT through the Secure MCP Tunnel, and ACQ-1 is now complete with an authoritative provider-backed two-cycle live proof. Canonical due/skip replanning, real Moodle/Calendar acquisition, all-fresh cycle-2 no-op behavior, replay continuity, ownership cleanup, and zero coordinator retry are live-proven while coverage remains deliberately partial.**
 
 ## Current substantive baseline
 
 Always live-sync exact `main` before substantial work. The current canonical runtime/process baseline is:
 
-`58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+`1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`
 
 Key completed integrations:
 
@@ -29,6 +29,39 @@ RDS #2 verification remains historical proof:
 - PR #42 post-merge Gate #542 / `34038479358`: Ubuntu SUCCESS, Windows SUCCESS.
 
 Docs-only reconciliation commits may advance `main`; do not recursively churn docs merely to pin their SHA. The substantive baseline remains the latest runtime/process integration.
+
+## 2026-10-01 ACQ-1 completion checkpoint
+
+The ACQ-1 architecture and live-proof milestone is complete.
+
+Latest substantive chain:
+
+- PR #108 — Academic deadline review v1 + Academic Refresh v2;
+- PR #111 — preserve authoritative early coordinator failure evidence;
+- PR #116 — Gmail credential-rotation verifier correction;
+- PR #119 — canonical due/skip two-cycle proof correction;
+- canonical proof baseline: `1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`.
+
+Final provider-backed proof:
+
+- one authorized invocation only; no automatic rerun;
+- `status=verified_two_cycle_live_proof`;
+- `authoritativeLiveProof=true`;
+- `proofPlanningMode=canonical_due_skip_recomputed_each_cycle`;
+- `cycleCount=2`;
+- `continuityVerified=true`;
+- cycle 1: Moodle refresh, Calendar refresh, Gmail skip;
+- cycle 2: all sources skip, `no_op/all_sources_fresh_or_not_due`;
+- skipped sources generated zero provider/OAuth HTTP attempts;
+- coordinator retries: zero;
+- both cycles replay-verified and ownership-cleared;
+- no provider/external writes, scheduler authority, or model execution;
+- post-run World State integrity/replay passed with no owner/publication/lease/lock residue;
+- Academic Refresh MCP v2 restored healthy.
+
+Durable proof:
+
+`docs/jarvis/proofs/ACQ1_FINAL_TWO_CYCLE_LIVE_PROOF_2026-10-01.md`
 
 ## 2026-09-27 integration checkpoint
 
@@ -186,7 +219,7 @@ PR #16, #25, #26 and #28 remain integrated. No live semantic-email materializati
 
 ## Workstream state after the Academic Refresh E2E milestone
 
-- `primary-development` / Main HQ — repository-side integration through PR #100 is complete; architecture/integration/merge-order authority remains with HQ.
+- `primary-development` / Main HQ — repository-side acquisition integration through PR #119 and the final ACQ-1 provider-backed two-cycle proof are complete; architecture/integration/merge-order authority remains with HQ.
 - `Jarvis Control Room 2` — 2026-09-27 provider recovery is closed; future live provider operations remain explicitly gated.
 - `dev-lab-2` / reliability — used for narrowly scoped reliability patches; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` retain coordination/adversarial/continuity roles without independent merge authority.
@@ -199,12 +232,12 @@ PR #16, #25, #26 and #28 remain integrated. No live semantic-email materializati
 
 Current sequence:
 
-1. investigate retained Moodle source/data-quality conflicts without rewriting provider facts; Issue #102 tracks the first known case, `3rd Self-reflection until 21st of December` represented as `overdue_open` with `sourceConflictPresent=true`;
-2. characterize and, where repository-safe, improve the bounded Moodle `capability_unavailable` / `runtime_capability_denied` coverage path;
-3. preserve Gmail as health-only until a separately authorized semantic materialization/review path exists;
-4. run one authoritative ACQ-1 two-cycle live proof only under separate explicit authorization and without automatic retry;
-5. preserve the proven clean-logon Secure MCP Tunnel autostart; sleep/wake and reboot are optional future hardening rather than an open blocker;
-6. keep docs reconciliation PR #103 unmerged until GitHub Actions runner-admission Issue #104 clears and required checks genuinely execute and pass.
+1. treat ACQ-1 as completed evidence; do not repeat provider acquisition merely to refresh proof artifacts;
+2. preserve retained Moodle source/data-quality conflicts without rewriting provider facts;
+3. characterize and, where repository-safe, improve the bounded Moodle `capability_unavailable` / `runtime_capability_denied` coverage path;
+4. preserve Gmail as health-only until a separately authorized semantic materialization/review path exists;
+5. preserve the proven clean-logon Secure MCP Tunnel autostart; sleep/wake and reboot remain optional future hardening;
+6. select the next substantive package through Main-HQ architecture review while preserving explicit authorization for any future provider operation.
 
 Current transport health is not provider freshness: the 2026-09-28 post-logon read succeeded end-to-end while Moodle, Calendar and Gmail were `stale_verified / expired` by age. The successful 2026-09-27 recovery remains valid historical evidence; semantic/permission coverage is still partial and global absence claims remain unauthorized.
 

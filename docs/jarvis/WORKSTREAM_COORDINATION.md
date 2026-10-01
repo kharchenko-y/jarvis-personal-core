@@ -1,6 +1,6 @@
 # Jarvis — Workstream Coordination
 
-Updated: **2026-09-28**
+Updated: **2026-10-01**
 
 Status: **canonical coordination map**.
 
@@ -162,10 +162,11 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 
 ### `primary-development` / Main HQ
 
-- current substantive runtime baseline: `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`;
-- PR #100 Academic Refresh capability payload-bound fix is merged and real ChatGPT -> Secure MCP Tunnel -> local MCP -> production read-side success is proven;
-- ACQ-1A/1B foundations and failure-evidence hardening are integrated through PRs #87/#92/#93/#94/#95/#96;
-- Gmail explicit query-contract rebootstrap is integrated through PR #99;
+- current substantive runtime/proof baseline: `1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`;
+- Academic Refresh v2 and deadline-review surface are integrated through PR #108;
+- ACQ-1A/1B foundations, failure-evidence hardening, Gmail credential/query recovery fixes, and canonical due/skip proof correction are integrated through PR #119;
+- the final authorized ACQ-1 provider-backed two-cycle proof is verified and complete;
+- durable proof: `docs/jarvis/proofs/ACQ1_FINAL_TWO_CYCLE_LIVE_PROOF_2026-10-01.md`;
 - final architecture, integration order, canonical docs and merge authority remain reserved to Main HQ.
 
 ### `Jarvis Control Room 2`
@@ -173,8 +174,8 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 - historical/standby operational recovery surface, not a second architecture authority;
 - the 2026-09-27 Calendar/Moodle provider-freshness recovery is closed successfully;
 - Academic Refresh clean-logon Secure MCP Tunnel autostart is proven on 2026-09-28 and Issue #105 is closed;
+- the final ACQ-1 provider-backed two-cycle proof is now completed by Main HQ and must not be repeated merely to refresh evidence;
 - any future bounded provider acquisition/promotion still requires explicit live-operation authorization;
-- authoritative ACQ-1 two-cycle live proof remains separately authorized and must not auto-retry;
 - stale-by-age source state does not itself grant standing refresh authority;
 - may consume Main-HQ handoffs and exact repository state but must not weaken source-specific gates.
 
@@ -198,12 +199,13 @@ Chat number/name is never authority. If GitHub and chat memory disagree, GitHub 
 
 ## Integration queue
 
-1. docs-only reconciliation for the 2026-09-27 Academic Refresh E2E milestone;
-2. Calendar credential-health recheck, with recovery only if unhealthy — explicit operator/provider operation, not implied by docs integration;
-3. Gmail query-contract rebootstrap using the integrated explicit gate;
-4. bounded source acquisition and verified promotion/publication after explicit authorization;
-5. Academic Refresh read-only verification of refreshed admitted state;
-6. authoritative ACQ-1 two-cycle live proof only under separate explicit authorization.
+The prior ACQ-1 recovery/proof queue is complete. Current coordination priorities are:
+
+1. integrate this provider-free ACQ-1 closeout documentation through the protected PR/CI workflow;
+2. preserve Moodle conflict and capability-limit evidence without converting partial coverage into emptiness;
+3. keep Gmail health-only until a separately reviewed semantic materialization/review package exists;
+4. select the next substantive architecture package through Main HQ;
+5. treat any future provider operation as a new explicit authorization boundary rather than continuation of ACQ-1.
 
 Main HQ may reorder, defer, adapt or reject any auxiliary package. No live provider operation is authorized merely by appearing in this queue.
 
