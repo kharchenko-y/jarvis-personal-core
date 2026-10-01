@@ -1,6 +1,6 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-09-28**
+Updated: **2026-10-01**
 
 GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 
@@ -16,7 +16,7 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - canonical branch: `main`
-- current canonical substantive main at this handoff: `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+- current canonical substantive main at this handoff: `b9abe146b404de14d66257ec08865ba6d2fa2629`
 - Academic Refresh MCP merge: PR #85 / `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`
 - TEAMS-1M-A offline foundation merge: PR #88 / `ee3dbf6c56b711fd66a1e6d1193c29aa9c885ac6`
 - Teams transport proof merge: PR #89 / `287fe9484607669fd7afc528ed5eacf71645192e`
@@ -29,8 +29,31 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 - ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef9845df68`
 - Gmail query-contract rebootstrap merged: PR #99 / `885c616821cc7192efab8320b1d5c0ce7037fe13`
 - Academic Refresh capability-bound fix merged: PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- current docs/continuity branch: `docs/provider-recovery-closeout-2026-09-27` / PR #103
+- current docs/continuity branch: `docs/academic-refresh-v2-deployment-closeout-2026-10-01`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
+
+## 2026-10-01 Academic Refresh v2 integration/deployment checkpoint
+
+This section supersedes older Academic Refresh implementation/deployment and CI-blocker wording below when it conflicts.
+
+- PR #108 merged reviewed deadline-conflict review v1 + Academic Refresh v2.
+- reviewed implementation head: `2dce35976847aea44407c1bdceab4a1a864ee541`.
+- canonical main / merge commit: `b9abe146b404de14d66257ec08865ba6d2fa2629`.
+- Astra #109 verdict: **PASS**.
+- local exact-SHA verification before merge: focused 156/156, Moodle 88/88, Core 1218/1218, full verify PASS.
+- GitHub Actions quota incident #104 resolved after the 2026-10-01 monthly reset; real protected pre-merge and post-merge hosted matrices passed.
+- local production runtime is pinned to the exact canonical merge commit, not a moving branch.
+- local full verify after deployment pin: Moodle 88/88, Core 1218/1218.
+- `Jarvis Academic Refresh MCP` reports `academic-refresh-mcp-adapter-v2` and is Running.
+- real ChatGPT tunnel read returns `academic-refresh-mcp-wire-v2` / `academic-refresh-v2` with `outcome=success`.
+- public v2 state includes `deadlineConflictReviews`; assignment 3056 is review-required without a selected winner or urgency rewrite.
+- deployment proof performed no provider acquisition and no World State mutation.
+- current provider data has aged to stale/expired for Moodle, Calendar and Gmail; coverage remains partial and Gmail health-only.
+- next live boundary remains supervised provider freshness/acquisition. Do not infer refresh authority from this deployment proof.
+
+Durable proof:
+
+`docs/jarvis/proofs/ACADEMIC_REFRESH_V2_CHATGPT_E2E_PROOF_2026-10-01.md`
 
 ## 2026-09-28 provider recovery + tunnel autostart checkpoint
 
