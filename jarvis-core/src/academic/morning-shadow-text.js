@@ -10,6 +10,8 @@ export function renderAcademicMorningShadowText(model, {
   lines.push(calendarHealthLine(model));
   lines.push(`Manual: ${displayText(model.manualHealth || "not_connected")}`);
   lines.push(`Work: ${model.summary.actionRequired} action-required | overdue ${model.summary.overdue} | due <24h ${model.summary.dueWithin24Hours} | undated ${model.summary.undatedActions}`);
+  renderDeadlineReviewSummary(lines, model.deadlineReview);
+  const deadlineReviewTimeZone = "Europe/Vilnius";
 
   if (model.schedule) renderSchedule(lines, "Schedule:", model.schedule, locale, timeZone, false);
   if (model.referenceSchedule) renderSchedule(lines, "Calendar reference:", model.referenceSchedule, locale, timeZone, true);
@@ -21,13 +23,15 @@ export function renderAcademicMorningShadowText(model, {
   if ((model.nextActions || []).length === 0) {
     lines.push("  None visible in the current academic horizon.");
   } else {
-    model.nextActions.forEach((item, index) => lines.push(`  ${index + 1}. ${actionLine(item, locale, timeZone)}`));
+    const reviewByIdentity = deadlineReviewByIdentity(model.deadlineReview);
+    model.nextActions.forEach((item, index) => lines.push(`  ${index + 1}. ${actionLine(item, locale, timeZone, reviewByIdentity, deadlineReviewTimeZone)}`));
   }
 
   if ((model.urgentItems || []).length > 0) {
     lines.push("");
     lines.push("Urgent:");
-    for (const item of model.urgentItems) lines.push(`  ! ${actionLine(item, locale, timeZone)}`);
+    const reviewByIdentity = deadlineReviewByIdentity(model.deadlineReview);
+    for (const item of model.urgentItems) lines.push(`  ! ${actionLine(item, locale, timeZone, reviewByIdentity, deadlineReviewTimeZone)}`);
   }
 
   if ((model.announcements || []).length > 0) {
@@ -57,7 +61,16 @@ export function renderAcademicMorningShadowText(model, {
     lines.push("");
     lines.push("Source conflicts:");
     for (const item of model.sourceConflicts) {
-      lines.push(`  ! ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`);
+      const conflict = item?.conflict;
+      const hinted = conflict?.titleHint
+        ? `${Number.isInteger(conflict.titleHint.day) ? conflict.titleHint.day : "?"}/${Number.isInteger(conflict.titleHint.month) ? conflict.titleHint.month : "?"}`
+        : "title date";
+      const structured = Number.isInteger(conflict?.structured?.unix)
+        ? formatDateTime(conflict.structured.unix, locale, deadlineReviewTimeZone)
+        : "unknown structured deadline";
+      lines.push(
+        `  ! ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")} | title suggests ${hinted} | structured ${displayText(conflict?.structured?.field, "deadline")} ${structured} | review required; winner not selected`,
+      );
     }
   }
 
@@ -159,10 +172,53 @@ function renderSchedule(lines, heading, schedule, locale, timeZone, referenceOnl
   }
 }
 
-function actionLine(item, locale, timeZone) {
+function actionLine(item, locale, timeZone, reviewByIdentity = new Map(), reviewTimeZone = "Europe/Vilnius") {
   const label = item.kind === "quiz" ? "QUIZ" : "ASSIGNMENT";
-  const when = Number.isInteger(item.timestampUnix) ? formatDateTime(item.timestampUnix, locale, timeZone) : "UNDATED";
-  return `${when} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+  const ordinaryWhen = Number.isInteger(item.timestampUnix) ? formatDateTime(item.timestampUnix, locale, timeZone) : "UNDATED";
+  if (item.kind !== "assignment") {
+    return `${ordinaryWhen} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+  }
+
+  const review = reviewByIdentity.get(reviewIdentity(item.courseId, item.id));
+  if (!review) {
+    return `${ordinaryWhen} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+  }
+
+  const when = Number.isInteger(item.timestampUnix)
+    ? formatDateTime(item.timestampUnix, locale, reviewTimeZone)
+    : "UNDATED";
+  const rawTiming = displayText(item.timing, "unknown");
+  if (review.planningApplicability === "base_conflict_under_extension") {
+    return `BASE DEADLINE CONFLICT — REVIEW REQUIRED | effective extension ${when} | base deadline evidence disputed | raw timing ${rawTiming} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+  }
+  if (review.planningApplicability === "applicable_current_effective_deadline") {
+    const kind = item.deadlineKind === "cutoff" ? "cutoff" : "due";
+    return `DEADLINE CONFLICT — REVIEW REQUIRED | structured/effective ${kind} ${when} | raw timing ${rawTiming} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+  }
+  return `DEADLINE WARNING — REVIEW REQUIRED | effective deadline ${when} | raw timing ${rawTiming} | ${label} | ${displayText(item.courseName, "Unknown course")}: ${displayText(item.name, "Untitled")}`;
+}
+
+function renderDeadlineReviewSummary(lines, review) {
+  if (!review || review.version !== "academic-deadline-review-v1") return;
+  const raw = review.rawTemporalActionRequired || {};
+  const applicable = review.planningApplicableReview || {};
+  const remainder = review.remainderNotPlanningApplicable || {};
+  lines.push(
+    `Deadline review: raw overdue ${raw.overdue ?? 0}; applicable deadline reviews ${applicable.overdue ?? 0}; remainder ${remainder.overdue ?? 0}; `
+    + `raw due <24h ${raw.dueWithin24Hours ?? 0}; applicable reviews ${applicable.dueWithin24Hours ?? 0}; remainder ${remainder.dueWithin24Hours ?? 0}. `
+    + "Remainder may still contain unresolved warning evidence.",
+  );
+}
+
+function deadlineReviewByIdentity(review) {
+  const map = new Map();
+  if (!review || review.version !== "academic-deadline-review-v1" || !Array.isArray(review.decisions)) return map;
+  for (const record of review.decisions) map.set(reviewIdentity(record.courseId, record.assignmentId), record);
+  return map;
+}
+
+function reviewIdentity(courseId, assignmentId) {
+  return `${String(courseId)}::${String(assignmentId)}`;
 }
 
 function manualCommitmentLine(item, locale, timeZone) {

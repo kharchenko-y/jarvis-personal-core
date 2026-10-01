@@ -15,19 +15,19 @@ import * as z from "zod/v4";
 import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
 import { openStore } from "../src/store.js";
 import {
-  ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+  ACADEMIC_REFRESH_MCP_ADAPTER_V2_VERSION as ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
   ACADEMIC_REFRESH_MCP_ANNOTATIONS,
   ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY,
   ACADEMIC_REFRESH_MCP_FAILURE_CODES,
   ACADEMIC_REFRESH_MCP_LIMITS,
   ACADEMIC_REFRESH_MCP_TOOL_NAME,
-  ACADEMIC_REFRESH_MCP_WIRE_VERSION,
+  ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION as ACADEMIC_REFRESH_MCP_WIRE_VERSION,
   AcademicRefreshMcpContractError,
-  buildAcademicWireObject,
-  buildAdapterFailureWireObject,
+  buildAcademicWireObjectV2 as buildAcademicWireObject,
+  buildAdapterFailureWireObjectV2 as buildAdapterFailureWireObject,
   buildRuntimeBoundary,
-  toolResultFromPublicObject,
-  validatePublicWireObject,
+  toolResultFromPublicObjectV2 as toolResultFromPublicObject,
+  validatePublicWireObjectV2 as validatePublicWireObject,
 } from "../src/mcp/academic-refresh-contract.js";
 import {
   AcademicRefreshMcpConfigurationError,
@@ -37,7 +37,7 @@ import {
 } from "../src/mcp/academic-refresh-config.js";
 import {
   AcademicRefreshMcpBindingError,
-  executeAcademicRefreshRuntime,
+  executeAcademicRefreshRuntimeV2 as executeAcademicRefreshRuntime,
   validateConfiguredBindings,
 } from "../src/mcp/academic-refresh-runtime.js";
 import {
@@ -163,9 +163,9 @@ test("[G9] exact admitted materialized object reaches Academic Refresh and runti
         assert.equal(args.horizonDays, 14);
         return model;
       },
-      buildAcademicRefreshV1({ morningShadowReadModel }) {
+      buildAcademicRefreshV2({ morningShadowReadModel }) {
         coreObject = morningShadowReadModel;
-        return { version: "academic-refresh-v1", outcome: "failed", failure: { code: "invalid_input" } };
+        return { version: "academic-refresh-v2", outcome: "failed", failure: { code: "invalid_input" } };
       },
     },
   });
@@ -199,7 +199,7 @@ test("[G1,G2,G3,G4,G5,G7,G13,G17] unavailable state survives MCP wire without co
     dependencies: {
       openReadOnlyStore: () => ({ close() {} }),
       buildBoundedLocalMorningShadowReadModel: () => model,
-      buildAcademicRefreshV1({ morningShadowReadModel }) {
+      buildAcademicRefreshV2({ morningShadowReadModel }) {
         same = morningShadowReadModel;
         return core;
       },
@@ -719,7 +719,7 @@ test("[G12] pre-evidence, uninitialized and successful runtimeBoundary represent
     dependencies: {
       openReadOnlyStore: () => ({ close() {} }),
       buildBoundedLocalMorningShadowReadModel: () => uninitializedModel,
-      buildAcademicRefreshV1: () => assert.fail("core must not run after binding failure"),
+      buildAcademicRefreshV2: () => assert.fail("core must not run after binding failure"),
     },
   });
   assert.equal(bindingFailure.kind, "adapter_failure");
@@ -736,7 +736,7 @@ test("[G12] pre-evidence, uninitialized and successful runtimeBoundary represent
     dependencies: {
       openReadOnlyStore: () => ({ close() {} }),
       buildBoundedLocalMorningShadowReadModel: () => admittedModel,
-      buildAcademicRefreshV1: () => academicSuccessFixture(),
+      buildAcademicRefreshV2: () => academicSuccessFixture(),
     },
   });
   assert.equal(success.kind, "academic_refresh");
@@ -757,7 +757,7 @@ test("[G11,G15,G17] read-only store close failure cannot be presented as success
         close() { throw new Error(closeSecret); },
       }),
       buildBoundedLocalMorningShadowReadModel: () => bindingModel(config),
-      buildAcademicRefreshV1: () => academicSuccessFixture(),
+      buildAcademicRefreshV2: () => academicSuccessFixture(),
     },
   });
   assert.equal(result.kind, "adapter_failure");
@@ -1375,7 +1375,7 @@ test("[G9,G10,G12] real Worker and real SQLite complete the bounded chain and re
     });
 
     assert.equal(result.kind, "academic_refresh");
-    assert.equal(result.academicRefresh.version, "academic-refresh-v1");
+    assert.equal(result.academicRefresh.version, "academic-refresh-v2");
     assert.equal(result.academicRefresh.readSemantics.mode, "read_current_admitted_state");
     assert.equal(result.academicRefresh.readSemantics.providerAcquisitionPerformed, false);
     assert.equal(
@@ -1920,8 +1920,8 @@ test("[G10] Worker lifetime rejects already-expired work without opening a fallb
 });
 
 test("[G16] frozen transport limits, annotations, versions and G1-G17 map remain complete", () => {
-  assert.equal(ACADEMIC_REFRESH_MCP_ADAPTER_VERSION, "academic-refresh-mcp-adapter-v1");
-  assert.equal(ACADEMIC_REFRESH_MCP_WIRE_VERSION, "academic-refresh-mcp-wire-v1");
+  assert.equal(ACADEMIC_REFRESH_MCP_ADAPTER_VERSION, "academic-refresh-mcp-adapter-v2");
+  assert.equal(ACADEMIC_REFRESH_MCP_WIRE_VERSION, "academic-refresh-mcp-wire-v2");
   assert.equal(ACADEMIC_REFRESH_MCP_TOOL_NAME, "jarvis_academic_refresh");
   assert.deepEqual(ACADEMIC_REFRESH_MCP_ANNOTATIONS, {
     readOnlyHint: true,
@@ -2099,7 +2099,7 @@ function academicSuccessFixture(overrides = {}) {
     source.status === "fresh_verified" && source.limitations.length === 0).map((source) => source.sourceId);
 
   return {
-    version: "academic-refresh-v1",
+    version: "academic-refresh-v2",
     outcome: "success",
     generatedAtUnix: NOW,
     readSemantics: {
@@ -2140,6 +2140,7 @@ function academicSuccessFixture(overrides = {}) {
         nextActions: emptyCollection(),
         announcements: emptyCollection(),
         signals: { available: true, activityCompletion: null, courseUpdates: null },
+        deadlineConflictReviews: emptyDeadlineReviewPublic(),
       },
       calendar: { schedule: { available: false }, referenceSchedule: { available: false } },
       gmail: {
@@ -2164,6 +2165,26 @@ function academicSuccessFixture(overrides = {}) {
       ],
     },
     warnings: [],
+  };
+}
+
+function emptyDeadlineReviewPublic() {
+  return {
+    available: true,
+    version: "academic-deadline-review-v1",
+    policyId: "academic-deadline-review-policy-v1",
+    generatedAtUnix: NOW,
+    scope: "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot",
+    academicTimeZone: "Europe/Vilnius",
+    total: 0,
+    retained: 0,
+    omitted: 0,
+    truncated: false,
+    absenceClaimAllowed: false,
+    rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+    planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+    remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+    items: [],
   };
 }
 
@@ -2508,7 +2529,7 @@ function reliabilityCoreFailureWire(config) {
   return buildAcademicWireObject({
     runtimeBoundary: buildRuntimeBoundary(config, { representations: { moodle: "represented" } }),
     academicRefresh: {
-      version: "academic-refresh-v1",
+      version: "academic-refresh-v2",
       outcome: "failed",
       failure: { code: "invalid_input" },
     },

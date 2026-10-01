@@ -3,6 +3,7 @@ import { summarizeCourseUpdates } from "./course-updates.js";
 import { buildAcademicWorkState } from "./work-state.js";
 import { quizTiming } from "./quizzes.js";
 import { detectAssignmentDeadlineConflict } from "./source-conflicts.js";
+import { buildAcademicDeadlineReview } from "./deadline-conflict-review.js";
 
 export function buildAcademicBrief({
   courses = [],
@@ -41,6 +42,13 @@ export function buildAcademicBrief({
       name: assignment.name,
       conflict,
     }));
+
+  const deadlineReview = buildAcademicDeadlineReview({
+    assignments,
+    workState: work,
+    sourceConflicts: conflicts,
+    generatedAtUnix: nowUnix,
+  });
 
   const horizonEnd = nowUnix + horizonDays * 86_400;
   const assignmentItems = work.outstanding.map((item) => ({
@@ -198,6 +206,7 @@ export function buildAcademicBrief({
     nextItems,
     undatedActions,
     sourceConflicts: conflicts,
+    deadlineReview,
     limitations,
   };
 }

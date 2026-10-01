@@ -1,12 +1,12 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
-import { executeAcademicRefreshRuntime } from "./academic-refresh-runtime.js";
-import { buildAdapterFailureWireObject, buildRuntimeBoundary } from "./academic-refresh-contract.js";
+import { executeAcademicRefreshRuntimeV2 } from "./academic-refresh-runtime.js";
+import { buildAdapterFailureWireObjectV2, buildRuntimeBoundary } from "./academic-refresh-contract.js";
 
 export function runAcademicRefreshWorker(data = workerData) {
   const config = data?.config;
   const nowUnix = data?.nowUnix;
   if (!config || !Number.isSafeInteger(nowUnix) || nowUnix < 0) {
-    return buildAdapterFailureWireObject({
+    return buildAdapterFailureWireObjectV2({
       runtimeBoundary: buildRuntimeBoundary(config || {
         storeRole: "test", calendarMode: "disabled", gmailMode: "disabled",
       }),
@@ -15,7 +15,7 @@ export function runAcademicRefreshWorker(data = workerData) {
       domainCode: null,
     });
   }
-  return executeAcademicRefreshRuntime({
+  return executeAcademicRefreshRuntimeV2({
     config,
     nowUnix,
     testLifecycleControl: data?.testLifecycleControl ?? null,
@@ -28,7 +28,7 @@ if (!isMainThread) {
     result = runAcademicRefreshWorker(workerData);
   } catch {
     const config = workerData?.config || { storeRole: "test", calendarMode: "disabled", gmailMode: "disabled" };
-    result = buildAdapterFailureWireObject({
+    result = buildAdapterFailureWireObjectV2({
       runtimeBoundary: buildRuntimeBoundary(config),
       stage: "transport",
       code: "internal_transport_error",

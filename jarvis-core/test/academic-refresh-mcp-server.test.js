@@ -23,10 +23,10 @@ import {
 } from "../src/mcp/academic-refresh-server.js";
 import {
   ACADEMIC_REFRESH_MCP_LIMITS,
-  buildAcademicWireObject,
-  buildAdapterFailureWireObject,
+  buildAcademicWireObjectV2 as buildAcademicWireObject,
+  buildAdapterFailureWireObjectV2 as buildAdapterFailureWireObject,
   buildRuntimeBoundary,
-  toolResultFromPublicObject,
+  toolResultFromPublicObjectV2 as toolResultFromPublicObject,
 } from "../src/mcp/academic-refresh-contract.js";
 import { workerRuntimeConfig } from "../src/mcp/academic-refresh-config.js";
 import { openStore } from "../src/store.js";
@@ -60,7 +60,7 @@ function representedBoundary(cfg = config()) {
 function coreFailureWire(cfg = config()) {
   return buildAcademicWireObject({
     runtimeBoundary: representedBoundary(cfg),
-    academicRefresh: { version: "academic-refresh-v1", outcome: "failed", failure: { code: "invalid_input" } },
+    academicRefresh: { version: "academic-refresh-v2", outcome: "failed", failure: { code: "invalid_input" } },
   });
 }
 
@@ -133,7 +133,7 @@ test("/healthz is liveness/version only and never runs Worker", async () => {
     assert.deepEqual(await response.json(), {
       ok: true,
       service: "jarvis-academic-refresh",
-      version: "academic-refresh-mcp-adapter-v1",
+      version: "academic-refresh-mcp-adapter-v2",
     });
     assert.equal(workerCalls, 0);
   } finally {
@@ -528,9 +528,9 @@ test("post-launch server terminal errors fail closed with finite local diagnosti
   assert.equal(records.length, 1);
   assert.deepEqual(records[0], {
     event: "mcp_server_terminal_error",
-    adapterVersion: "academic-refresh-mcp-adapter-v1",
-    wireVersion: "academic-refresh-mcp-wire-v1",
-    academicRefreshVersion: "academic-refresh-v1",
+    adapterVersion: "academic-refresh-mcp-adapter-v2",
+    wireVersion: "academic-refresh-mcp-wire-v2",
+    academicRefreshVersion: "academic-refresh-v2",
     runningSha: cfg.runningSha,
     storeRoleConfigured: cfg.storeRole,
     storeRoleAttestation: "not_proven",
@@ -1141,7 +1141,7 @@ test("real Worker + real SQLite completes bounded Academic Refresh and releases 
       nowMs: () => Date.now(),
     });
     assert.equal(result.kind, "academic_refresh");
-    assert.equal(result.academicRefresh.version, "academic-refresh-v1");
+    assert.equal(result.academicRefresh.version, "academic-refresh-v2");
     assertExclusiveDatabaseAvailable(fixture.dbPath);
   } finally {
     fixture.cleanup();
@@ -1608,7 +1608,7 @@ function largeAcademicRefresh(paddingLength) {
   });
   const empty = { available: true, total: 0, retained: 0, truncated: false, items: [] };
   return {
-    version: "academic-refresh-v1",
+    version: "academic-refresh-v2",
     outcome: "success",
     generatedAtUnix: 10_000,
     readSemantics: {
@@ -1658,6 +1658,23 @@ function largeAcademicRefresh(paddingLength) {
         nextActions: { ...empty },
         announcements: { ...empty },
         signals: { available: true, activityCompletion: null, courseUpdates: null },
+        deadlineConflictReviews: {
+          available: true,
+          version: "academic-deadline-review-v1",
+          policyId: "academic-deadline-review-policy-v1",
+          generatedAtUnix: 10_000,
+          scope: "existing_detector_evidence_among_outstanding_assignments_current_local_snapshot",
+          academicTimeZone: "Europe/Vilnius",
+          total: 0,
+          retained: 0,
+          omitted: 0,
+          truncated: false,
+          absenceClaimAllowed: false,
+          rawTemporalActionRequired: { overdue: 0, dueWithin24Hours: 0 },
+          planningApplicableReview: { overdue: 0, dueWithin24Hours: 0 },
+          remainderNotPlanningApplicable: { overdue: 0, dueWithin24Hours: 0 },
+          items: [],
+        },
       },
       calendar: { schedule: schedule(), referenceSchedule: schedule() },
       gmail: {
