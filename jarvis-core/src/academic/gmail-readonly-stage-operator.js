@@ -55,7 +55,7 @@ export async function executePreparedGmailReadonlyStageGate({
 
   let verified;
   try {
-    verified = await executeVerifier({ stagePath: stage, manifestPath: manifest });
+    verified = await executeVerifier({ stagePath: stage, manifestPath: manifest, account: live.sourceAccount });
   } catch (cause) {
     throw preserveChildError(cause, "gmail_stage_verifier_child_failed");
   }

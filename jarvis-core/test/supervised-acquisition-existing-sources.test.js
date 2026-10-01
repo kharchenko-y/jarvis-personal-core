@@ -247,13 +247,14 @@ test("existing Gmail binding preserves fixed stage gate and succeeds under the c
         });
         return Object.freeze({ ...live, secretValuesPrinted: false });
       },
-      executeVerifier: ({ stagePath, manifestPath }) => {
+      executeVerifier: ({ stagePath, manifestPath, account }) => {
+        assert.equal(account, "default");
         const verified = verifyGmailReadonlyStageAfterExecution({
           stagePath,
           manifestPath,
-          account: "default",
+          account,
         });
-        return Object.freeze({ ...verified, sourceAccount: "default" });
+        return Object.freeze({ ...verified, sourceAccount: account });
       },
     },
   });
@@ -750,13 +751,14 @@ function gmailFixtureConfig(credentialFile) {
       });
       return Object.freeze({ ...live, secretValuesPrinted: false });
     },
-    executeVerifier: ({ stagePath, manifestPath }) => {
+    executeVerifier: ({ stagePath, manifestPath, account }) => {
+      assert.equal(account, "default");
       const verified = verifyGmailReadonlyStageAfterExecution({
         stagePath,
         manifestPath,
-        account: "default",
+        account,
       });
-      return Object.freeze({ ...verified, sourceAccount: "default" });
+      return Object.freeze({ ...verified, sourceAccount: account });
     },
   };
 }

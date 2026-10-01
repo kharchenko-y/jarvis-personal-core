@@ -271,11 +271,12 @@ async function createLiveCycleOperations({
         gmailTelemetry = normalizeGmailChildTelemetry(live);
         return live;
       },
-      executeVerifier: async ({ stagePath, manifestPath }) => runChildJson({
+      executeVerifier: async ({ stagePath, manifestPath, account }) => runChildJson({
         cliPath: gmailVerifierCli,
         childArgs: [
           "--stage", stagePath,
           ...(manifestPath ? ["--manifest", manifestPath] : []),
+          "--account", account,
         ],
         env: sanitizedGmailStageChildEnv(process.env, { live: false }),
         phase: "gmail_verifier",
