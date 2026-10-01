@@ -243,11 +243,13 @@ test("early Calendar failure preserves coordinator evidence without requiring su
     outcome.source,
     outcome.status,
     outcome.phase,
+    outcome.errorCode,
+    outcome.recoveryCode,
     outcome.retryCount,
   ]), [
-    ["moodle", "verified", "generation_advance", 0],
-    ["calendar", "failed", "prepare", 0],
-    ["gmail", "blocked", "not_run", 0],
+    ["moodle", "verified", "generation_advance", null, null, 0],
+    ["calendar", "failed", "prepare", "calendar_provider_read_failed", null, 0],
+    ["gmail", "blocked", "not_run", "blocked_after_calendar_provider_read_failed", null, 0],
   ]);
 });
 
