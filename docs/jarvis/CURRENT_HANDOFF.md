@@ -16,7 +16,7 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - canonical branch: `main`
-- current canonical substantive main at this handoff: `b9abe146b404de14d66257ec08865ba6d2fa2629`
+- current canonical substantive main at this handoff: `1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`
 - Academic Refresh MCP merge: PR #85 / `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`
 - TEAMS-1M-A offline foundation merge: PR #88 / `ee3dbf6c56b711fd66a1e6d1193c29aa9c885ac6`
 - Teams transport proof merge: PR #89 / `287fe9484607669fd7afc528ed5eacf71645192e`
@@ -29,8 +29,36 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 - ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef9845df68`
 - Gmail query-contract rebootstrap merged: PR #99 / `885c616821cc7192efab8320b1d5c0ce7037fe13`
 - Academic Refresh capability-bound fix merged: PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- current docs/continuity branch: `docs/academic-refresh-v2-deployment-closeout-2026-10-01`
+- current docs/continuity branch: `docs/acq1-final-live-proof-closeout-2026-10-01`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
+
+## 2026-10-01 ACQ-1 final provider-backed proof checkpoint
+
+This section supersedes older handoff statements that describe the authoritative ACQ-1 two-cycle proof as pending.
+
+- corrected canonical execution baseline: `main@1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`;
+- Issue #118 / PR #119 integrated canonical due/skip planning into the authoritative proof harness;
+- exactly one final authorized provider-backed proof invocation executed; no automatic rerun occurred;
+- result: `verified_two_cycle_live_proof`;
+- `authoritativeLiveProof=true`;
+- planning mode: `canonical_due_skip_recomputed_each_cycle`;
+- proof sequence: `verified_two_cycle_sequence`, two cycles, continuity verified;
+- cycle 1 refreshed only due sources: six Moodle policy keys plus Calendar registry/occurrences; Gmail was correctly skipped;
+- cycle 1 provider telemetry: Moodle 68 provider HTTP attempts; Calendar 5 provider + 1 OAuth; Gmail 0 provider/OAuth attempts;
+- cycle 2 replanned from the exact verified cycle-1 successor and skipped Moodle, Calendar and Gmail as fresh/not due;
+- cycle 2 provider/OAuth attempts: zero for every source;
+- coordinator retries: zero;
+- recovery required: false;
+- final replay: `f8a11a155f41e2109d958009e56b26b538bedfaaa0ed1b34def9ee1327dfbe61`;
+- final owner/publication residue: none; leases 0; ingestion locks 0;
+- provider/external writes, scheduler authority and model execution: false;
+- Academic Refresh MCP v2 restored healthy and Running;
+- ACQ-1 is complete and must not be rerun merely to refresh evidence;
+- coverage remains partial and Gmail remains health-only.
+
+Durable proof:
+
+`docs/jarvis/proofs/ACQ1_FINAL_TWO_CYCLE_LIVE_PROOF_2026-10-01.md`
 
 ## 2026-10-01 Academic Refresh v2 integration/deployment checkpoint
 
@@ -115,11 +143,11 @@ This is expected data aging, not evidence that provider recovery or the tunnel f
 
 ### Current blockers / follow-up
 
-1. PR #103 is docs-only and remains unmerged while GitHub Actions runner-admission incident #104 prevents required jobs from executing; do not bypass `main-protection`.
-2. Issue #102 tracks the Moodle title-vs-structured deadline conflict for `3rd Self-reflection until 21st of December`; preserve both facts and do not silently choose a winner.
+1. ACQ-1 is complete; do not repeat provider acquisition merely to refresh proof evidence.
+2. Preserve Moodle title-vs-structured deadline conflicts and other provider contradictions without silently selecting a winner.
 3. Characterize Moodle capability/runtime-denied warnings as partial coverage, not emptiness.
-4. The authoritative ACQ-1 two-cycle live proof still requires separate explicit authorization.
-5. Any future provider refresh remains a separate live-operation boundary; stale age alone is not standing authority to refresh.
+4. Gmail remains health-only until a separately reviewed semantic materialization/review gate exists.
+5. Any future provider refresh remains a separate live-operation boundary; freshness aging is not standing authority to refresh.
 
 ## Global authority
 
@@ -152,7 +180,7 @@ Do not substitute `...\jarvis-core\data\smoke-fallback.sqlite`.
 
 Current production replay:
 
-`93550b411d1429e8ca75e3b3fa0db11babd45792550225ae2aee2e8176c061cd`
+`f8a11a155f41e2109d958009e56b26b538bedfaaa0ed1b34def9ee1327dfbe61`
 
 ## Academic Refresh MCP — integrated and locally deployed
 
