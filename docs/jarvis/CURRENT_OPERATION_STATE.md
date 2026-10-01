@@ -1,6 +1,6 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-09-28**
+Updated: **2026-10-01**
 
 This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work; do not recursively edit continuity merely to pin a docs-only merge SHA.
 
@@ -8,7 +8,34 @@ This is the highest-precedence compact operational handoff. Always live-sync Git
 
 The current canonical substantive integration baseline is:
 
-`58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+`b9abe146b404de14d66257ec08865ba6d2fa2629`
+
+## 2026-10-01 high-precedence operational checkpoint
+
+This checkpoint supersedes older Academic Refresh / CI / deployment status below when they conflict.
+
+- Deadline-conflict review v1 + Academic Refresh v2 is **integrated** through PR #108.
+- reviewed implementation head: `2dce35976847aea44407c1bdceab4a1a864ee541`.
+- merge commit / canonical main: `b9abe146b404de14d66257ec08865ba6d2fa2629`.
+- Astra implementation review #109: **PASS**; R1-R3 and earlier F1-F7 findings closed with no remaining actionable finding.
+- exact-SHA local verification before merge: focused **156/156**, Moodle **88/88**, Jarvis Core **1218/1218**, full verify PASS, tracked mutation none.
+- GitHub Actions quota incident #104 is **resolved**. After the 2026-10-01 allowance reset, the frozen PR #108 head received genuine hosted runner execution and all four Ubuntu/Windows Node matrix jobs passed.
+- post-merge Verification Gate #770 on `main@b9abe146...` also passed all four required matrix jobs.
+- Issues #102, #107 and #109 are closed/completed.
+- the production Academic Refresh runtime checkout was pinned directly to `main@b9abe146...` and locally re-verified: Moodle **88/88**, Jarvis Core **1218/1218**, tracked mutation none.
+- the existing `Jarvis Academic Refresh MCP` Scheduled Task was cleanly restarted; `/healthz` reports `academic-refresh-mcp-adapter-v2`.
+- a real ChatGPT -> Secure MCP Tunnel -> local MCP call returned:
+  - wire `academic-refresh-mcp-wire-v2`;
+  - core `academic-refresh-v2`;
+  - `outcome=success`;
+  - `providerAcquisitionPerformed=false`;
+  - the additive `deadlineConflictReviews` surface present.
+- assignment 3056 is now surfaced conservatively as review-required conflict evidence: no winner selected and no urgency-adjustment authority.
+- provider freshness was **not** refreshed by deployment. Current admitted source state remains Moodle / Calendar / Gmail `stale_verified / expired`, coverage partial, `freshVerifiedSources=[]`, Gmail health-only.
+- Academic Refresh transport/runtime deployment is therefore **closed for v2**. The next active boundary is provider freshness / supervised acquisition and remains separately authorized.
+
+Proof:
+- `docs/jarvis/proofs/ACADEMIC_REFRESH_V2_CHATGPT_E2E_PROOF_2026-10-01.md`
 
 ## 2026-09-27 high-precedence operational checkpoint
 
@@ -50,7 +77,7 @@ It contains:
 - **Source Health Diagnostics v1** integrated through PR #35 as a standalone deterministic interpretation layer over already-authoritative source metadata;
 - **Morning Brief Context Assembly v1** integrated through PR #42 as a deterministic, bounded, offline, read-only composition layer over already-materialized Morning Shadow/read-model state;
 - **RDS #3 bounded Morning materialization + Morning Brief Reasoning Projection v1** integrated through PR #67, including Package A/B/C and the accepted Watchtower corrections from Issues #68 and #69;
-- **Academic Refresh MCP Adapter v1** integrated through PR #85 and locally deployed on Windows;
+- **Academic Refresh MCP Adapter v2 + deadline-review surface** integrated through PR #108 and locally deployed on Windows; v1 remains historical compatibility;
 - **TEAMS-1M-A offline Teams-mail semantic foundation** integrated through PR #88 with verified Microsoft origin and trusted Teams authority deliberately unavailable;
 - **Teams mail transport proof** integrated through PR #89, proving a genuine Teams notification traversed Teams -> VU Outlook -> Gmail with receiver-side authentication evidence;
 - **Teams sender-routed Gmail candidate acquisition hint** integrated through PR #90 using the live-observed `no-reply@teams.mail.microsoft` sender while keeping missed-activity recognition downstream;
