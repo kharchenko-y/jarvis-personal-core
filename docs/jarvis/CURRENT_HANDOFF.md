@@ -1,6 +1,6 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-09-27**
+Updated: **2026-10-01**
 
 GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 
@@ -16,7 +16,7 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 
 - repository: `MarilynMonroe11/jarvis-personal-core`
 - canonical branch: `main`
-- current canonical substantive main at this handoff: `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+- current canonical substantive main at this handoff: `b9abe146b404de14d66257ec08865ba6d2fa2629`
 - Academic Refresh MCP merge: PR #85 / `5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6`
 - TEAMS-1M-A offline foundation merge: PR #88 / `ee3dbf6c56b711fd66a1e6d1193c29aa9c885ac6`
 - Teams transport proof merge: PR #89 / `287fe9484607669fd7afc528ed5eacf71645192e`
@@ -29,52 +29,97 @@ If older continuity text conflicts with `CURRENT_OPERATION_STATE.md`, the curren
 - ACQ-1 early-failure evidence fix merged: PR #96 / `8ab0082d8bf94e27ef8be3af12653eef9845df68`
 - Gmail query-contract rebootstrap merged: PR #99 / `885c616821cc7192efab8320b1d5c0ce7037fe13`
 - Academic Refresh capability-bound fix merged: PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- current docs/continuity branch: `docs/academic-refresh-e2e-continuity-2026-09-27`
+- current docs/continuity branch: `docs/academic-refresh-v2-deployment-closeout-2026-10-01`
 - local checkout: `C:\Users\Yaroslav\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint`
 
-## 2026-09-27 Control Room handoff checkpoint
+## 2026-10-01 Academic Refresh v2 integration/deployment checkpoint
 
-This section is the current operational handoff and supersedes older active-task wording below when it conflicts.
+This section supersedes older Academic Refresh implementation/deployment and CI-blocker wording below when it conflicts.
 
-### Academic Refresh end-to-end state
+- PR #108 merged reviewed deadline-conflict review v1 + Academic Refresh v2.
+- reviewed implementation head: `2dce35976847aea44407c1bdceab4a1a864ee541`.
+- canonical main / merge commit: `b9abe146b404de14d66257ec08865ba6d2fa2629`.
+- Astra #109 verdict: **PASS**.
+- local exact-SHA verification before merge: focused 156/156, Moodle 88/88, Core 1218/1218, full verify PASS.
+- GitHub Actions quota incident #104 resolved after the 2026-10-01 monthly reset; real protected pre-merge and post-merge hosted matrices passed.
+- local production runtime is pinned to the exact canonical merge commit, not a moving branch.
+- local full verify after deployment pin: Moodle 88/88, Core 1218/1218.
+- `Jarvis Academic Refresh MCP` reports `academic-refresh-mcp-adapter-v2` and is Running.
+- real ChatGPT tunnel read returns `academic-refresh-mcp-wire-v2` / `academic-refresh-v2` with `outcome=success`.
+- public v2 state includes `deadlineConflictReviews`; assignment 3056 is review-required without a selected winner or urgency rewrite.
+- deployment proof performed no provider acquisition and no World State mutation.
+- current provider data has aged to stale/expired for Moodle, Calendar and Gmail; coverage remains partial and Gmail health-only.
+- next live boundary remains supervised provider freshness/acquisition. Do not infer refresh authority from this deployment proof.
 
-- local checkout: exact `main@58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
-- working tree after sync: clean
-- local Scheduled Task: `Jarvis Academic Refresh MCP`, running
-- local MCP health: healthy at `127.0.0.1:8765`
-- Secure MCP Tunnel profile: `jarvis-academic-refresh`, restored and running
-- real ChatGPT tool call: `jarvis_academic_refresh` -> `kind=academic_refresh`, `outcome=success`
-- previous `morning_payload_json_limit_exceeded`: no longer reproduced
-- provider acquisition during this proof: false
-- production World State mutation during this proof: false
-- current coverage: partial
-- current fresh verified sources: none
-- Moodle / Calendar / Gmail: all `stale_verified / expired`
-- Gmail semantic content remains unavailable/unauthorized
+Durable proof:
 
-Proof: `docs/jarvis/proofs/ACADEMIC_REFRESH_CHATGPT_TUNNEL_E2E_PROOF_2026-09-27.md`
+`docs/jarvis/proofs/ACADEMIC_REFRESH_V2_CHATGPT_E2E_PROOF_2026-10-01.md`
 
-### Active operational problem
+## 2026-09-28 provider recovery + tunnel autostart checkpoint
 
-The active problem is now **provider recovery/freshness**, not MCP transport.
+This section is the current operational handoff and supersedes older provider-recovery/tunnel-runtime wording below when it conflicts.
 
-Known constraints:
+### Provider recovery state
 
-- Calendar: the 2026-09-23 attempt proved an expired/revoked refresh token, but the later 2026-09-25 proof recorded Calendar verification. Current credential health is therefore unknown until re-probed; recover only if the bounded health probe fails.
-- Gmail: the changed Teams sender-routing query changed the query-contract fingerprint; PR #99 added an explicit operator-only rebootstrap path. No implicit migration is allowed.
-- Moodle: prior ACQ-1 proof reached and verified all admitted Moodle freshness-policy scopes before the later Calendar/Gmail blockers.
-- ACQ-1: one previous real two-cycle attempt stopped in cycle 1; no automatic retry was performed. The authoritative two-cycle proof remains a separate explicit authorization boundary.
+- canonical GitHub `main` at recovery-closeout start: `0acefd42402d76e523279bdfa033469bba7e62a7`; latest substantive runtime/process integration remains PR #100 / `58ed9709f7fc689ecf28651a5d31d57b1cedc2cc`
+- Calendar bounded credential/registry probe: `verified_registry_read`
+- Moodle bounded site-info probe: `verified_site_info`
+- coordinated Moodle + Calendar refresh: `completed`, no recovery required, zero retries
+- Moodle outcome: `verified / generation_advance`
+- Calendar outcome: `verified / publication_complete`
+- Gmail in that coordinated cycle: intentionally `skipped`
+- post-cycle replay: matched
+- ownership/publication: cleared
+- leases: 0
+- provider/external write authorization: false
+- post-refresh ChatGPT read: `outcome=success`
+- at that proof moment Moodle, Calendar and Gmail were `fresh_verified / fresh`
+- coverage remained partial; Gmail remained health-only
 
-Recommended sequence in Jarvis Control Room 2:
+Durable recovery proof:
 
-1. verify exact current `main`, clean local tree and production safety state;
-2. run the minimum bounded Google Calendar credential-health probe; repair/reauthorize only if it fails;
-3. perform explicit Gmail query-contract rebootstrap through the integrated gate, with verified promotion only;
-4. perform separately authorized bounded source acquisitions/promotion;
-5. re-run `jarvis_academic_refresh` as a read-only freshness check;
-6. only with separate explicit authorization, run one authoritative ACQ-1 two-cycle proof with no automatic retry.
+`docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
 
-The separate Academic Refresh Secure MCP Tunnel process is currently manual runtime state; repository proof does not yet establish persistent tunnel-client autostart.
+### Academic Refresh transport and autostart state
+
+- local Scheduled Task: `Jarvis Academic Refresh MCP`
+- local endpoint: `127.0.0.1:8765`
+- Secure MCP Tunnel profile: `jarvis-academic-refresh`
+- persistent tunnel task: `Jarvis Academic Refresh Tunnel`
+- tunnel control-plane key storage: Windows DPAPI under the current Windows user
+- plaintext control-plane key is not stored in the launcher or GitHub
+- tunnel launcher: `%LOCALAPPDATA%\Jarvis\start-academic-refresh-tunnel.ps1`
+- task policy: at-logon, limited interactive user, restart up to 5 times at 1-minute intervals
+- current-session proof: task `Running`, `LastTaskResult=267009`, exactly one matching `tunnel-client.exe`, doctor exit 0
+- clean Windows sign-out -> sign-in proof: no manual tunnel command; a fresh ChatGPT `jarvis_academic_refresh` call returned `outcome=success`
+- Issue #105: closed/completed for clean-logon autostart
+- sleep/wake and reboot are not independently proven by this closeout and remain optional future hardening
+
+Durable tunnel proof:
+
+`docs/jarvis/proofs/ACADEMIC_REFRESH_TUNNEL_LOGON_AUTOSTART_PROOF_2026-09-28.md`
+
+### Current source-health interpretation
+
+The 2026-09-27 recovery was successful. By the 2026-09-28 post-logon read, the same admitted state had naturally aged beyond its freshness window:
+
+- Moodle: `stale_verified / expired`
+- Calendar: `stale_verified / expired`
+- Gmail: `stale_verified / expired`
+- coverage: partial
+- Moodle retains `capability_unavailable` and `runtime_capability_denied`
+- Gmail remains health-only; semantic content unavailable/unauthorized
+- global absence claims remain forbidden
+
+This is expected data aging, not evidence that provider recovery or the tunnel failed.
+
+### Current blockers / follow-up
+
+1. PR #103 is docs-only and remains unmerged while GitHub Actions runner-admission incident #104 prevents required jobs from executing; do not bypass `main-protection`.
+2. Issue #102 tracks the Moodle title-vs-structured deadline conflict for `3rd Self-reflection until 21st of December`; preserve both facts and do not silently choose a winner.
+3. Characterize Moodle capability/runtime-denied warnings as partial coverage, not emptiness.
+4. The authoritative ACQ-1 two-cycle live proof still requires separate explicit authorization.
+5. Any future provider refresh remains a separate live-operation boundary; stale age alone is not standing authority to refresh.
 
 ## Global authority
 
@@ -208,7 +253,7 @@ The first production Morning Shadow verification additionally proved:
 
 ## Historical development note — email semantic review authority v1
 
-The section below records an earlier workstream and is not the current active task. The current active task is the bounded freshness/provider-acquisition boundary described in `CURRENT_OPERATION_STATE.md`.
+The section below records an earlier workstream and is not the current active task. Current priorities and authority boundaries are defined by the 2026-09-28 checkpoint in `CURRENT_OPERATION_STATE.md`; provider acquisition remains explicit rather than a standing active task.
 
 
 Branch:

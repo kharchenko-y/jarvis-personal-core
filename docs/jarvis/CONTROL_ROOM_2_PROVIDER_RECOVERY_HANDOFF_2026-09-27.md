@@ -10,6 +10,35 @@ Main HQ remains the architecture/integration/merge authority. Control Room 2 own
 
 GitHub is source of truth. Live-sync before substantial action.
 
+
+## Closure addendum — 2026-09-27
+
+**This handoff is superseded as an active recovery plan.** The bounded provider-recovery session later on 2026-09-27 completed successfully.
+
+Current closeout facts:
+
+- Calendar credential/registry probe: `verified_registry_read`
+- Moodle site-info probe: `verified_site_info`
+- coordinated Moodle + Calendar production refresh: `status=completed`
+- Moodle: `verified / generation_advance`
+- Calendar: `verified / publication_complete`
+- Gmail: explicitly skipped in that cycle
+- replay matched: true
+- ownership cleared: true
+- leases after cycle: 0
+- provider/external write authorization: false
+- local Academic Refresh MCP restored and healthy
+- post-refresh ChatGPT `jarvis_academic_refresh`: success
+- current represented freshness: Moodle, Calendar and Gmail `fresh_verified / fresh`
+- coverage remains partial; Gmail remains health-only
+
+Durable closeout proof:
+
+`docs/jarvis/proofs/ACADEMIC_PROVIDER_RECOVERY_CLOSEOUT_2026-09-27.md`
+
+The historical blocker and recommended-sequence sections below are retained as evidence of the state **before** closeout; they are no longer the current task list.
+
+
 ## Canonical repository state
 
 Repository:
