@@ -298,6 +298,8 @@ function buildCycleRecord({
       source: outcome.source,
       status: outcome.status,
       phase: outcome.phase,
+      errorCode: outcome.errorCode ?? null,
+      recoveryCode: outcome.recoveryCode ?? null,
       retryCount: outcome.retryCount,
     }))),
     coordinatorRetryCount: result.coordinatorRetryCount,

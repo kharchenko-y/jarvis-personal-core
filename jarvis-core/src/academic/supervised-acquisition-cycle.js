@@ -546,7 +546,7 @@ async function executePublicationStep({
       scopes: step.scopes,
     }));
     prepared = normalizePreparedPublicationResult(rawPrepared);
-  } catch {
+  } catch (cause) {
     if (!durableFingerprintStillMatches(databasePath, durableBefore)) {
       return recoveryStop(step, {
         phase: "prepare",
@@ -561,7 +561,7 @@ async function executePublicationStep({
       owner,
       currentReplayDigest,
       currentGeneration,
-      errorCode: `${step.source}_prepare_failed`,
+      errorCode: safeErrorCode(cause, `${step.source}_prepare_failed`),
       phase: "prepare",
       publicationMaxWaitMs,
     });
