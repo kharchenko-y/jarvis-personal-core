@@ -6,17 +6,23 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { prepareGmailReadonlyStage, verifyGmailReadonlyStageAfterExecution } from "../src/academic/gmail-readonly-stage.js";
+import {
+  discoverGmailStageAccount,
+  prepareGmailReadonlyStage,
+  verifyGmailReadonlyStageAfterExecution,
+} from "../src/academic/gmail-readonly-stage.js";
 import {
   assertGmailReadonlyStageOperatorBoundary,
   sanitizedGmailStageChildEnv,
 } from "../src/academic/gmail-readonly-stage-operator-boundary.js";
 import { executePreparedGmailReadonlyStageGate } from "../src/academic/gmail-readonly-stage-operator.js";
 import { runGmailReadonlyStagedLive } from "../src/academic/gmail-readonly-staged-live.js";
+import { runIngestion } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
 
 const fixture = JSON.parse(await readFile(new URL("./fixtures/gmail-readonly-hostile.json", import.meta.url), "utf8"));
 const ACCOUNT = "gmail.0123456789abcdef01234567";
+const HISTORICAL_ACCOUNT = "gmail.aaaaaaaaaaaaaaaaaaaaaaaa";
 const NOW_MS = 1_788_531_600_000;
 const logger = Object.freeze({ info() {}, warn() {}, error() {} });
 
@@ -32,6 +38,44 @@ async function withPreparedStage(fn) {
   const envFile = path.join(dir, "gmail-readonly.env");
   const store = openStore(sourcePath);
   store.close();
+  await writeFile(envFile, "SYNTHETIC_PLACEHOLDER=true\n", "utf8");
+  await prepareGmailReadonlyStage({ sourcePath, stagePath, nowUnix: Math.floor(NOW_MS / 1000) });
+
+  try {
+    await fn({ sourcePath, stagePath, envFile });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function withPreparedCredentialRotationStage(fn) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "jarvis-gmail-stage-operator-rotation-"));
+  const sourcePath = path.join(dir, "source.sqlite");
+  const stagePath = path.join(dir, "stage.sqlite");
+  const envFile = path.join(dir, "gmail-readonly.env");
+  const store = openStore(sourcePath);
+  try {
+    await runIngestion({
+      store,
+      adapter: Object.freeze({
+        sourceType: "gmail",
+        sourceAccount: HISTORICAL_ACCOUNT,
+        readOnly: true,
+        async read() {
+          return {
+            complete: true,
+            cursor: { historicalCredentialInstance: true },
+            items: [],
+          };
+        },
+      }),
+      config: { operationMode: "read_only" },
+      logger,
+      scope: "academic_mail_receipts",
+    });
+  } finally {
+    store.close();
+  }
   await writeFile(envFile, "SYNTHETIC_PLACEHOLDER=true\n", "utf8");
   await prepareGmailReadonlyStage({ sourcePath, stagePath, nowUnix: Math.floor(NOW_MS / 1000) });
 
@@ -68,10 +112,13 @@ function liveExecutor({ zero = false } = {}) {
 }
 
 function verifierExecutor() {
-  return async ({ stagePath, manifestPath }) => ({
-    ...verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath, account: ACCOUNT }),
-    sourceAccount: ACCOUNT,
-  });
+  return async ({ stagePath, manifestPath, account }) => {
+    assert.equal(account, ACCOUNT);
+    return {
+      ...verifyGmailReadonlyStageAfterExecution({ stagePath, manifestPath, account }),
+      sourceAccount: account,
+    };
+  };
 }
 
 test("operator boundary requires offline credential-free parent and absent write flags", () => {
@@ -161,6 +208,47 @@ test("prepared stage gate runs one staged-live flow then independent verifier wi
     const serialized = JSON.stringify(result);
     for (const forbidden of [fixture.id, fixture.threadId, "teacher@vu.lt", "evil.example", "SECRET_TOKEN", stagePath, envFile]) {
       assert.equal(serialized.includes(forbidden), false, `operator evidence leaked ${forbidden}`);
+    }
+  });
+});
+
+test("credential rotation keeps historical Gmail account inert while verifier binds to the live account", async () => {
+  await withPreparedCredentialRotationStage(async ({ stagePath, envFile }) => {
+    const result = await executePreparedGmailReadonlyStageGate({
+      stagePath,
+      envFile,
+      lookbackDays: 7,
+      executeLive: liveExecutor(),
+      executeVerifier: verifierExecutor(),
+    });
+
+    assert.equal(result.status, "verified_stage_evidence");
+    assert.equal(result.sourceAccount, ACCOUNT);
+    assert.throws(
+      () => discoverGmailStageAccount({ stagePath }),
+      (error) => error?.code === "gmail_stage_account_ambiguous",
+    );
+
+    const store = openStore(stagePath);
+    try {
+      assert.notEqual(
+        store.getProjectionScope({
+          sourceType: "gmail",
+          sourceAccount: HISTORICAL_ACCOUNT,
+          scope: "academic_mail_receipts",
+        }).status,
+        "uninitialized",
+      );
+      assert.equal(
+        store.getProjectionScope({
+          sourceType: "gmail",
+          sourceAccount: ACCOUNT,
+          scope: "academic_mail_receipts",
+        }).status,
+        "verified",
+      );
+    } finally {
+      store.close();
     }
   });
 });
