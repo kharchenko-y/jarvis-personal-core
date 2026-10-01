@@ -7,15 +7,11 @@ import { fileURLToPath } from "node:url";
 import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { sha256 } from "../canonical.js";
 import { ConfigurationError, loadConfig } from "../config.js";
-import { ACADEMIC_FRESHNESS_POLICY } from "../freshness.js";
 import { createLogger } from "../logger.js";
 import {
   buildCurrentAcademicAcquisitionPlan,
   createExistingAcademicSourceOperations,
 } from "../academic/supervised-acquisition-existing-sources.js";
-import {
-  buildSupervisedAcademicAcquisitionPlan,
-} from "../academic/supervised-acquisition-cycle.js";
 import {
   runControlledAcademicTwoCycleProof,
 } from "../academic/supervised-acquisition-live-proof.js";
@@ -97,22 +93,30 @@ try {
     nowUnix: admittedAtUnix,
   });
 
-  const proofPlan = buildSupervisedAcademicAcquisitionPlan({
-    moodleRefreshSources: Object.keys(ACADEMIC_FRESHNESS_POLICY.sources),
-    calendarRegistryDue: true,
-    calendarOccurrencesDue: true,
-    gmailDue: true,
-  });
-
   const proof = await runControlledAcademicTwoCycleProof({
     dbPath: config.dbPath,
-    plan: proofPlan,
+    buildPlan: async ({ ordinal, initialReplayDigest, nowUnix }) => {
+      if (ordinal === 1) {
+        if (current.initialReplayDigest !== initialReplayDigest) {
+          throw errorWithCode("Admission plan generation changed", "planning_generation_mismatch");
+        }
+        return current;
+      }
+      return buildCurrentAcademicAcquisitionPlan({
+        dbPath: config.dbPath,
+        moodleAccount,
+        calendarAccount,
+        gmailAccount: gmailIdentity.sourceAccount,
+        nowUnix,
+      });
+    },
     initialReplayDigest: current.initialReplayDigest,
     nowUnix: admittedAtUnix,
     publicationMaxWaitMs: args.publicationMaxWaitMs,
-    createOperations: async ({ ordinal, cycleId }) => createLiveCycleOperations({
+    createOperations: async ({ ordinal, cycleId, plan }) => createLiveCycleOperations({
       ordinal,
       cycleId,
+      plan,
       artifactRoot,
       moodleBaseUrl: config.moodleBaseUrl,
       moodleToken,
@@ -142,7 +146,7 @@ try {
     proof,
     admissionFreshness: current.evidence,
     admissionPlanDigest: sha256(current.plan),
-    repeatedProofPlanDigest: sha256(proofPlan),
+    proofPlanningMode: proof.planMode,
     gmailCredentialInstanceBound: true,
     gmailProviderMailboxIdentityVerified: false,
     providerWriteAuthorized: false,
@@ -174,6 +178,7 @@ try {
 async function createLiveCycleOperations({
   ordinal,
   cycleId,
+  plan,
   artifactRoot,
   moodleBaseUrl,
   moodleToken,
@@ -329,14 +334,20 @@ async function createLiveCycleOperations({
   return Object.freeze({
     operations,
     snapshotEvidence() {
-      if (ownerFingerprints.size !== 1
-        || barrierFingerprints.length !== 2
-        || artifactFingerprints.length !== 2
-        || gmailTelemetry === null) {
+      const decisions = Object.freeze(Object.fromEntries(
+        plan.sources.map((step) => [step.source, step.decision]),
+      ));
+      const anyRefresh = Object.values(decisions).some((decision) => decision === "refresh");
+      const expectedPublications = Number(decisions.calendar === "refresh")
+        + Number(decisions.gmail === "refresh");
+      if (ownerFingerprints.size !== (anyRefresh ? 1 : 0)
+        || barrierFingerprints.length !== expectedPublications
+        || artifactFingerprints.length !== expectedPublications
+        || (decisions.gmail === "refresh" && gmailTelemetry === null)) {
         throw errorWithCode("Cycle proof observations are incomplete", "live_proof_evidence_incomplete");
       }
       return Object.freeze({
-        ownerFingerprint: [...ownerFingerprints][0],
+        ownerFingerprint: anyRefresh ? [...ownerFingerprints][0] : null,
         barrierFingerprints: Object.freeze([...barrierFingerprints]),
         artifactFingerprints: Object.freeze([...artifactFingerprints]),
         telemetry: Object.freeze({
@@ -349,10 +360,21 @@ async function createLiveCycleOperations({
             providerHttp: calendarHttp,
             oauthHttp: calendarOauthHttp,
           }),
-          gmail: gmailTelemetry,
+          gmail: gmailTelemetry || zeroProviderTelemetry("gmail"),
         }),
       });
     },
+  });
+}
+
+function zeroProviderTelemetry(provider) {
+  return Object.freeze({
+    provider,
+    providerHttpAttempts: 0,
+    oauthHttpAttempts: 0,
+    totalHttpAttempts: 0,
+    providerHttpLimitReached: false,
+    oauthHttpLimitReached: false,
   });
 }
 
