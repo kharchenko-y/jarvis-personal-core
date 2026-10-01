@@ -88,7 +88,7 @@ This checkpoint supersedes older task-status statements below when they conflict
 - The local `Jarvis Academic Refresh MCP` service was restored and re-verified healthy on `127.0.0.1:8765`.
 - A post-refresh real ChatGPT `jarvis_academic_refresh` call returned `outcome=success` and, at that proof moment, `fresh_verified / fresh` state for Moodle, Calendar and Gmail. Coverage remained **partial**; fresh did not mean complete.
 - Moodle still reports bounded limitations `capability_unavailable` and `runtime_capability_denied`; Gmail remains health-only with semantic content unavailable/unauthorized.
-- The provider-freshness recovery episode is therefore **closed**. The authoritative ACQ-1 two-cycle proof remains a separate unproven milestone.
+- At the 2026-09-27 checkpoint the provider-freshness recovery episode was **closed** while the authoritative ACQ-1 two-cycle proof was still unproven; that historical status is superseded by the 2026-10-01 ACQ-1 closeout checkpoint above.
 - On 2026-09-28, persistent Academic Refresh Secure MCP Tunnel logon autostart was proven end-to-end: the tunnel runtime key is stored DPAPI-protected for the current Windows user, Scheduled Task `Jarvis Academic Refresh Tunnel` starts the profile `jarvis-academic-refresh`, and a clean Windows sign-out/sign-in followed by a fresh ChatGPT `jarvis_academic_refresh` call returned `outcome=success` without a manual tunnel command.
 - Issue #105 is closed as completed for the clean-logon lifecycle. Sleep/wake and reboot are future hardening, not proven by that closeout.
 - By the 2026-09-28 post-logon read, the previously fresh provider state had naturally aged back to `stale_verified / expired` for Moodle, Calendar and Gmail. This is freshness-window aging, not a transport or recovery regression.
@@ -295,7 +295,7 @@ Issue #23 remains open because its acceptance criteria also request practical ne
 GitHub is persistent project memory; chats are disposable workspaces.
 
 - `primary-development` / Main HQ — ACQ-1A/1B foundations and the authoritative provider-backed two-cycle proof are complete; final architecture/integration/merge authority remains with HQ.
-- `Jarvis Control Room 2` — the 2026-09-27 provider-freshness recovery handoff is closed by the recovery-closeout proof. Future live provider work remains operator-gated; the authoritative ACQ-1 two-cycle proof is still separate.
+- `Jarvis Control Room 2` — the 2026-09-27 provider-freshness recovery handoff is closed by the recovery-closeout proof. The authoritative ACQ-1 two-cycle proof is now complete; any future live provider work remains a new operator-gated boundary.
 - `reliability-lab` / DEV LAB — returns narrowly scoped reliability packages to Main HQ; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection remain non-merge authority.
 
