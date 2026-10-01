@@ -249,7 +249,7 @@ test("early Calendar failure preserves coordinator evidence without requiring su
   ]), [
     ["moodle", "verified", "generation_advance", null, null, 0],
     ["calendar", "failed", "prepare", "calendar_provider_read_failed", null, 0],
-    ["gmail", "blocked", "not_run", "blocked_after_calendar_provider_read_failed", null, 0],
+    ["gmail", "blocked", "not_run", "blocked_after_calendar_failed", null, 0],
   ]);
 });
 
