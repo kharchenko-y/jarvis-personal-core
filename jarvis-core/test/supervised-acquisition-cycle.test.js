@@ -476,7 +476,7 @@ test("publication prepare preserves bounded source failure codes and blocks late
   assert.equal(result.outcomes[1].retryCount, 0);
   assert.equal(result.outcomes[2].source, "gmail");
   assert.equal(result.outcomes[2].status, "blocked");
-  assert.equal(result.outcomes[2].errorCode, "blocked_after_calendar_provider_read_failed");
+  assert.equal(result.outcomes[2].errorCode, "blocked_after_calendar_failed");
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
   assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
 });
