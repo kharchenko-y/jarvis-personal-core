@@ -2,18 +2,44 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-09-28
+updated_at: 2026-10-01
 phase: Phase 3 academic shadow / maximum-context expansion
-status: academic_refresh_recovery_closed_tunnel_logon_autostart_proven_stale_partial
+status: academic_refresh_v2_merged_deployed_chatgpt_e2e_proven_stale_partial
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
   canonical_branch: main
   exact_head_policy: live_sync_before_substantial_work
-  latest_integrated_runtime_process_baseline: 58ed9709f7fc689ecf28651a5d31d57b1cedc2cc
+  latest_integrated_runtime_process_baseline: b9abe146b404de14d66257ec08865ba6d2fa2629
   note: docs-only merges may advance main; do not recursively churn continuity to pin their SHA.
 
 verification:
+  academic_refresh_v2_pr108:
+    reviewed_head: 2dce35976847aea44407c1bdceab4a1a864ee541
+    merge_commit: b9abe146b404de14d66257ec08865ba6d2fa2629
+    astra_issue_109: pass
+    local_focused: 156_pass
+    local_moodle: 88_pass
+    local_core: 1218_pass
+    local_full_verify: pass
+    protected_pr_matrix: pass_4_of_4
+    post_merge_run_number: 770
+    post_merge_matrix: pass_4_of_4
+    production_checkout_pinned_to_merge: true
+    production_moodle_verify: 88_pass
+    production_core_verify: 1218_pass
+    production_health_version: academic-refresh-mcp-adapter-v2
+    chatgpt_wire_version: academic-refresh-mcp-wire-v2
+    chatgpt_core_version: academic-refresh-v2
+    chatgpt_outcome: success
+    deadline_conflict_reviews_surface: present
+    provider_acquisition_performed: false
+    current_coverage: partial
+    fresh_verified_sources: 0
+    current_moodle: stale_verified_expired
+    current_calendar: stale_verified_expired
+    current_gmail: stale_verified_expired_health_only
+    proof: docs/jarvis/proofs/ACADEMIC_REFRESH_V2_CHATGPT_E2E_PROOF_2026-10-01.md
   academic_refresh_mcp_pr85:
     integration_head: 530d1e80984a7fc840a801500006eeb9fc3fa313
     merge_commit: 5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6
@@ -103,6 +129,20 @@ main_protection:
   issue_23: open_pending_practical_negative_test_evidence
 
 integrated_packages:
+  academic_refresh_v2:
+    pr: 108
+    reviewed_head: 2dce35976847aea44407c1bdceab4a1a864ee541
+    merge_commit: b9abe146b404de14d66257ec08865ba6d2fa2629
+    status: integrated_locally_deployed_chatgpt_e2e_proven
+    deadline_review_version: academic-deadline-review-v1
+    mcp_adapter_version: academic-refresh-mcp-adapter-v2
+    mcp_wire_version: academic-refresh-mcp-wire-v2
+    core_version: academic-refresh-v2
+    provider_access_by_read_side: false
+    provider_refresh_by_read_side: false
+    world_state_mutation_by_read_side: false
+    external_writes: false
+    gmail_semantic_content: false
   academic_refresh_mcp_v1:
     pr: 85
     merge_commit: 5b85acfef7d8618f2bb0313efdd60d9e0e7d92b6
