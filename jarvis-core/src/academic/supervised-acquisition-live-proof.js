@@ -26,7 +26,8 @@ export class ControlledTwoCycleProofError extends Error {
 
 export async function runControlledAcademicTwoCycleProof({
   dbPath,
-  plan,
+  plan = null,
+  buildPlan = null,
   initialReplayDigest,
   createOperations,
   nowUnix = Math.floor(Date.now() / 1_000),
@@ -34,7 +35,13 @@ export async function runControlledAcademicTwoCycleProof({
   publicationMaxWaitMs = 5_000,
 } = {}) {
   const databasePath = normalizeAbsolutePath(dbPath);
-  requireAllAdmittedPlan(plan);
+  if (buildPlan !== null && typeof buildPlan !== "function") {
+    throw new ControlledTwoCycleProofError("buildPlan must be a function", "invalid_live_proof_configuration");
+  }
+  if (buildPlan !== null && plan !== null) {
+    throw new ControlledTwoCycleProofError("Static plan and buildPlan are mutually exclusive", "invalid_live_proof_configuration");
+  }
+  if (buildPlan === null) requireAllAdmittedPlan(plan);
   requireDigest(initialReplayDigest, "initialReplayDigest");
   if (typeof createOperations !== "function") {
     throw new ControlledTwoCycleProofError("createOperations must be a function", "invalid_live_proof_configuration");
@@ -49,9 +56,14 @@ export async function runControlledAcademicTwoCycleProof({
     throw new ControlledTwoCycleProofError("publicationMaxWaitMs is out of bounds", "invalid_live_proof_configuration");
   }
 
+  const planMode = buildPlan === null
+    ? "controlled_repeat_all_admitted_readonly_sources"
+    : "canonical_due_skip_recomputed_each_cycle";
+  const makeProofEnvelope = (input) => proofEnvelope({ ...input, planMode });
+
   const initialReplay = requireCanonicalReplay(databasePath, "initial_replay_unavailable");
   if (initialReplay.actualDigest !== initialReplayDigest) {
-    return proofEnvelope({
+    return makeProofEnvelope({
       status: "proof_failed",
       stopReason: "initial_generation_mismatch",
       initialReplayDigest,
@@ -67,11 +79,45 @@ export async function runControlledAcademicTwoCycleProof({
   for (let ordinal = 1; ordinal <= 2; ordinal += 1) {
     const cycleId = createCycleId({ ordinal });
     requireCycleId(cycleId);
+    const cycleNowUnix = nowUnix + ordinal - 1;
+    let cyclePlan = plan;
+    if (buildPlan !== null) {
+      let planned;
+      try {
+        planned = await buildPlan(Object.freeze({
+          ordinal,
+          initialReplayDigest: nextInitialDigest,
+          nowUnix: cycleNowUnix,
+        }));
+      } catch {
+        return makeProofEnvelope({
+          status: "proof_failed",
+          stopReason: "planning_failed",
+          initialReplayDigest,
+          finalReplayDigest: null,
+          cycles,
+          continuityVerified: false,
+        });
+      }
+      if (!planned || typeof planned !== "object"
+        || planned.initialReplayDigest !== nextInitialDigest
+        || !planned.plan || typeof planned.plan !== "object") {
+        return makeProofEnvelope({
+          status: "proof_failed",
+          stopReason: "planning_generation_mismatch",
+          initialReplayDigest,
+          finalReplayDigest: null,
+          cycles,
+          continuityVerified: false,
+        });
+      }
+      cyclePlan = planned.plan;
+    }
     let bundle;
     try {
-      bundle = await createOperations(Object.freeze({ ordinal, cycleId }));
+      bundle = await createOperations(Object.freeze({ ordinal, cycleId, plan: cyclePlan }));
     } catch {
-      return proofEnvelope({
+      return makeProofEnvelope({
         status: "proof_failed",
         stopReason: "operations_factory_failed",
         initialReplayDigest,
@@ -97,13 +143,13 @@ export async function runControlledAcademicTwoCycleProof({
         cycleId,
         executionAuthority: authority,
         initialReplayDigest: nextInitialDigest,
-        plan,
+        plan: cyclePlan,
         operations: bundle.operations,
-        nowUnix: nowUnix + ordinal - 1,
+        nowUnix: cycleNowUnix,
         publicationMaxWaitMs,
       });
     } catch {
-      return proofEnvelope({
+      return makeProofEnvelope({
         status: "proof_failed",
         stopReason: "coordinator_execution_rejected",
         initialReplayDigest,
@@ -113,18 +159,19 @@ export async function runControlledAcademicTwoCycleProof({
       });
     }
 
-    if (!coordinatorCycleCanContribute(result)) {
+    if (!coordinatorCycleCanContribute(result, cyclePlan)) {
       const replay = safelyInspectFailureReplay(databasePath);
       const access = safelyInspectFailureAccess(databasePath);
       cycles.push(buildCycleRecord({
         ordinal,
         cycleId,
         result,
+        plan: cyclePlan,
         replay,
         access,
         evidence: null,
       }));
-      return proofEnvelope({
+      return makeProofEnvelope({
         status: "proof_failed",
         stopReason: "cycle_not_verified",
         initialReplayDigest,
@@ -136,9 +183,9 @@ export async function runControlledAcademicTwoCycleProof({
 
     let evidence;
     try {
-      evidence = normalizeCycleEvidence(await bundle.snapshotEvidence());
+      evidence = normalizeCycleEvidence(await bundle.snapshotEvidence(), cyclePlan);
     } catch {
-      return proofEnvelope({
+      return makeProofEnvelope({
         status: "proof_failed",
         stopReason: "proof_evidence_invalid",
         initialReplayDigest,
@@ -154,25 +201,18 @@ export async function runControlledAcademicTwoCycleProof({
       ordinal,
       cycleId,
       result,
+      plan: cyclePlan,
       replay,
       access,
       evidence,
     });
     cycles.push(cycle);
 
-    const accepted = cycle.status === "completed"
-      && cycle.recoveryRequired === false
-      && typeof cycle.finalReplayDigest === "string"
-      && cycle.finalReplayDigest === cycle.canonicalReplayDigest
-      && cycle.canonicalReplayMatched === true
-      && cycle.ownershipCleared === true
-      && cycle.coordinatorRetryCount === 0
-      && cycle.outcomes.length === 3
-      && cycle.outcomes.every((outcome) => outcome.status === "verified" && outcome.retryCount === 0)
+    const accepted = cycleIsAccepted(cycle, cyclePlan)
       && evidence.providerReadsVerified === true;
 
     if (!accepted) {
-      return proofEnvelope({
+      return makeProofEnvelope({
         status: "proof_failed",
         stopReason: "cycle_not_verified",
         initialReplayDigest,
@@ -185,11 +225,11 @@ export async function runControlledAcademicTwoCycleProof({
     if (ordinal === 2) {
       const first = cycles[0];
       const continuityVerified = cycle.initialReplayDigest === first.finalReplayDigest
-        && evidence.ownerFingerprint !== first.evidence.ownerFingerprint
+        && freshOwnerIdentity(first.evidence.ownerFingerprint, evidence.ownerFingerprint)
         && disjoint(evidence.barrierFingerprints, first.evidence.barrierFingerprints)
         && disjoint(evidence.artifactFingerprints, first.evidence.artifactFingerprints);
       if (!continuityVerified) {
-        return proofEnvelope({
+        return makeProofEnvelope({
           status: "proof_failed",
           stopReason: "two_cycle_continuity_failed",
           initialReplayDigest,
@@ -203,7 +243,7 @@ export async function runControlledAcademicTwoCycleProof({
     nextInitialDigest = cycle.finalReplayDigest;
   }
 
-  return proofEnvelope({
+  return makeProofEnvelope({
     status: "verified_two_cycle_sequence",
     stopReason: null,
     initialReplayDigest,
@@ -215,6 +255,7 @@ export async function runControlledAcademicTwoCycleProof({
 
 function proofEnvelope({
   status,
+  planMode,
   stopReason,
   initialReplayDigest,
   finalReplayDigest,
@@ -225,7 +266,7 @@ function proofEnvelope({
     version: CONTROLLED_TWO_CYCLE_PROOF_VERSION,
     status,
     stopReason,
-    planMode: "controlled_repeat_all_admitted_readonly_sources",
+    planMode,
     cycleCount: cycles.length,
     initialReplayDigest,
     finalReplayDigest,
@@ -263,23 +304,47 @@ function safelyInspectFailureAccess(dbPath) {
   }
 }
 
-function coordinatorCycleCanContribute(result) {
-  return result?.status === "completed"
-    && result.recoveryRequired === false
-    && typeof result.finalReplayDigest === "string"
-    && SHA256.test(result.finalReplayDigest)
-    && result.coordinatorRetryCount === 0
-    && Array.isArray(result.outcomes)
-    && result.outcomes.length === 3
-    && result.outcomes.every(
-      (outcome) => outcome?.status === "verified" && outcome.retryCount === 0,
-    );
+function coordinatorCycleCanContribute(result, plan) {
+  if (!result || !plan || !Array.isArray(plan.sources) || plan.sources.length !== 3) return false;
+  const anyRefresh = plan.sources.some((step) => step.decision === "refresh");
+  const expectedStatus = anyRefresh ? "completed" : "no_op";
+  if (result.status !== expectedStatus
+    || result.recoveryRequired !== false
+    || typeof result.finalReplayDigest !== "string"
+    || !SHA256.test(result.finalReplayDigest)
+    || result.coordinatorRetryCount !== 0
+    || !Array.isArray(result.outcomes)
+    || result.outcomes.length !== 3) {
+    return false;
+  }
+  return result.outcomes.every((outcome, index) => {
+    const decision = plan.sources[index]?.decision;
+    const expected = decision === "refresh" ? "verified" : "skipped";
+    return outcome?.status === expected && outcome.retryCount === 0;
+  });
+}
+
+function cycleIsAccepted(cycle, plan) {
+  const anyRefresh = plan.sources.some((step) => step.decision === "refresh");
+  return cycle.status === (anyRefresh ? "completed" : "no_op")
+    && cycle.recoveryRequired === false
+    && typeof cycle.finalReplayDigest === "string"
+    && cycle.finalReplayDigest === cycle.canonicalReplayDigest
+    && cycle.canonicalReplayMatched === true
+    && cycle.ownershipCleared === true
+    && cycle.coordinatorRetryCount === 0
+    && cycle.outcomes.length === 3
+    && cycle.outcomes.every((outcome, index) => {
+      const expected = plan.sources[index].decision === "refresh" ? "verified" : "skipped";
+      return outcome.status === expected && outcome.retryCount === 0;
+    });
 }
 
 function buildCycleRecord({
   ordinal,
   cycleId,
   result,
+  plan,
   replay,
   access,
   evidence,
@@ -287,6 +352,12 @@ function buildCycleRecord({
   return Object.freeze({
     ordinal,
     cycleIdHash: sha256(cycleId),
+    planDigest: sha256(plan),
+    planDecisions: Object.freeze(plan.sources.map((step) => Object.freeze({
+      source: step.source,
+      decision: step.decision,
+      sourceKeys: Object.freeze([...step.sourceKeys]),
+    }))),
     status: result.status,
     stopReason: result.stopReason,
     recoveryRequired: result.recoveryRequired,
@@ -310,11 +381,17 @@ function buildCycleRecord({
   });
 }
 
-function normalizeCycleEvidence(value) {
+function normalizeCycleEvidence(value, plan) {
+  const refreshBySource = Object.freeze(Object.fromEntries(
+    plan.sources.map((step) => [step.source, step.decision === "refresh"]),
+  ));
+  const anyRefresh = Object.values(refreshBySource).some(Boolean);
+  const expectedPublications = Number(refreshBySource.calendar) + Number(refreshBySource.gmail);
+
   if (!value || typeof value !== "object"
-    || !SHA256.test(value.ownerFingerprint || "")
-    || !Array.isArray(value.barrierFingerprints) || value.barrierFingerprints.length !== 2
-    || !Array.isArray(value.artifactFingerprints) || value.artifactFingerprints.length !== 2) {
+    || (anyRefresh ? !SHA256.test(value.ownerFingerprint || "") : value.ownerFingerprint !== null)
+    || !Array.isArray(value.barrierFingerprints) || value.barrierFingerprints.length !== expectedPublications
+    || !Array.isArray(value.artifactFingerprints) || value.artifactFingerprints.length !== expectedPublications) {
     throw new ControlledTwoCycleProofError("Cycle proof evidence is invalid", "invalid_cycle_proof_evidence");
   }
   for (const values of [value.barrierFingerprints, value.artifactFingerprints]) {
@@ -328,9 +405,16 @@ function normalizeCycleEvidence(value) {
     calendar: normalizeProviderTelemetry(value.telemetry?.calendar, "calendar"),
     gmail: normalizeProviderTelemetry(value.telemetry?.gmail, "gmail"),
   });
-  const providerReadsVerified = Object.values(telemetry).every(
-    (entry) => entry.providerHttpAttempts > 0 && entry.providerHttpLimitReached === false,
-  );
+  const providerReadsVerified = Object.entries(telemetry).every(([source, entry]) => {
+    if (refreshBySource[source]) {
+      return entry.providerHttpAttempts > 0 && entry.providerHttpLimitReached === false;
+    }
+    return entry.providerHttpAttempts === 0
+      && entry.oauthHttpAttempts === 0
+      && entry.totalHttpAttempts === 0
+      && entry.providerHttpLimitReached === false
+      && entry.oauthHttpLimitReached === false;
+  });
 
   return Object.freeze({
     ownerFingerprint: value.ownerFingerprint,
@@ -408,6 +492,11 @@ function normalizeAbsolutePath(value) {
     throw new ControlledTwoCycleProofError("dbPath must be a bounded absolute path", "invalid_live_proof_configuration");
   }
   return path.resolve(value);
+}
+
+function freshOwnerIdentity(first, second) {
+  if (first === null || second === null) return true;
+  return first !== second;
 }
 
 function disjoint(left, right) {
