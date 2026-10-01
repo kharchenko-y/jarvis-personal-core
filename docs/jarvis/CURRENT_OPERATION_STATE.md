@@ -8,7 +8,36 @@ This is the highest-precedence compact operational handoff. Always live-sync Git
 
 The current canonical substantive integration baseline is:
 
-`b9abe146b404de14d66257ec08865ba6d2fa2629`
+`1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`
+
+## 2026-10-01 ACQ-1 final live-proof closeout checkpoint
+
+This is the highest-precedence ACQ-1/provider-acquisition checkpoint and supersedes older statements below that call the authoritative two-cycle proof unproven or pending.
+
+- Issue #118 / PR #119 corrected the authoritative proof harness so each cycle honors the canonical due/skip plan and cycle 2 replans from the exact verified cycle-1 successor generation.
+- corrected canonical execution baseline: `main@1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`.
+- one explicitly authorized final provider-backed ACQ-1 invocation was executed on that exact baseline; no automatic rerun occurred.
+- authoritative result: `verified_two_cycle_live_proof`.
+- evidence authority: `repository_controlled_local_cli_v1`.
+- proof planning mode: `canonical_due_skip_recomputed_each_cycle`.
+- proof status: `verified_two_cycle_sequence`; cycle count `2`; `continuityVerified=true`.
+- initial replay digest: `91ea52c8ae0032c8e08e982c1e5adb95014c554d6c18da671cdb99a245daed19`.
+- final replay digest: `f8a11a155f41e2109d958009e56b26b538bedfaaa0ed1b34def9ee1327dfbe61`.
+- cycle 1 canonical plan: Moodle refresh for the six due policy keys, Calendar refresh for registry+occurrences, Gmail skip.
+- cycle 1 outcomes: Moodle `verified/generation_advance`, Calendar `verified/publication_complete`, Gmail `skipped/plan`; coordinator retry count `0`.
+- skipped Gmail produced exactly zero provider/OAuth HTTP attempts.
+- cycle 2 canonical replan: Moodle skip, Calendar skip, Gmail skip; result `no_op/all_sources_fresh_or_not_due`.
+- cycle 2 produced zero provider/OAuth HTTP attempts for all three sources.
+- both cycles canonically replay-verified and cleared ownership; no recovery was required.
+- independent post-run safety: owner absent, publication barrier absent, leases `0`, ingestion locks `0`, integrity/replay PASS.
+- provider writes, external writes, scheduler authority and model execution remained false.
+- Academic Refresh MCP v2 was restored healthy and Running after the proof.
+- the one-shot live authorization is consumed; ACQ-1 does not need another proof rerun.
+- Gmail was correctly skipped because it was not due. This run therefore proves skip semantics rather than a new Gmail connectivity probe.
+- coverage remains partial; Gmail remains health-only; semantic Gmail/Teams and global absence authority remain unavailable/unauthorized.
+
+Durable proof:
+- `docs/jarvis/proofs/ACQ1_FINAL_TWO_CYCLE_LIVE_PROOF_2026-10-01.md`
 
 ## 2026-10-01 high-precedence operational checkpoint
 
@@ -265,7 +294,7 @@ Issue #23 remains open because its acceptance criteria also request practical ne
 
 GitHub is persistent project memory; chats are disposable workspaces.
 
-- `primary-development` / Main HQ — ACQ-1A/1B foundations, proof telemetry/failure preservation, Gmail rebootstrap and Academic Refresh payload-bound correction are integrated; final architecture/integration/merge authority remains with HQ.
+- `primary-development` / Main HQ — ACQ-1A/1B foundations and the authoritative provider-backed two-cycle proof are complete; final architecture/integration/merge authority remains with HQ.
 - `Jarvis Control Room 2` — the 2026-09-27 provider-freshness recovery handoff is closed by the recovery-closeout proof. Future live provider work remains operator-gated; the authoritative ACQ-1 two-cycle proof is still separate.
 - `reliability-lab` / DEV LAB — returns narrowly scoped reliability packages to Main HQ; no independent merge authority.
 - `research` / `security-review` / `docs-watchtower` — coordination, adversarial review, continuity and collision detection remain non-merge authority.
@@ -277,13 +306,12 @@ GitHub is persistent project memory; chats are disposable workspaces.
 Current safe sequence:
 
 1. keep parent/runtime defaults `halt + network=false` outside named provider operations;
-2. do not interpret the current stale/expired age state as a recovery failure; any new provider acquisition remains an explicit live-operation boundary;
-3. investigate retained data-quality/conflict signals without silently correcting provider facts — Issue #102 tracks the first known example: Moodle `3rd Self-reflection until 21st of December` surfaced with `timing=overdue_open` and `sourceConflictPresent=true`;
+2. treat ACQ-1 as completed evidence, not as standing authority to refresh providers again;
+3. preserve retained source/data-quality conflicts without silently rewriting provider facts;
 4. characterize Moodle `capability_unavailable` / `runtime_capability_denied` as coverage limitations, not empty data;
-5. keep Gmail semantic content unavailable/unauthorized until a separately reviewed semantic gate exists;
-6. run the authoritative ACQ-1 two-cycle live proof only under a separate explicit authorization and without automatic retry;
-7. keep clean-logon tunnel autostart as proven; treat sleep/wake and reboot lifecycle testing as optional future hardening rather than reopening Issue #105;
-8. keep PR #103 unmerged until Issue #104 / hosted-runner admission recovers and the required Ubuntu + Windows checks genuinely execute and pass.
+5. keep Gmail semantic content unavailable/unauthorized until a separately reviewed semantic materialization/review gate exists;
+6. preserve the proven clean-logon tunnel autostart; sleep/wake and reboot lifecycle testing remain optional future hardening rather than reopening Issue #105;
+7. select the next substantive package through Main-HQ architecture review rather than repeating completed provider proof work.
 
 Do not infer completeness from freshness. Do not turn source conflicts into guessed corrections. Do not silently expand OAuth, semantic Gmail, provider-write, World-State-write, model-action, scheduler, notification or global-absence authority.
 
