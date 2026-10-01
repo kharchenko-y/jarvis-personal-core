@@ -429,6 +429,92 @@ test("ordinary source failure stops later sources and releases ownership without
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
+test("publication prepare preserves bounded source failure codes and blocks later sources", async (t) => {
+  const fixture = createFixture(t, "prepare-bounded-error");
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    calendarRegistryDue: true,
+    gmailDue: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "prepare-bounded-error-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      calendar: {
+        prepare: async () => {
+          const error = new Error("calendar provider read failed");
+          error.code = "calendar_provider_read_failed";
+          throw error;
+        },
+        apply: async () => {
+          throw new Error("must not run");
+        },
+      },
+      gmail: {
+        prepare: async () => {
+          throw new Error("must not run");
+        },
+        apply: async () => {
+          throw new Error("must not run");
+        },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.equal(result.recoveryRequired, false);
+  assert.equal(result.stopReason, "calendar_failed");
+  assert.equal(result.outcomes[1].source, "calendar");
+  assert.equal(result.outcomes[1].status, "failed");
+  assert.equal(result.outcomes[1].phase, "prepare");
+  assert.equal(result.outcomes[1].errorCode, "calendar_provider_read_failed");
+  assert.equal(result.outcomes[1].retryCount, 0);
+  assert.equal(result.outcomes[2].source, "gmail");
+  assert.equal(result.outcomes[2].status, "blocked");
+  assert.equal(result.outcomes[2].errorCode, "blocked_after_calendar_provider_read_failed");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+});
+
+test("publication prepare falls back to the generic code when the thrown code is not bounded", async (t) => {
+  const fixture = createFixture(t, "prepare-unbounded-error");
+  const plan = buildSupervisedAcademicAcquisitionPlan({
+    calendarRegistryDue: true,
+  });
+
+  const result = await runSupervisedAcademicAcquisitionCycle({
+    dbPath: fixture.dbPath,
+    cycleId: "prepare-unbounded-error-cycle",
+    executionAuthority: createSupervisedAcquisitionAuthority({ approved: true }),
+    initialReplayDigest: fixture.digest,
+    plan,
+    operations: {
+      calendar: {
+        prepare: async () => {
+          const error = new Error("calendar prepare failed");
+          error.code = "x".repeat(200);
+          throw error;
+        },
+        apply: async () => {
+          throw new Error("must not run");
+        },
+      },
+    },
+    nowUnix: NOW,
+    publicationMaxWaitMs: 0,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.equal(result.outcomes[1].errorCode, "calendar_prepare_failed");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+});
+
 test("provider error details are never echoed into the bounded cycle envelope", async (t) => {
   const fixture = createFixture(t, "provider-error-privacy");
   const plan = buildSupervisedAcademicAcquisitionPlan({ moodleRefreshSources: ["courses"] });
