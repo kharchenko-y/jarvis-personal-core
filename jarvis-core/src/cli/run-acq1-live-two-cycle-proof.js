@@ -132,6 +132,7 @@ try {
   });
 
   const liveProofVerified = proof.status === "verified_two_cycle_sequence"
+    && proof.planMode === "canonical_due_skip_recomputed_each_cycle"
     && proof.evidenceAuthority === "injected_untrusted"
     && proof.authoritativeLiveProof === false
     && proof.continuityVerified === true
