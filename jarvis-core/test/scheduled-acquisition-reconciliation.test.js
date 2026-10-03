@@ -16,6 +16,8 @@ import {
   reconcileScheduledAcquisitionTick,
 } from "../src/academic/scheduled-acquisition-reconciliation.js";
 import {
+  completeScheduledAcquisitionRun,
+  readScheduledAcquisitionJournal,
   releaseScheduledAcquisitionSingleFlight,
 } from "../src/academic/scheduled-acquisition-journal.js";
 
@@ -217,11 +219,7 @@ test("blocked due dependency is explicit dependency_blocked, never ordinary fres
   const admittedUnits = ["moodle:announcements"];
   const grant = makeGrant({ admittedUnits });
   await withScheduler(t, async ({ journalPath }) => {
-    const result = reconcileScheduledAcquisitionTick(reconcileArgs({
-      journalPath,
-      grant,
-      plan: candidatePlan({ moodle: ["capabilities", "announcements"] }),
-    }));
+    const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ moodle: ["capabilities", "announcements"] }) }));
     const capabilities = result.effectivePlan.units.find((entry) => entry.unitId === "moodle:capabilities");
     const announcements = result.effectivePlan.units.find((entry) => entry.unitId === "moodle:announcements");
     assert.equal(capabilities.disposition, "authorization_blocked");
@@ -266,13 +264,7 @@ test("expired paused revoked and global-stop grants all make zero admitted work"
     ["global", makeGrant(), { globalStop: true }],
   ]) {
     await withScheduler(t, async ({ journalPath }) => {
-      const result = reconcileScheduledAcquisitionTick(reconcileArgs({
-        journalPath,
-        grant,
-        plan: candidatePlan({ calendar: true }),
-        runId: `run-${label}`,
-        overrides: extra,
-      }));
+      const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: `run-${label}`, overrides: extra }));
       assert.equal(result.status, "no_op");
       assert.equal(result.invocationCapability, null);
       assert.equal(result.effectivePlan.units.find((entry) => entry.unitId === "calendar:grouped").disposition, "authorization_blocked");
@@ -290,13 +282,7 @@ test("grant DB/account/policy/config mismatches block before dispatch", async (t
       { configIdentity: "config.other" },
       { codeIdentity: "code.other" },
     ]) {
-      const result = reconcileScheduledAcquisitionTick(reconcileArgs({
-        journalPath,
-        grant,
-        plan: candidatePlan({ calendar: true }),
-        runId: `run-mismatch-${Object.keys(overrides)[0]}`,
-        overrides,
-      }));
+      const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: `run-mismatch-${Object.keys(overrides)[0]}`, overrides }));
       assert.equal(result.status, "no_op");
       assert.equal(result.invocationCapability, null);
       assert.equal(result.effectivePlan.units.find((entry) => entry.unitId === "calendar:grouped").disposition, "authorization_blocked");
@@ -306,19 +292,14 @@ test("grant DB/account/policy/config mismatches block before dispatch", async (t
 
 test("candidate replay/state binding substitution is recovery_required before dispatch", async (t) => {
   await withScheduler(t, async ({ journalPath, grant }) => {
-    const result = reconcileScheduledAcquisitionTick(reconcileArgs({
-      journalPath,
-      grant,
-      plan: candidatePlan({ calendar: true }),
-      overrides: { initialStateBinding: stateBinding({ replayDigest: "f".repeat(64) }) },
-    }));
+    const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), overrides: { initialStateBinding: stateBinding({ replayDigest: "f".repeat(64) }) } }));
     assert.equal(result.status, "recovery_required");
     assert.equal(result.reason, "candidate_state_binding_mismatch");
     assert.equal(result.invocationCapability, null);
   });
 });
 
-test("World State replay mismatch owner publication residue and recovery block are terminal", async (t) => {
+test("World State replay mismatch owner publication residue and recovery block stay top-level recovery_required", async (t) => {
   for (const safetyOverride of [
     { replayMatched: false },
     { ownerPresent: true },
@@ -327,26 +308,78 @@ test("World State replay mismatch owner publication residue and recovery block a
     { integrityOk: false },
   ]) {
     await withScheduler(t, async ({ journalPath, grant }) => {
-      const result = reconcileScheduledAcquisitionTick(reconcileArgs({
-        journalPath,
-        grant,
-        plan: candidatePlan({ calendar: true }),
-        overrides: { worldStateSafety: safety(safetyOverride) },
-      }));
-      assert.equal(result.status, "no_op");
+      const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), overrides: { worldStateSafety: safety(safetyOverride) } }));
+      assert.equal(result.status, "recovery_required");
+      assert.equal(result.invocationCapability, null);
       assert.equal(result.effectivePlan.units.find((entry) => entry.unitId === "calendar:grouped").disposition, "recovery_required");
     });
   }
 });
 
-test("active write lease defers rather than inferring abandonment", async (t) => {
+test("unresolved attempt recovery block stays top-level recovery_required", async (t) => {
   await withScheduler(t, async ({ journalPath, grant }) => {
-    const result = reconcileScheduledAcquisitionTick(reconcileArgs({
+    const first = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "reserved-run" }));
+    assert.equal(first.status, "admitted");
+    releaseIfAdmitted(first);
+    const second = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "second-run", now: NOW + 1, epoch: "epoch-2" }));
+    assert.equal(second.status, "recovery_required");
+    assert.equal(second.reason, "scheduler_attempt_unresolved");
+    assert.equal(second.invocationCapability, null);
+  });
+});
+
+test("journal unit recovery block stays top-level recovery_required", async (t) => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const first = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "unknown-run" }));
+    releaseIfAdmitted(first);
+    completeScheduledAcquisitionRun({
       journalPath,
       grant,
-      plan: candidatePlan({ calendar: true }),
-      overrides: { worldStateSafety: safety({ writeLeasePresent: true }) },
-    }));
+      runId: "unknown-run",
+      outcomeCategory: "unknown",
+      finalStateBinding: stateBinding(),
+      nowUnix: NOW,
+    });
+    const next = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "after-unknown", now: NOW + 1, epoch: "epoch-2" }));
+    assert.equal(next.status, "recovery_required");
+    assert.equal(next.invocationCapability, null);
+    assert.equal(next.effectivePlan.units.find((entry) => entry.unitId === "calendar:grouped").disposition, "recovery_required");
+  });
+});
+
+test("active journal transitions to paused then revoked grant without resetting accounting or dispatching", async (t) => {
+  const activeGrant = makeGrant();
+  await withScheduler(t, async ({ journalPath }) => {
+    const first = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant: activeGrant, plan: candidatePlan({ calendar: true }), runId: "accounted-run" }));
+    assert.equal(first.status, "admitted");
+    releaseIfAdmitted(first);
+    completeScheduledAcquisitionRun({ journalPath, grant: activeGrant, runId: "accounted-run", outcomeCategory: "completed", finalStateBinding: stateBinding(), nowUnix: NOW });
+    const accounted = readScheduledAcquisitionJournal({ journalPath, maxBytes: activeGrant.journalPolicy.maxBytes });
+    assert.equal(accounted.budgetWindow.attempts, 1);
+
+    const pausedGrant = makeGrant({ paused: true });
+    const paused = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant: pausedGrant, plan: candidatePlan({ calendar: true }), runId: "paused-run", now: NOW + 1, epoch: "epoch-2" }));
+    assert.equal(paused.status, "no_op");
+    assert.equal(paused.invocationCapability, null);
+    assert.equal(paused.providerCalls, 0);
+    let journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: pausedGrant.journalPolicy.maxBytes });
+    assert.equal(journal.budgetWindow.attempts, 1);
+    assert.equal(journal.grantRef, pausedGrant.grantRef);
+
+    const revokedGrant = makeGrant({ revoked: true });
+    const revoked = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant: revokedGrant, plan: candidatePlan({ calendar: true }), runId: "revoked-run", now: NOW + 2, epoch: "epoch-3" }));
+    assert.equal(revoked.status, "no_op");
+    assert.equal(revoked.invocationCapability, null);
+    assert.equal(revoked.providerCalls, 0);
+    journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: revokedGrant.journalPolicy.maxBytes });
+    assert.equal(journal.budgetWindow.attempts, 1);
+    assert.equal(journal.grantRef, revokedGrant.grantRef);
+  }, { grant: activeGrant });
+});
+
+test("active write lease defers rather than inferring abandonment", async (t) => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), overrides: { worldStateSafety: safety({ writeLeasePresent: true }) } }));
     assert.equal(result.effectivePlan.units.find((entry) => entry.unitId === "calendar:grouped").disposition, "deferred");
     assert.equal(result.invocationCapability, null);
   });
@@ -356,26 +389,11 @@ test("duplicate/manual/scheduled contenders admit one winner and make losers dis
   await withScheduler(t, async ({ journalPath, grant }) => {
     const first = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "winner" }));
     assert.equal(first.status, "admitted");
-
-    const duplicate = reconcileScheduledAcquisitionTick(reconcileArgs({
-      journalPath,
-      grant,
-      plan: candidatePlan({ calendar: true }),
-      runId: "duplicate",
-      priorLiveness: { state: "active", runId: "winner" },
-    }));
+    const duplicate = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "duplicate", priorLiveness: { state: "active", runId: "winner" } }));
     assert.equal(duplicate.status, "no_op");
     assert.equal(duplicate.reason, "scheduler_invocation_active");
     assert.equal(duplicate.invocationCapability, null);
-
-    const manual = reconcileScheduledAcquisitionTick(reconcileArgs({
-      journalPath,
-      grant,
-      plan: candidatePlan({ calendar: true }),
-      runId: "manual",
-      priorLiveness: { state: "active", runId: "winner" },
-      wake: { kind: "manual", missedTickCount: 0 },
-    }));
+    const manual = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "manual", priorLiveness: { state: "active", runId: "winner" }, wake: { kind: "manual", missedTickCount: 0 } }));
     assert.equal(manual.invocationCapability, null);
     releaseIfAdmitted(first);
   });
@@ -405,14 +423,7 @@ test("forward wall-clock jump permits one current reconciliation; backward jump 
 test("8h sleep 3d shutdown and huge missed backlog always collapse to one current reconciliation", async (t) => {
   for (const [index, missed] of [32, 288, 10_000_000].entries()) {
     await withScheduler(t, async ({ journalPath, grant }) => {
-      const result = reconcileScheduledAcquisitionTick(reconcileArgs({
-        journalPath,
-        grant,
-        plan: candidatePlan(),
-        runId: `resume-${index}`,
-        now: NOW + index,
-        wake: { kind: "resume", missedTickCount: missed },
-      }));
+      const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan(), runId: `resume-${index}`, now: NOW + index, wake: { kind: "resume", missedTickCount: missed } }));
       assert.equal(result.status, "no_op");
       assert.equal(result.wake.missedTickCount, missed);
       assert.equal(result.missedRunsReplayed, 0);
@@ -428,6 +439,24 @@ test("corrupt nextEligible/backoff accounting fails closed rather than becoming 
     const result = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }) }));
     assert.equal(result.status, "recovery_required");
     assert.equal(result.invocationCapability, null);
+  });
+});
+
+test("candidate-plan strings and aggregate canonical bytes are bounded before admission", async (t) => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const oversizedString = candidatePlan({ calendar: true });
+    oversizedString.evidence.note = "x".repeat(4_097);
+    assert.throws(
+      () => reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: oversizedString, runId: "oversized-string" })),
+      (error) => error.code === "candidate_plan_invalid",
+    );
+
+    const oversizedAggregate = candidatePlan({ calendar: true });
+    oversizedAggregate.evidence.bulk = Array.from({ length: 450 }, (_, index) => `${index}:` + "x".repeat(300));
+    assert.throws(
+      () => reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: oversizedAggregate, runId: "oversized-aggregate" })),
+      (error) => error.code === "candidate_plan_invalid",
+    );
   });
 });
 
