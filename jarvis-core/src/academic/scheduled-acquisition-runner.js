@@ -1,3 +1,4 @@
+import { canonicalJson } from "../canonical.js";
 import {
   consumeScheduledAcquisitionInvocationCapability,
 } from "./scheduled-acquisition-admission.js";
@@ -11,6 +12,7 @@ import {
 import { SCHEDULED_ACQUISITION_POLICY_VERSION } from "./scheduled-acquisition-grant.js";
 
 export const SCHEDULED_ACQUISITION_RUNNER_VERSION = "scheduled-acquisition-one-cycle-runner-v1";
+export const SCHEDULED_ACQUISITION_SUCCESSOR_PROOF_VERSION = "scheduled-acquisition-successor-proof-v1";
 
 const INPUT_KEYS = Object.freeze([
   "reconciliation",
@@ -30,6 +32,7 @@ const OUTCOME_KEYS = Object.freeze([
   "status",
   "failureCategory",
   "finalStateBinding",
+  "successorProof",
   "retryNotBeforeUnix",
   "artifactRefs",
   "providerCalls",
@@ -40,9 +43,19 @@ const OUTCOME_KEYS = Object.freeze([
   "notificationAttempted",
   "semanticEmailAttempted",
 ]);
+const SUCCESSOR_PROOF_KEYS = Object.freeze([
+  "version",
+  "schedulerRunId",
+  "candidatePlanDigest",
+  "effectivePlanDigest",
+  "initialStateBinding",
+  "finalStateBinding",
+]);
 const STATE_BINDING_KEYS = Object.freeze(["replayDigest", "durableFingerprint"]);
 const DIGEST = /^[a-f0-9]{64}$/;
 const outcomeCategorySet = new Set(SCHEDULED_ACQUISITION_OUTCOME_CATEGORIES);
+const activeExecutionContexts = new WeakMap();
+const verifiedSuccessorProofs = new WeakSet();
 
 export class ScheduledAcquisitionRunnerError extends Error {
   constructor(message, code = "scheduled_acquisition_runner_invalid", cause = undefined) {
@@ -50,6 +63,37 @@ export class ScheduledAcquisitionRunnerError extends Error {
     this.name = "ScheduledAcquisitionRunnerError";
     this.code = code;
   }
+}
+
+export function verifyScheduledAcquisitionSyntheticSuccessor({
+  executionContract,
+  suppliedFinalStateBinding,
+  observedFinalStateBinding,
+} = {}) {
+  const context = executionContract && typeof executionContract === "object"
+    ? activeExecutionContexts.get(executionContract)
+    : null;
+  if (!context) {
+    throw runnerError("Successor verification requires the active locally-admitted execution contract", "scheduler_successor_verification_invalid");
+  }
+  const supplied = normalizeStateBinding(suppliedFinalStateBinding);
+  const observed = normalizeStateBinding(observedFinalStateBinding);
+  if (canonicalJson(supplied) !== canonicalJson(observed)) {
+    throw runnerError("Supplied successor does not match independently observed successor", "scheduler_successor_verification_mismatch");
+  }
+  if (canonicalJson(observed) === canonicalJson(context.initialStateBinding)) {
+    throw runnerError("Completed acquisition cannot claim an unchanged successor", "scheduler_successor_unchanged");
+  }
+  const proof = Object.freeze({
+    version: SCHEDULED_ACQUISITION_SUCCESSOR_PROOF_VERSION,
+    schedulerRunId: context.schedulerRunId,
+    candidatePlanDigest: context.candidatePlanDigest,
+    effectivePlanDigest: context.effectivePlanDigest,
+    initialStateBinding: context.initialStateBinding,
+    finalStateBinding: observed,
+  });
+  verifiedSuccessorProofs.add(proof);
+  return proof;
 }
 
 export async function runScheduledAcquisitionOneCycle(input = {}) {
@@ -80,6 +124,7 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
   }
   requireUnix(wallNowUnix, "wallNowUnix");
   requireMonotonic(monotonicNowMs, "monotonicNowMs");
+  const initialBinding = normalizeStateBinding(initialStateBinding);
 
   const runId = reconciliation.schedulerRunId;
   const lease = reconciliation.singleFlightLease;
@@ -106,7 +151,7 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
       accounts,
       candidatePlanDigest: reconciliation.candidatePlanDigest,
       effectivePlanDigest: reconciliation.effectivePlanDigest,
-      initialStateBinding,
+      initialStateBinding: initialBinding,
       policyIdentity,
       backoffPolicyVersion: SCHEDULED_ACQUISITION_BACKOFF_POLICY_VERSION,
       wallNowUnix,
@@ -116,20 +161,34 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
     return recoveryEnvelope({ runId, reason: safeReason(cause?.code, "invocation_capability_invalid"), executorCalls: 0, leaseReleased: false });
   }
 
+  activeExecutionContexts.set(executionContract, Object.freeze({
+    schedulerRunId: runId,
+    candidatePlanDigest: reconciliation.candidatePlanDigest,
+    effectivePlanDigest: reconciliation.effectivePlanDigest,
+    initialStateBinding: initialBinding,
+  }));
+
   let rawOutcome;
   let executorCalls = 0;
   try {
     executorCalls += 1;
     rawOutcome = await executeSyntheticCycle(executionContract);
   } catch {
-    rawOutcome = syntheticFailure("unknown", initialStateBinding);
+    rawOutcome = syntheticFailure("unknown", initialBinding);
+  } finally {
+    activeExecutionContexts.delete(executionContract);
   }
 
   let outcome;
   try {
-    outcome = normalizeSyntheticOutcome(rawOutcome, initialStateBinding);
+    outcome = normalizeSyntheticOutcome(rawOutcome, {
+      initialStateBinding: initialBinding,
+      schedulerRunId: runId,
+      candidatePlanDigest: reconciliation.candidatePlanDigest,
+      effectivePlanDigest: reconciliation.effectivePlanDigest,
+    });
   } catch {
-    outcome = syntheticFailure("malformed_result", initialStateBinding);
+    outcome = syntheticFailure("malformed_result", initialBinding);
   }
 
   const outcomeCategory = outcome.status === "completed" ? "completed"
@@ -180,17 +239,20 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
   });
 }
 
-function normalizeSyntheticOutcome(value, initialStateBinding) {
+function normalizeSyntheticOutcome(value, context) {
   if (!isPlainObject(value) || !hasExactKeys(value, OUTCOME_KEYS)) throw runnerError("Synthetic one-cycle result has an invalid closed shape");
   if (!["completed", "failed", "recovery_required"].includes(value.status)) throw runnerError("Synthetic one-cycle status is invalid");
   if (value.status === "completed" && value.failureCategory !== null) throw runnerError("Completed synthetic result cannot carry a failure category");
   if (value.status === "failed" && !outcomeCategorySet.has(value.failureCategory)) throw runnerError("Synthetic failure category is outside the closed domain");
   if (value.status === "recovery_required" && value.failureCategory !== "recovery_required") throw runnerError("Recovery-required synthetic result is malformed");
   if (value.failureCategory === "completed") throw runnerError("Failure category cannot be completed");
-  const finalStateBinding = value.finalStateBinding === null
-    ? null
-    : normalizeStateBinding(value.finalStateBinding);
-  if (value.status === "completed" && finalStateBinding === null) throw runnerError("Completed synthetic result must bind final World State");
+  const finalStateBinding = value.finalStateBinding === null ? null : normalizeStateBinding(value.finalStateBinding);
+  if (value.status === "completed") {
+    if (finalStateBinding === null) throw runnerError("Completed synthetic result must bind final World State");
+    verifySuccessorProof(value.successorProof, { ...context, finalStateBinding });
+  } else if (value.successorProof !== null) {
+    throw runnerError("Non-completed synthetic result cannot carry successor authority");
+  }
   if (value.retryNotBeforeUnix !== null) requireUnix(value.retryNotBeforeUnix, "retryNotBeforeUnix");
   if (!Array.isArray(value.artifactRefs) || value.artifactRefs.length > 16
     || value.artifactRefs.some((ref) => typeof ref !== "string" || !/^sha256:[a-f0-9]{64}$/.test(ref))) {
@@ -207,10 +269,24 @@ function normalizeSyntheticOutcome(value, initialStateBinding) {
   return Object.freeze({
     status: value.status,
     failureCategory: value.failureCategory,
-    finalStateBinding: finalStateBinding ?? normalizeStateBinding(initialStateBinding),
+    finalStateBinding: finalStateBinding ?? context.initialStateBinding,
     retryNotBeforeUnix: value.retryNotBeforeUnix,
     artifactRefs: Object.freeze([...value.artifactRefs]),
   });
+}
+
+function verifySuccessorProof(proof, context) {
+  if (!isPlainObject(proof) || !hasExactKeys(proof, SUCCESSOR_PROOF_KEYS)
+    || !verifiedSuccessorProofs.has(proof)
+    || proof.version !== SCHEDULED_ACQUISITION_SUCCESSOR_PROOF_VERSION
+    || proof.schedulerRunId !== context.schedulerRunId
+    || proof.candidatePlanDigest !== context.candidatePlanDigest
+    || proof.effectivePlanDigest !== context.effectivePlanDigest
+    || canonicalJson(proof.initialStateBinding) !== canonicalJson(context.initialStateBinding)
+    || canonicalJson(proof.finalStateBinding) !== canonicalJson(context.finalStateBinding)
+    || canonicalJson(context.finalStateBinding) === canonicalJson(context.initialStateBinding)) {
+    throw runnerError("Completed synthetic successor is not independently verified", "scheduler_successor_verification_invalid");
+  }
 }
 
 function syntheticFailure(failureCategory, initialStateBinding) {
@@ -218,6 +294,7 @@ function syntheticFailure(failureCategory, initialStateBinding) {
     status: failureCategory === "recovery_required" ? "recovery_required" : "failed",
     failureCategory,
     finalStateBinding: normalizeStateBinding(initialStateBinding),
+    successorProof: null,
     retryNotBeforeUnix: null,
     artifactRefs: Object.freeze([]),
   });
