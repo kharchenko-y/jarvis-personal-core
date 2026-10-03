@@ -288,7 +288,7 @@ test("candidate/effective/state/account substitutions invalidate capability befo
         grant: recurringGrant,
         recoveryEvidenceDigest: String(index + 1).padStart(64, "0"),
         unitIds: [UNIT],
-        nowUnix: NOW + index + 1,
+        nowUnix: NOW,
       });
     }
   });
