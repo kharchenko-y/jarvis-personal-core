@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { sha256 } from "../src/canonical.js";
 import {
   createScheduledAcquisitionGrant,
   scheduledAcquisitionUnitDescriptor,
@@ -14,14 +15,17 @@ import {
   completeScheduledAcquisitionRun,
   initializeScheduledAcquisitionJournal,
   inspectScheduledAcquisitionBudget,
+  inspectScheduledAcquisitionMutationLock,
   inspectScheduledAcquisitionUnitState,
   markScheduledAcquisitionRunStarted,
   readScheduledAcquisitionJournal,
   recordScheduledAcquisitionNoopReceipt,
   recordScheduledAcquisitionRecovery,
+  recoverScheduledAcquisitionMutationLock,
   releaseScheduledAcquisitionSingleFlight,
   reserveScheduledAcquisitionRun,
   stableJitterSeconds,
+  SCHEDULED_ACQUISITION_MUTATION_LOCK_VERSION,
 } from "../src/academic/scheduled-acquisition-journal.js";
 
 const NOW = 1_800_000_000;
@@ -30,6 +34,7 @@ const DURABLE = "b".repeat(64);
 const CANDIDATE = "c".repeat(64);
 const EFFECTIVE = "d".repeat(64);
 const UNIT = "calendar:grouped";
+const SECOND_UNIT = "gmail:health_receipts";
 
 function makeGrant(overrides = {}) {
   const admittedUnits = overrides.admittedUnits || [UNIT];
@@ -93,18 +98,31 @@ async function withJournal(t, fn, grant = makeGrant()) {
   await fn({ dir, journalPath, grant });
 }
 
-function reserve(journalPath, grant, runId, nowUnix = NOW) {
+function reserve(journalPath, grant, runId, nowUnix = NOW, unitIds = [UNIT]) {
   return reserveScheduledAcquisitionRun({
     journalPath,
     grant,
     runId,
     runtimeEpoch: "epoch-1",
-    unitIds: [UNIT],
+    unitIds,
     candidatePlanDigest: CANDIDATE,
     effectivePlanDigest: EFFECTIVE,
     initialStateBinding: stateBinding(),
     nowUnix,
   });
+}
+
+function recoveryArgs({ journalPath, grant, recoveryKind, runIds = [], unitIds = [UNIT], nowUnix = NOW + 20 }) {
+  return {
+    journalPath,
+    grant,
+    recoveryKind,
+    recoveryEvidenceDigest: "e".repeat(64),
+    operatorStateDigest: "f".repeat(64),
+    runIds,
+    unitIds,
+    nowUnix,
+  };
 }
 
 test("journal is isolated, identity-bound and restart-readable", async (t) => {
@@ -218,7 +236,7 @@ test("TTL/due state cannot bypass persisted backoff and rate-limit lower bounds"
   });
 });
 
-test("authentication and recovery categories park the unit until explicit recovery", async (t) => {
+test("authentication parking requires explicit reauthorization evidence, not a generic digest", async (t) => {
   await withJournal(t, async ({ journalPath, grant }) => {
     reserve(journalPath, grant, "run-auth");
     completeScheduledAcquisitionRun({
@@ -232,16 +250,79 @@ test("authentication and recovery categories park the unit until explicit recove
     let journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(inspectScheduledAcquisitionUnitState({ journal, unitId: UNIT, nowUnix: NOW + 10 }).disposition, "authentication_required");
 
-    recordScheduledAcquisitionRecovery({
-      journalPath,
-      grant,
-      recoveryEvidenceDigest: "e".repeat(64),
-      unitIds: [UNIT],
-      nowUnix: NOW + 20,
-    });
+    assert.throws(
+      () => recordScheduledAcquisitionRecovery({
+        journalPath,
+        grant,
+        recoveryEvidenceDigest: "e".repeat(64),
+        unitIds: [UNIT],
+        nowUnix: NOW + 20,
+      }),
+      (error) => error.code === "scheduled_acquisition_recovery_invalid",
+    );
+    journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.equal(journal.units[UNIT].authenticationRequired, true);
+
+    recordScheduledAcquisitionRecovery(recoveryArgs({ journalPath, grant, recoveryKind: "authentication_reauthorized" }));
     journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(inspectScheduledAcquisitionUnitState({ journal, unitId: UNIT, nowUnix: NOW + 20 }).disposition, "eligible");
+    assert.match(journal.units[UNIT].lastRecoveryRef, /^sha256:[a-f0-9]{64}$/);
   });
+});
+
+test("permission parking also requires explicit reviewed reauthorization kind", async (t) => {
+  await withJournal(t, async ({ journalPath, grant }) => {
+    reserve(journalPath, grant, "run-permission");
+    completeScheduledAcquisitionRun({ journalPath, grant, runId: "run-permission", outcomeCategory: "permission_denied", finalStateBinding: stateBinding(), nowUnix: NOW });
+    let journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.equal(journal.units[UNIT].authorizationBlocked, true);
+    assert.throws(
+      () => recordScheduledAcquisitionRecovery(recoveryArgs({ journalPath, grant, recoveryKind: "authentication_reauthorized" })),
+      (error) => error.code === "scheduled_acquisition_recovery_state_mismatch",
+    );
+    journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.equal(journal.units[UNIT].authorizationBlocked, true);
+    recordScheduledAcquisitionRecovery(recoveryArgs({ journalPath, grant, recoveryKind: "permission_reauthorized" }));
+    journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.equal(journal.units[UNIT].authorizationBlocked, false);
+  });
+});
+
+test("partial or empty recovery evidence cannot resolve a multi-unit uncertain run", async (t) => {
+  const grant = makeGrant({ admittedUnits: [UNIT, SECOND_UNIT] });
+  await withJournal(t, async ({ journalPath }) => {
+    reserve(journalPath, grant, "multi-run", NOW, [UNIT, SECOND_UNIT]);
+    for (const [runIds, unitIds] of [
+      [[], [UNIT, SECOND_UNIT]],
+      [["multi-run"], []],
+      [["multi-run"], [UNIT]],
+    ]) {
+      assert.throws(
+        () => recordScheduledAcquisitionRecovery(recoveryArgs({
+          journalPath,
+          grant,
+          recoveryKind: "uncertain_run_reconciled",
+          runIds,
+          unitIds,
+        })),
+        (error) => error.code === "scheduled_acquisition_recovery_scope_mismatch",
+      );
+      const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+      assert.equal(journal.runs[0].state, "reserved");
+    }
+
+    recordScheduledAcquisitionRecovery(recoveryArgs({
+      journalPath,
+      grant,
+      recoveryKind: "uncertain_run_reconciled",
+      runIds: ["multi-run"],
+      unitIds: [UNIT, SECOND_UNIT],
+    }));
+    const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.equal(journal.runs[0].state, "completed");
+    assert.equal(journal.runs[0].uncertain, true);
+    assert.equal(journal.runs[0].outcomeCategory, "unknown");
+  }, grant);
 });
 
 test("per-unit and rolling budgets fail closed and survive restart", async (t) => {
@@ -275,34 +356,15 @@ test("corrupt or unexpectedly missing accounting state never resets authority", 
 
 test("scheduler single-flight admits one winner, defers known active and fails closed on ambiguity", async (t) => {
   await withJournal(t, async ({ journalPath }) => {
-    const first = acquireScheduledAcquisitionSingleFlight({
-      journalPath,
-      runId: "run-1",
-      runtimeEpoch: "epoch-1",
-      nowUnix: NOW,
-    });
+    const first = acquireScheduledAcquisitionSingleFlight({ journalPath, runId: "run-1", runtimeEpoch: "epoch-1", nowUnix: NOW });
     assert.equal(first.acquired, true);
-
-    const active = acquireScheduledAcquisitionSingleFlight({
-      journalPath,
-      runId: "run-2",
-      runtimeEpoch: "epoch-1",
-      nowUnix: NOW,
-      priorLiveness: { state: "active", runId: "run-1" },
-    });
+    const active = acquireScheduledAcquisitionSingleFlight({ journalPath, runId: "run-2", runtimeEpoch: "epoch-1", nowUnix: NOW, priorLiveness: { state: "active", runId: "run-1" } });
     assert.equal(active.acquired, false);
     assert.equal(active.reason, "scheduler_invocation_active");
     assert.equal(active.recoveryRequired, false);
-
-    const ambiguous = acquireScheduledAcquisitionSingleFlight({
-      journalPath,
-      runId: "run-3",
-      runtimeEpoch: "epoch-2",
-      nowUnix: NOW,
-    });
+    const ambiguous = acquireScheduledAcquisitionSingleFlight({ journalPath, runId: "run-3", runtimeEpoch: "epoch-2", nowUnix: NOW });
     assert.equal(ambiguous.acquired, false);
     assert.equal(ambiguous.recoveryRequired, true);
-
     assert.equal(releaseScheduledAcquisitionSingleFlight(first.lease).released, true);
   });
 });
@@ -320,6 +382,58 @@ test("explicit recovered liveness can clear scheduler-owned residue but never by
     });
     assert.equal(recovered.acquired, true);
     releaseScheduledAcquisitionSingleFlight(recovered.lease);
+  });
+});
+
+test("journal mutation-lock crash residue requires exact liveness recovery and is never age-reclaimed", async (t) => {
+  await withJournal(t, async ({ journalPath, grant }) => {
+    const mutationId = "mutation.crashed";
+    const lockPath = `${journalPath}.write-lock`;
+    fs.writeFileSync(lockPath, JSON.stringify({
+      version: SCHEDULED_ACQUISITION_MUTATION_LOCK_VERSION,
+      journalPathHash: sha256(path.resolve(journalPath)),
+      mutationId,
+    }) + "\n");
+
+    assert.equal(inspectScheduledAcquisitionMutationLock({ journalPath }).mutationId, mutationId);
+    assert.throws(
+      () => recordScheduledAcquisitionNoopReceipt({
+        journalPath,
+        grant,
+        runId: "blocked-mutation",
+        candidatePlanDigest: CANDIDATE,
+        effectivePlanDigest: EFFECTIVE,
+        reason: "all_sources_fresh",
+        nowUnix: NOW + 86_400,
+      }),
+      (error) => error.code === "scheduled_acquisition_journal_mutation_liveness_ambiguous",
+    );
+    assert.equal(fs.existsSync(lockPath), true);
+
+    const active = recoverScheduledAcquisitionMutationLock({
+      journalPath,
+      maxBytes: grant.journalPolicy.maxBytes,
+      priorLiveness: { state: "active", mutationId },
+    });
+    assert.equal(active.recovered, false);
+    assert.equal(active.recoveryRequired, false);
+    assert.equal(fs.existsSync(lockPath), true);
+
+    const mismatched = recoverScheduledAcquisitionMutationLock({
+      journalPath,
+      maxBytes: grant.journalPolicy.maxBytes,
+      priorLiveness: { state: "recovered", mutationId: "mutation.other" },
+    });
+    assert.equal(mismatched.recoveryRequired, true);
+    assert.equal(fs.existsSync(lockPath), true);
+
+    const recovered = recoverScheduledAcquisitionMutationLock({
+      journalPath,
+      maxBytes: grant.journalPolicy.maxBytes,
+      priorLiveness: { state: "recovered", mutationId },
+    });
+    assert.equal(recovered.recovered, true);
+    assert.equal(fs.existsSync(lockPath), false);
   });
 });
 
