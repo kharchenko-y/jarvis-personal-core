@@ -17,6 +17,8 @@ export const SCHEDULED_ACQUISITION_TRANSIENT_BACKOFF_SECONDS = Object.freeze([
   2 * 60 * 60,
   6 * 60 * 60,
 ]);
+export const SCHEDULED_ACQUISITION_RECOVERY_VERSION = "scheduled-acquisition-recovery-v1";
+export const SCHEDULED_ACQUISITION_MUTATION_LOCK_VERSION = "scheduled-acquisition-journal-mutation-lock-v1";
 
 export const SCHEDULED_ACQUISITION_OUTCOME_CATEGORIES = Object.freeze([
   "completed",
@@ -30,12 +32,19 @@ export const SCHEDULED_ACQUISITION_OUTCOME_CATEGORIES = Object.freeze([
   "unknown",
 ]);
 
+const RECOVERY_KINDS = new Set([
+  "uncertain_run_reconciled",
+  "world_state_recovered",
+  "authentication_reauthorized",
+  "permission_reauthorized",
+]);
 const JOURNAL_KEYS = Object.freeze([
   "version",
   "installationId",
   "databaseIdentity",
   "policyIdentity",
   "grantRef",
+  "grantAccountingRef",
   "createdAtUnix",
   "updatedAtUnix",
   "lastWallUnix",
@@ -62,6 +71,7 @@ const UNIT_STATE_KEYS = Object.freeze([
   "recoveryRequired",
   "lastOutcome",
   "lastCompletedAtUnix",
+  "lastRecoveryRef",
 ]);
 const RUN_KEYS = Object.freeze([
   "runId",
@@ -92,10 +102,12 @@ const RECEIPT_KEYS = Object.freeze([
   "effectivePlanDigest",
   "nextEligibleAtUnix",
 ]);
-const LOCK_KEYS = Object.freeze(["version", "journalPathHash", "runId", "runtimeEpoch", "acquiredAtUnix"]);
+const SCHEDULER_LOCK_KEYS = Object.freeze(["version", "journalPathHash", "runId", "runtimeEpoch", "acquiredAtUnix"]);
+const MUTATION_LOCK_KEYS = Object.freeze(["version", "journalPathHash", "mutationId"]);
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const ARTIFACT_REF = /^sha256:[a-f0-9]{64}$/;
+const GRANT_ACCOUNTING_REF = /^sacct\.[a-f0-9]{32}$/;
 const activeLeases = new WeakSet();
 const outcomeSet = new Set(SCHEDULED_ACQUISITION_OUTCOME_CATEGORIES);
 const unitSet = new Set(SCHEDULED_ACQUISITION_UNIT_ORDER);
@@ -108,12 +120,31 @@ export class ScheduledAcquisitionJournalError extends Error {
   }
 }
 
+export function scheduledAcquisitionGrantAccountingRef(grant) {
+  const value = validateScheduledAcquisitionGrant(grant);
+  const {
+    version: grantVersion,
+    grantRef: _grantRef,
+    activeFromUnix: _activeFromUnix,
+    expiresAtUnix: _expiresAtUnix,
+    paused: _paused,
+    revoked: _revoked,
+    ...stable
+  } = value;
+  return `sacct.${sha256({
+    version: "scheduled-acquisition-grant-accounting-v1",
+    grantVersion,
+    ...stable,
+  }).slice(0, 32)}`;
+}
+
 export function initializeScheduledAcquisitionJournal({
   journalPath,
   installationId,
   databaseIdentity,
   policyIdentity,
   grantRef,
+  grantAccountingRef = grantRef,
   nowUnix,
   runtimeEpoch,
   maxBytes,
@@ -123,6 +154,7 @@ export function initializeScheduledAcquisitionJournal({
   requireIdentifier(databaseIdentity, "databaseIdentity");
   requireIdentifier(policyIdentity, "policyIdentity");
   requireGrantRef(grantRef);
+  requireGrantAccountingRef(grantAccountingRef, { allowLegacyGrantRef: true });
   requireIdentifier(runtimeEpoch, "runtimeEpoch");
   requireUnix(nowUnix, "nowUnix");
   requireBoundedInteger(maxBytes, 16_384, 16 * 1024 * 1024, "maxBytes");
@@ -130,7 +162,7 @@ export function initializeScheduledAcquisitionJournal({
 
   if (fs.existsSync(target)) {
     const journal = readScheduledAcquisitionJournal({ journalPath: target, maxBytes });
-    assertJournalIdentity(journal, { installationId, databaseIdentity, policyIdentity, grantRef });
+    assertJournalIdentity(journal, { installationId, databaseIdentity, policyIdentity, grantRef, grantAccountingRef });
     return journal;
   }
 
@@ -142,6 +174,7 @@ export function initializeScheduledAcquisitionJournal({
     databaseIdentity,
     policyIdentity,
     grantRef,
+    grantAccountingRef,
     createdAtUnix: nowUnix,
     updatedAtUnix: nowUnix,
     lastWallUnix: nowUnix,
@@ -175,8 +208,11 @@ export function readScheduledAcquisitionJournal({ journalPath, maxBytes } = {}) 
     throw new ScheduledAcquisitionJournalError("Scheduler journal cannot be read", "scheduled_acquisition_journal_unavailable", cause);
   }
   let value;
-  try { value = JSON.parse(raw); }
-  catch (cause) { throw new ScheduledAcquisitionJournalError("Scheduler journal JSON is corrupt", "scheduled_acquisition_journal_corrupt", cause); }
+  try {
+    value = JSON.parse(raw);
+  } catch (cause) {
+    throw new ScheduledAcquisitionJournalError("Scheduler journal JSON is corrupt", "scheduled_acquisition_journal_corrupt", cause);
+  }
   return validateJournal(value, maxBytes);
 }
 
@@ -218,7 +254,7 @@ export function acquireScheduledAcquisitionSingleFlight({
   }
 
   const existing = readSchedulerLock(lockPath, target);
-  const liveness = normalizePriorLiveness(priorLiveness, existing);
+  const liveness = normalizePriorLiveness(priorLiveness, existing, "runId");
   if (liveness.state === "active") {
     return Object.freeze({ acquired: false, reason: "scheduler_invocation_active", recoveryRequired: false, lease: null });
   }
@@ -246,6 +282,66 @@ export function releaseScheduledAcquisitionSingleFlight(lease) {
   removeExactSchedulerLock(lease.lockPath, current);
   activeLeases.delete(lease);
   return Object.freeze({ released: true, runId: lease.runId });
+}
+
+export function inspectScheduledAcquisitionMutationLock({ journalPath } = {}) {
+  const target = normalizeAbsolutePath(journalPath);
+  const lockPath = mutationLockPath(target);
+  if (!fs.existsSync(lockPath)) return null;
+  return readMutationLock(lockPath, target);
+}
+
+export function recoverScheduledAcquisitionMutationLock({
+  journalPath,
+  maxBytes,
+  priorLiveness,
+} = {}) {
+  const target = normalizeAbsolutePath(journalPath);
+  requireBoundedInteger(maxBytes, 16_384, 16 * 1024 * 1024, "maxBytes");
+  const lockPath = mutationLockPath(target);
+  if (!fs.existsSync(lockPath)) {
+    return Object.freeze({ recovered: false, recoveryRequired: false, reason: "journal_mutation_lock_absent" });
+  }
+  const existing = readMutationLock(lockPath, target);
+  const liveness = normalizePriorLiveness(priorLiveness, existing, "mutationId");
+  if (liveness.state === "active") {
+    return Object.freeze({ recovered: false, recoveryRequired: false, reason: "journal_mutation_active" });
+  }
+  if (liveness.state !== "recovered") {
+    return Object.freeze({ recovered: false, recoveryRequired: true, reason: "journal_mutation_liveness_ambiguous" });
+  }
+  readScheduledAcquisitionJournal({ journalPath: target, maxBytes });
+  removeExactMutationLock(lockPath, target, existing);
+  return Object.freeze({ recovered: true, recoveryRequired: false, reason: null, mutationId: existing.mutationId });
+}
+
+export function transitionScheduledAcquisitionJournalGrant({
+  journalPath,
+  previousGrantRef,
+  nextGrant,
+  nowUnix,
+} = {}) {
+  const validatedGrant = validateScheduledAcquisitionGrant(nextGrant);
+  requireGrantRef(previousGrantRef);
+  requireUnix(nowUnix, "nowUnix");
+  const nextAccountingRef = scheduledAcquisitionGrantAccountingRef(validatedGrant);
+  return mutateJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes }, (journal) => {
+    assertWallClockMonotonic(journal, nowUnix);
+    if (journal.grantRef !== previousGrantRef || journal.grantAccountingRef !== nextAccountingRef
+      || journal.installationId !== validatedGrant.installationId
+      || journal.databaseIdentity !== validatedGrant.databaseIdentity
+      || journal.policyIdentity !== validatedGrant.policyIdentity) {
+      throw journalError("Scheduler grant transition does not preserve accounting identity", "scheduled_acquisition_grant_transition_invalid");
+    }
+    const next = clone(journal);
+    next.grantRef = validatedGrant.grantRef;
+    next.updatedAtUnix = nowUnix;
+    next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
+    return {
+      journal: next,
+      result: Object.freeze({ transitioned: true, previousGrantRef, grantRef: validatedGrant.grantRef, grantAccountingRef: nextAccountingRef }),
+    };
+  });
 }
 
 export function inspectScheduledAcquisitionUnitState({ journal, unitId, nowUnix } = {}) {
@@ -331,9 +427,7 @@ export function reserveScheduledAcquisitionRun({
     }
     let next = rollBudgetWindow(journal, validatedGrant, nowUnix);
     const budgetCheck = inspectScheduledAcquisitionBudget({ journal: next, grant: validatedGrant, unitIds: selected, nowUnix });
-    if (!budgetCheck.allowed) {
-      throw journalError("Scheduler acquisition budget is exhausted", "scheduler_budget_exhausted");
-    }
+    if (!budgetCheck.allowed) throw journalError("Scheduler acquisition budget is exhausted", "scheduler_budget_exhausted");
     next = clone(next);
     const required = budgetCheck.required;
     next.budgetWindow.attempts += required.attempts;
@@ -419,13 +513,15 @@ export function completeScheduledAcquisitionRun({
     run.finalStateBinding = finalBinding;
     run.artifactRefs = refs;
     run.uncertain = false;
-    for (const unitId of run.unitIds) applyUnitOutcome(next.units[unitId], {
-      unitId,
-      grantRef: validatedGrant.grantRef,
-      outcomeCategory,
-      nowUnix,
-      retryNotBeforeUnix,
-    });
+    for (const unitId of run.unitIds) {
+      applyUnitOutcome(next.units[unitId], {
+        unitId,
+        grantRef: validatedGrant.grantRef,
+        outcomeCategory,
+        nowUnix,
+        retryNotBeforeUnix,
+      });
+    }
     next.updatedAtUnix = nowUnix;
     next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
     compactJournal(next, validatedGrant.journalPolicy);
@@ -474,37 +570,99 @@ export function recordScheduledAcquisitionNoopReceipt({
 export function recordScheduledAcquisitionRecovery({
   journalPath,
   grant,
+  recoveryKind,
   recoveryEvidenceDigest,
+  operatorStateDigest,
+  runIds,
   unitIds,
   nowUnix,
 } = {}) {
   const validatedGrant = validateScheduledAcquisitionGrant(grant);
+  if (!RECOVERY_KINDS.has(recoveryKind)) throw journalError("Scheduler recovery kind is outside the closed domain", "scheduled_acquisition_recovery_invalid");
   requireDigest(recoveryEvidenceDigest, "recoveryEvidenceDigest");
+  requireDigest(operatorStateDigest, "operatorStateDigest");
   const selected = normalizeUnitIds(unitIds);
+  if (selected.length === 0) throw journalError("Scheduler recovery must cover at least one acquisition unit", "scheduled_acquisition_recovery_scope_mismatch");
+  const requestedRunIds = normalizeRunIds(runIds);
   requireUnix(nowUnix, "nowUnix");
+
   return mutateJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes }, (journal) => {
     assertJournalIdentity(journal, validatedGrant);
     assertWallClockMonotonic(journal, nowUnix);
     const next = clone(journal);
-    for (const run of next.runs) {
-      if (run.state === "reserved" || run.state === "started") {
+    const unresolved = next.runs.filter((run) => run.state === "reserved" || run.state === "started");
+    const unresolvedRunIds = sortIdentifiers(unresolved.map((run) => run.runId));
+    let affectedUnits = selected;
+
+    if (recoveryKind === "uncertain_run_reconciled") {
+      if (unresolved.length === 0 || canonicalJson(requestedRunIds) !== canonicalJson(unresolvedRunIds)) {
+        throw journalError("Recovery evidence does not bind the exact unresolved scheduler runs", "scheduled_acquisition_recovery_scope_mismatch");
+      }
+      affectedUnits = normalizeUnitIds([...new Set(unresolved.flatMap((run) => run.unitIds))]);
+      if (canonicalJson(selected) !== canonicalJson(affectedUnits)) {
+        throw journalError("Recovery evidence does not cover every unit in the unresolved run set", "scheduled_acquisition_recovery_scope_mismatch");
+      }
+    } else if (requestedRunIds.length !== 0) {
+      throw journalError("Unit-state recovery cannot claim unresolved scheduler runs", "scheduled_acquisition_recovery_scope_mismatch");
+    }
+
+    const recoveryRef = `sha256:${sha256({
+      version: SCHEDULED_ACQUISITION_RECOVERY_VERSION,
+      recoveryKind,
+      recoveryEvidenceDigest,
+      operatorStateDigest,
+      grantRef: validatedGrant.grantRef,
+      runIds: requestedRunIds,
+      unitIds: selected,
+    })}`;
+
+    if (recoveryKind === "uncertain_run_reconciled") {
+      for (const run of unresolved) {
         run.state = "completed";
         run.completedAtUnix = nowUnix;
         run.outcomeCategory = "unknown";
         run.finalStateBinding = null;
-        run.artifactRefs = ["sha256:" + recoveryEvidenceDigest];
+        run.artifactRefs = [recoveryRef];
         run.uncertain = true;
       }
+      for (const unitId of affectedUnits) next.units[unitId].recoveryRequired = false;
+    } else if (recoveryKind === "world_state_recovered") {
+      for (const unitId of selected) {
+        if (next.units[unitId].recoveryRequired !== true) {
+          throw journalError("World-State recovery does not match the selected unit block", "scheduled_acquisition_recovery_state_mismatch");
+        }
+        next.units[unitId].recoveryRequired = false;
+      }
+    } else if (recoveryKind === "authentication_reauthorized") {
+      for (const unitId of selected) {
+        if (next.units[unitId].authenticationRequired !== true) {
+          throw journalError("Authentication recovery does not match the selected unit block", "scheduled_acquisition_recovery_state_mismatch");
+        }
+        next.units[unitId].authenticationRequired = false;
+      }
+    } else if (recoveryKind === "permission_reauthorized") {
+      for (const unitId of selected) {
+        if (next.units[unitId].authorizationBlocked !== true) {
+          throw journalError("Permission recovery does not match the selected unit block", "scheduled_acquisition_recovery_state_mismatch");
+        }
+        next.units[unitId].authorizationBlocked = false;
+      }
     }
-    for (const unitId of selected) {
-      next.units[unitId].authenticationRequired = false;
-      next.units[unitId].authorizationBlocked = false;
-      next.units[unitId].recoveryRequired = false;
-    }
+
+    for (const unitId of selected) next.units[unitId].lastRecoveryRef = recoveryRef;
     next.updatedAtUnix = nowUnix;
     next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
     compactJournal(next, validatedGrant.journalPolicy);
-    return { journal: next, result: Object.freeze({ recovered: true, recoveryEvidenceDigest }) };
+    return {
+      journal: next,
+      result: Object.freeze({
+        recovered: true,
+        recoveryKind,
+        recoveryRef,
+        runIds: Object.freeze([...requestedRunIds]),
+        unitIds: Object.freeze([...selected]),
+      }),
+    };
   });
 }
 
@@ -591,23 +749,53 @@ function compactJournal(journal, policy) {
 
 function mutateJournal({ journalPath, maxBytes }, mutator) {
   const target = normalizeAbsolutePath(journalPath);
-  const lockPath = `${target}.write-lock`;
-  let fd;
+  const lockPath = mutationLockPath(target);
+  const lockRecord = Object.freeze({
+    version: SCHEDULED_ACQUISITION_MUTATION_LOCK_VERSION,
+    journalPathHash: sha256(target),
+    mutationId: randomUUID(),
+  });
   try {
-    fd = fs.openSync(lockPath, "wx", 0o600);
+    fs.writeFileSync(lockPath, JSON.stringify(lockRecord) + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
   } catch (cause) {
+    if (cause?.code === "EEXIST") {
+      try { readMutationLock(lockPath, target); } catch {}
+      throw new ScheduledAcquisitionJournalError(
+        "Scheduler journal mutation liveness is unresolved",
+        "scheduled_acquisition_journal_mutation_liveness_ambiguous",
+        cause,
+      );
+    }
     throw new ScheduledAcquisitionJournalError("Scheduler journal mutation lock is unavailable", "scheduled_acquisition_journal_busy", cause);
   }
+
+  let result;
+  let failure = null;
   try {
     const current = readScheduledAcquisitionJournal({ journalPath: target, maxBytes });
     const mutation = mutator(current);
     const next = validateJournal(mutation.journal, maxBytes);
     writeJournalAtomic(target, next, maxBytes);
-    return mutation.result;
-  } finally {
-    try { if (fd !== undefined) fs.closeSync(fd); } catch {}
-    try { fs.unlinkSync(lockPath); } catch {}
+    result = mutation.result;
+  } catch (cause) {
+    failure = cause;
   }
+
+  let cleanupFailure = null;
+  try {
+    removeExactMutationLock(lockPath, target, lockRecord);
+  } catch (cause) {
+    cleanupFailure = cause;
+  }
+  if (failure) throw failure;
+  if (cleanupFailure) {
+    throw new ScheduledAcquisitionJournalError(
+      "Scheduler journal mutation completed but lock cleanup is unverified",
+      "scheduled_acquisition_journal_mutation_cleanup_failed",
+      cleanupFailure,
+    );
+  }
+  return result;
 }
 
 function validateJournal(value, maxBytes) {
@@ -618,6 +806,7 @@ function validateJournal(value, maxBytes) {
   requireIdentifier(value.databaseIdentity, "databaseIdentity");
   requireIdentifier(value.policyIdentity, "policyIdentity");
   requireGrantRef(value.grantRef);
+  requireGrantAccountingRef(value.grantAccountingRef, { allowLegacyGrantRef: true });
   requireUnix(value.createdAtUnix, "createdAtUnix");
   requireUnix(value.updatedAtUnix, "updatedAtUnix");
   requireUnix(value.lastWallUnix, "lastWallUnix");
@@ -645,9 +834,14 @@ function validateUnits(value) {
   for (const state of Object.values(value)) {
     if (!isPlainObject(state) || !hasExactKeys(state, UNIT_STATE_KEYS)) throw journalError("Scheduler unit record is corrupt", "scheduled_acquisition_journal_corrupt");
     requireNonNegative(state.failureStreak, "failureStreak");
-    for (const key of ["nextAttemptNotBeforeUnix", "rateLimitNotBeforeUnix", "lastCompletedAtUnix"]) if (state[key] !== null) requireUnix(state[key], key);
-    for (const key of ["authenticationRequired", "authorizationBlocked", "recoveryRequired"]) if (typeof state[key] !== "boolean") throw journalError("Scheduler unit block state is corrupt", "scheduled_acquisition_journal_corrupt");
+    for (const key of ["nextAttemptNotBeforeUnix", "rateLimitNotBeforeUnix", "lastCompletedAtUnix"]) {
+      if (state[key] !== null) requireUnix(state[key], key);
+    }
+    for (const key of ["authenticationRequired", "authorizationBlocked", "recoveryRequired"]) {
+      if (typeof state[key] !== "boolean") throw journalError("Scheduler unit block state is corrupt", "scheduled_acquisition_journal_corrupt");
+    }
     if (state.lastOutcome !== null && !outcomeSet.has(state.lastOutcome)) throw journalError("Scheduler unit outcome is corrupt", "scheduled_acquisition_journal_corrupt");
+    if (state.lastRecoveryRef !== null && !ARTIFACT_REF.test(state.lastRecoveryRef)) throw journalError("Scheduler unit recovery reference is corrupt", "scheduled_acquisition_journal_corrupt");
   }
 }
 
@@ -674,6 +868,7 @@ function validateReservedBudget(value) {
   if (!isPlainObject(value) || !hasExactKeys(value, RESERVED_BUDGET_KEYS)) throw journalError("Reserved scheduler budget is corrupt", "scheduled_acquisition_journal_corrupt");
   for (const key of ["attempts", "httpAttempts", "oauthAttempts", "runtimeMs"]) requireNonNegative(value[key], key);
   if (!isPlainObject(value.unitAttempts) || !hasExactKeys(value.unitAttempts, SCHEDULED_ACQUISITION_UNIT_ORDER)) throw journalError("Reserved unit budget is corrupt", "scheduled_acquisition_journal_corrupt");
+  for (const count of Object.values(value.unitAttempts)) requireNonNegative(count, "unitAttempts");
 }
 
 function validateReceipt(value) {
@@ -689,10 +884,15 @@ function validateReceipt(value) {
 
 function assertJournalIdentity(journal, binding) {
   const grantRef = binding.grantRef;
+  const expectedAccountingRef = binding.unitBudgets
+    ? scheduledAcquisitionGrantAccountingRef(binding)
+    : (binding.grantAccountingRef ?? binding.grantRef);
+  const legacyExact = journal.grantAccountingRef === journal.grantRef && journal.grantRef === grantRef;
   if (journal.installationId !== binding.installationId
     || journal.databaseIdentity !== binding.databaseIdentity
     || journal.policyIdentity !== binding.policyIdentity
-    || journal.grantRef !== grantRef) {
+    || journal.grantRef !== grantRef
+    || (journal.grantAccountingRef !== expectedAccountingRef && !legacyExact)) {
     throw journalError("Scheduler journal identity does not match recurring authority", "scheduled_acquisition_journal_identity_mismatch");
   }
 }
@@ -713,6 +913,7 @@ function emptyUnitState() {
     recoveryRequired: false,
     lastOutcome: null,
     lastCompletedAtUnix: null,
+    lastRecoveryRef: null,
   };
 }
 
@@ -746,12 +947,29 @@ function normalizeUnitIds(value) {
   return SCHEDULED_ACQUISITION_UNIT_ORDER.filter((unitId) => seen.has(unitId));
 }
 
-function normalizePriorLiveness(value, existing) {
+function normalizeRunIds(value) {
+  if (!Array.isArray(value) || value.length > 128) throw journalError("Scheduler recovery run list is invalid", "scheduled_acquisition_recovery_invalid");
+  const seen = new Set();
+  const result = [];
+  for (const runId of value) {
+    requireIdentifier(runId, "runId");
+    if (seen.has(runId)) throw journalError("Scheduler recovery run list contains duplicates", "scheduled_acquisition_recovery_invalid");
+    seen.add(runId);
+    result.push(runId);
+  }
+  return sortIdentifiers(result);
+}
+
+function sortIdentifiers(value) {
+  return [...value].sort(binaryCompare);
+}
+
+function normalizePriorLiveness(value, existing, identityKey) {
   if (value === null || value === undefined) return Object.freeze({ state: "ambiguous" });
-  if (!isPlainObject(value) || !hasExactKeys(value, ["state", "runId"]) || !["active", "recovered", "ambiguous"].includes(value.state)) {
+  if (!isPlainObject(value) || !hasExactKeys(value, ["state", identityKey]) || !["active", "recovered", "ambiguous"].includes(value.state)) {
     throw journalError("Prior scheduler liveness evidence is invalid", "scheduler_liveness_invalid");
   }
-  if (value.runId !== existing.runId) return Object.freeze({ state: "ambiguous" });
+  if (value[identityKey] !== existing[identityKey]) return Object.freeze({ state: "ambiguous" });
   return Object.freeze({ state: value.state });
 }
 
@@ -764,7 +982,7 @@ function readSchedulerLock(lockPath, journalPath) {
   } catch (cause) {
     throw new ScheduledAcquisitionJournalError("Scheduler single-flight state is corrupt", "scheduler_liveness_ambiguous", cause);
   }
-  if (!isPlainObject(value) || !hasExactKeys(value, LOCK_KEYS)
+  if (!isPlainObject(value) || !hasExactKeys(value, SCHEDULER_LOCK_KEYS)
     || value.version !== "scheduled-acquisition-single-flight-v1"
     || value.journalPathHash !== sha256(journalPath)) {
     throw journalError("Scheduler single-flight state is corrupt", "scheduler_liveness_ambiguous");
@@ -775,22 +993,62 @@ function readSchedulerLock(lockPath, journalPath) {
   return Object.freeze(value);
 }
 
+function readMutationLock(lockPath, journalPath) {
+  let value;
+  try {
+    const stat = fs.statSync(lockPath);
+    if (!stat.isFile() || stat.size > 4_096) throw new Error("invalid lock");
+    value = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  } catch (cause) {
+    throw new ScheduledAcquisitionJournalError("Scheduler journal mutation lock is corrupt", "scheduled_acquisition_journal_mutation_liveness_ambiguous", cause);
+  }
+  if (!isPlainObject(value) || !hasExactKeys(value, MUTATION_LOCK_KEYS)
+    || value.version !== SCHEDULED_ACQUISITION_MUTATION_LOCK_VERSION
+    || value.journalPathHash !== sha256(journalPath)) {
+    throw journalError("Scheduler journal mutation lock is corrupt", "scheduled_acquisition_journal_mutation_liveness_ambiguous");
+  }
+  requireIdentifier(value.mutationId, "mutationId");
+  return Object.freeze(value);
+}
+
 function removeExactSchedulerLock(lockPath, expected) {
   const current = readSchedulerLock(lockPath, path.resolve(lockPath.slice(0, -".scheduler-lock".length)));
   if (canonicalJson(current) !== canonicalJson(expected)) throw journalError("Scheduler single-flight state changed", "scheduler_liveness_ambiguous");
-  try { fs.unlinkSync(lockPath); }
-  catch (cause) { throw new ScheduledAcquisitionJournalError("Scheduler single-flight lock cannot be removed", "scheduler_single_flight_unavailable", cause); }
+  try {
+    fs.unlinkSync(lockPath);
+  } catch (cause) {
+    throw new ScheduledAcquisitionJournalError("Scheduler single-flight lock cannot be removed", "scheduler_single_flight_unavailable", cause);
+  }
+}
+
+function removeExactMutationLock(lockPath, journalPath, expected) {
+  const current = readMutationLock(lockPath, journalPath);
+  if (canonicalJson(current) !== canonicalJson(expected)) {
+    throw journalError("Scheduler journal mutation lock changed", "scheduled_acquisition_journal_mutation_liveness_ambiguous");
+  }
+  try {
+    fs.unlinkSync(lockPath);
+  } catch (cause) {
+    throw new ScheduledAcquisitionJournalError("Scheduler journal mutation lock cannot be removed", "scheduled_acquisition_journal_mutation_liveness_ambiguous", cause);
+  }
 }
 
 function schedulerLockPath(journalPath) {
   return `${journalPath}.scheduler-lock`;
 }
 
+function mutationLockPath(journalPath) {
+  return `${journalPath}.write-lock`;
+}
+
 function writeExclusiveJournal(target, value, maxBytes) {
   const text = JSON.stringify(value, null, 2) + "\n";
   if (Buffer.byteLength(text, "utf8") > maxBytes) throw journalError("Scheduler journal exceeds storage budget", "scheduled_acquisition_journal_budget_exceeded");
-  try { fs.writeFileSync(target, text, { encoding: "utf8", flag: "wx", mode: 0o600 }); }
-  catch (cause) { throw new ScheduledAcquisitionJournalError("Scheduler journal cannot be initialized", "scheduled_acquisition_journal_write_failed", cause); }
+  try {
+    fs.writeFileSync(target, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  } catch (cause) {
+    throw new ScheduledAcquisitionJournalError("Scheduler journal cannot be initialized", "scheduled_acquisition_journal_write_failed", cause);
+  }
 }
 
 function writeJournalAtomic(target, value, maxBytes) {
@@ -809,8 +1067,11 @@ function writeJournalAtomic(target, value, maxBytes) {
 function ensureParentDirectory(target) {
   const parent = path.dirname(target);
   let stat;
-  try { stat = fs.statSync(parent); }
-  catch (cause) { throw new ScheduledAcquisitionJournalError("Scheduler journal parent directory is unavailable", "scheduled_acquisition_journal_unavailable", cause); }
+  try {
+    stat = fs.statSync(parent);
+  } catch (cause) {
+    throw new ScheduledAcquisitionJournalError("Scheduler journal parent directory is unavailable", "scheduled_acquisition_journal_unavailable", cause);
+  }
   if (!stat.isDirectory()) throw journalError("Scheduler journal parent is not a directory", "scheduled_acquisition_journal_unavailable");
 }
 
@@ -833,6 +1094,12 @@ function requireGrantRef(value) {
   if (typeof value !== "string" || !/^sgrant\.[a-f0-9]{32}$/.test(value)) throw journalError("grantRef is invalid");
 }
 
+function requireGrantAccountingRef(value, { allowLegacyGrantRef = false } = {}) {
+  if (typeof value !== "string" || (!GRANT_ACCOUNTING_REF.test(value) && !(allowLegacyGrantRef && /^sgrant\.[a-f0-9]{32}$/.test(value)))) {
+    throw journalError("grantAccountingRef is invalid");
+  }
+}
+
 function requireDigest(value, name) {
   if (typeof value !== "string" || !DIGEST.test(value)) throw journalError(`${name} must be a sha256 digest`);
 }
@@ -850,7 +1117,9 @@ function requireBoundedInteger(value, min, max, name) {
 }
 
 function normalizeAbsolutePath(value) {
-  if (typeof value !== "string" || value.length < 1 || value.length > 4_096 || !path.isAbsolute(value)) throw journalError("Scheduler journal path must be a bounded absolute path");
+  if (typeof value !== "string" || value.length < 1 || value.length > 4_096 || !path.isAbsolute(value)) {
+    throw journalError("Scheduler journal path must be a bounded absolute path");
+  }
   return path.resolve(value);
 }
 
