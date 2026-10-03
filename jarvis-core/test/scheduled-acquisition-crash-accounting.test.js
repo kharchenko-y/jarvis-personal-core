@@ -228,12 +228,27 @@ test("crash after synthetic completion but before journal completion remains an 
 });
 
 test("rolling attempt HTTP OAuth and runtime budgets each fail closed independently", async (t) => {
+  const attemptGrant = makeGrant({
+    unitBudget: { attemptLimit: 2, httpAttemptLimit: 0, oauthAttemptLimit: 0, runtimeMsLimit: 1 },
+    rollingBudget: { attemptLimit: 1, httpAttemptLimit: 0, oauthAttemptLimit: 0, runtimeMsLimit: 2 },
+  });
+  await withJournal(t, async ({ journalPath }) => {
+    reserve(journalPath, attemptGrant, "attempt-budget-consumer");
+    const journal = readScheduledAcquisitionJournal({
+      journalPath,
+      maxBytes: attemptGrant.journalPolicy.maxBytes,
+    });
+    const result = inspectScheduledAcquisitionBudget({
+      journal,
+      grant: attemptGrant,
+      unitIds: [UNIT],
+      nowUnix: NOW,
+    });
+    assert.equal(result.allowed, false, "attempt budget unexpectedly admitted work");
+    assert.equal(result.reason, "rolling_budget_exhausted");
+  }, attemptGrant);
+
   const cases = [
-    {
-      label: "attempt",
-      unitBudget: { attemptLimit: 2, httpAttemptLimit: 0, oauthAttemptLimit: 0, runtimeMsLimit: 1 },
-      rollingBudget: { attemptLimit: 0, httpAttemptLimit: 0, oauthAttemptLimit: 0, runtimeMsLimit: 1 },
-    },
     {
       label: "http",
       unitBudget: { attemptLimit: 2, httpAttemptLimit: 2, oauthAttemptLimit: 0, runtimeMsLimit: 1 },
