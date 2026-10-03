@@ -1,4 +1,4 @@
-import { sha256 } from "../canonical.js";
+import { canonicalJson, sha256 } from "../canonical.js";
 import { ACADEMIC_FRESHNESS_POLICY } from "../freshness.js";
 import {
   SCHEDULED_ACQUISITION_POLICY_VERSION,
@@ -15,7 +15,9 @@ import {
   recordScheduledAcquisitionNoopReceipt,
   releaseScheduledAcquisitionSingleFlight,
   reserveScheduledAcquisitionRun,
+  scheduledAcquisitionGrantAccountingRef,
   SCHEDULED_ACQUISITION_BACKOFF_POLICY_VERSION,
+  transitionScheduledAcquisitionJournalGrant,
 } from "./scheduled-acquisition-journal.js";
 import { mintScheduledAcquisitionInvocationCapability } from "./scheduled-acquisition-admission.js";
 
@@ -80,6 +82,8 @@ const DISPOSITIONS = new Set([
   "authentication_required",
   "recovery_required",
 ]);
+const MAX_PLAN_STRING_BYTES = 4_096;
+const MAX_PLAN_CANONICAL_BYTES = 128 * 1024;
 
 export class ScheduledAcquisitionReconciliationError extends Error {
   constructor(message, code = "scheduled_acquisition_reconciliation_invalid", cause = undefined) {
@@ -166,10 +170,7 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
   const validatedGrant = grantEvaluation.grant;
   let journal;
   try {
-    journal = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: validatedGrant.journalPolicy.maxBytes,
-    });
+    journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes });
   } catch (cause) {
     return blockedWithGrant({
       schedulerRunId,
@@ -240,6 +241,46 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
 
   const lease = singleFlight.lease;
   try {
+    if (journal.grantRef !== validatedGrant.grantRef) {
+      const accountingRef = scheduledAcquisitionGrantAccountingRef(validatedGrant);
+      if (journal.grantAccountingRef !== accountingRef) {
+        releaseScheduledAcquisitionSingleFlight(lease);
+        return blockedWithGrant({
+          schedulerRunId,
+          candidatePlanDigest,
+          canonicalPlan,
+          candidateUnits,
+          grant: validatedGrant,
+          reason: "scheduled_acquisition_grant_transition_invalid",
+          disposition: "recovery_required",
+          wallNowUnix,
+          wake: wakeEvidence,
+        });
+      }
+      try {
+        transitionScheduledAcquisitionJournalGrant({
+          journalPath,
+          previousGrantRef: journal.grantRef,
+          nextGrant: validatedGrant,
+          nowUnix: wallNowUnix,
+        });
+        journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes });
+      } catch (cause) {
+        try { releaseScheduledAcquisitionSingleFlight(lease); } catch {}
+        return blockedWithGrant({
+          schedulerRunId,
+          candidatePlanDigest,
+          canonicalPlan,
+          candidateUnits,
+          grant: validatedGrant,
+          reason: safeReason(cause?.code, "scheduled_acquisition_grant_transition_invalid"),
+          disposition: "recovery_required",
+          wallNowUnix,
+          wake: wakeEvidence,
+        });
+      }
+    }
+
     const effective = buildEffectivePlan({
       canonicalPlan,
       candidatePlanDigest,
@@ -256,6 +297,22 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
     const nextEligibleAtUnix = minimumNextEligible(effective.units);
 
     if (selectedUnits.length === 0) {
+      const recoveryEntry = effective.units.find((entry) => entry.candidate && entry.disposition === "recovery_required");
+      if (recoveryEntry) {
+        releaseScheduledAcquisitionSingleFlight(lease);
+        return reconciliationEnvelope({
+          schedulerRunId,
+          status: "recovery_required",
+          reason: sanitizeReason(recoveryEntry.reason || "recovery_required"),
+          candidatePlanDigest,
+          effectivePlan: effective,
+          effectivePlanDigest,
+          invocationCapability: null,
+          singleFlightLease: null,
+          wake: wakeEvidence,
+          nextEligibleAtUnix,
+        });
+      }
       try {
         recordScheduledAcquisitionNoopReceipt({
           journalPath,
@@ -268,6 +325,7 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
           nowUnix: wallNowUnix,
         });
       } catch (cause) {
+        try { releaseScheduledAcquisitionSingleFlight(lease); } catch {}
         return reconciliationEnvelope({
           schedulerRunId,
           status: "recovery_required",
@@ -310,7 +368,7 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
       });
     } catch (cause) {
       const reason = safeReason(cause?.code, "scheduled_acquisition_journal_write_failed");
-      releaseScheduledAcquisitionSingleFlight(lease);
+      try { releaseScheduledAcquisitionSingleFlight(lease); } catch {}
       const disposition = reason === "scheduler_budget_exhausted" ? "budget_blocked" : "recovery_required";
       const rewritten = rewriteDueDisposition(effective, disposition, reason);
       return reconciliationEnvelope({
@@ -378,12 +436,7 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
   }
 }
 
-export function initializeScheduledAcquisitionReconciliationJournal({
-  journalPath,
-  grant,
-  nowUnix,
-  runtimeEpoch,
-} = {}) {
+export function initializeScheduledAcquisitionReconciliationJournal({ journalPath, grant, nowUnix, runtimeEpoch } = {}) {
   const evaluated = evaluateScheduledAcquisitionGrant({
     grant,
     nowUnix,
@@ -400,23 +453,14 @@ export function initializeScheduledAcquisitionReconciliationJournal({
     databaseIdentity: evaluated.grant.databaseIdentity,
     policyIdentity: evaluated.grant.policyIdentity,
     grantRef: evaluated.grant.grantRef,
+    grantAccountingRef: scheduledAcquisitionGrantAccountingRef(evaluated.grant),
     nowUnix,
     runtimeEpoch,
     maxBytes: evaluated.grant.journalPolicy.maxBytes,
   });
 }
 
-function buildEffectivePlan({
-  canonicalPlan,
-  candidatePlanDigest,
-  candidateUnits,
-  journal,
-  grant,
-  grantBlocked,
-  grantReason,
-  safetyBlock,
-  wallNowUnix,
-}) {
+function buildEffectivePlan({ canonicalPlan, candidatePlanDigest, candidateUnits, journal, grant, grantBlocked, grantReason, safetyBlock, wallNowUnix }) {
   const candidateSet = new Set(candidateUnits);
   const entries = [];
   const selectedSoFar = [];
@@ -458,17 +502,11 @@ function buildEffectivePlan({
       continue;
     }
 
-    const budget = inspectScheduledAcquisitionBudget({
-      journal,
-      grant,
-      unitIds: [...selectedSoFar, unitId],
-      nowUnix: wallNowUnix,
-    });
+    const budget = inspectScheduledAcquisitionBudget({ journal, grant, unitIds: [...selectedSoFar, unitId], nowUnix: wallNowUnix });
     if (!budget.allowed) {
       entries.push(effectiveEntry(unitId, true, "budget_blocked", budget.reason, null));
       continue;
     }
-
     selectedSoFar.push(unitId);
     entries.push(effectiveEntry(unitId, true, "due", "refresh_candidate_admitted", null));
   }
@@ -489,16 +527,18 @@ function buildEffectivePlan({
 function candidateUnitsFromPlan(plan) {
   const result = [];
   const moodle = plan.sources[0];
-  if (moodle.decision === "refresh") {
-    for (const key of moodle.sourceKeys) result.push(MOODLE_UNIT_BY_KEY[key]);
-  }
+  if (moodle.decision === "refresh") for (const key of moodle.sourceKeys) result.push(MOODLE_UNIT_BY_KEY[key]);
   if (plan.sources[1].decision === "refresh") result.push("calendar:grouped");
   if (plan.sources[2].decision === "refresh") result.push("gmail:health_receipts");
   return SCHEDULED_ACQUISITION_UNIT_ORDER.filter((unitId) => result.includes(unitId));
 }
 
 function normalizeCandidatePlan(value) {
-  assertDataOnly(value, 0, { nodes: 0 });
+  const counter = { nodes: 0, bytes: 0 };
+  assertDataOnly(value, 0, counter);
+  if (Buffer.byteLength(canonicalJson(value), "utf8") > MAX_PLAN_CANONICAL_BYTES) {
+    throw reconcileError("Candidate plan exceeds aggregate canonical byte budget", "candidate_plan_invalid");
+  }
   if (!isPlainObject(value) || !hasExactKeys(value, PLAN_KEYS) || value.version !== CURRENT_PLAN_VERSION) {
     throw reconcileError("Canonical acquisition candidate plan envelope is invalid", "candidate_plan_invalid");
   }
@@ -580,9 +620,7 @@ function worldStateSafetyBlock(safety, stateBinding) {
     || safety.ownerPresent || safety.publicationPresent || safety.recoveryRequired) {
     return Object.freeze({ disposition: "recovery_required", reason: "world_state_recovery_required" });
   }
-  if (safety.writeLeasePresent) {
-    return Object.freeze({ disposition: "deferred", reason: "world_state_busy" });
-  }
+  if (safety.writeLeasePresent) return Object.freeze({ disposition: "deferred", reason: "world_state_busy" });
   return null;
 }
 
@@ -647,16 +685,7 @@ function blockedWithGrant({ schedulerRunId, candidatePlanDigest, canonicalPlan, 
 function effectiveEntry(unitId, candidate, disposition, reason, nextEligibleAtUnix) {
   if (!DISPOSITIONS.has(disposition)) throw reconcileError("Effective disposition is outside the closed domain");
   const descriptor = scheduledAcquisitionUnitDescriptor(unitId);
-  return Object.freeze({
-    unitId,
-    candidate,
-    disposition,
-    reason,
-    nextEligibleAtUnix,
-    operationId: descriptor.operationId,
-    queryId: descriptor.queryId,
-    dependencies: descriptor.dependencies,
-  });
+  return Object.freeze({ unitId, candidate, disposition, reason, nextEligibleAtUnix, operationId: descriptor.operationId, queryId: descriptor.queryId, dependencies: descriptor.dependencies });
 }
 
 function rewriteDueDisposition(effective, disposition, reason) {
@@ -684,18 +713,7 @@ function minimumNextEligible(entries) {
   return values.length === 0 ? null : Math.min(...values);
 }
 
-function reconciliationEnvelope({
-  schedulerRunId,
-  status,
-  reason,
-  candidatePlanDigest,
-  effectivePlan,
-  effectivePlanDigest,
-  invocationCapability,
-  singleFlightLease,
-  wake,
-  nextEligibleAtUnix,
-}) {
+function reconciliationEnvelope({ schedulerRunId, status, reason, candidatePlanDigest, effectivePlan, effectivePlanDigest, invocationCapability, singleFlightLease, wake, nextEligibleAtUnix }) {
   return Object.freeze({
     version: SCHEDULED_ACQUISITION_RECONCILIATION_VERSION,
     schedulerRunId,
@@ -737,9 +755,17 @@ function normalizeStateBinding(value) {
 function assertDataOnly(value, depth, counter) {
   counter.nodes += 1;
   if (counter.nodes > 2_048 || depth > 32) throw reconcileError("Candidate plan exceeds bounded structure", "candidate_plan_invalid");
-  if (value === null || typeof value === "string" || typeof value === "boolean") return;
+  if (value === null || typeof value === "boolean") return;
+  if (typeof value === "string") {
+    const bytes = Buffer.byteLength(value, "utf8");
+    if (bytes > MAX_PLAN_STRING_BYTES) throw reconcileError("Candidate plan string is too large", "candidate_plan_invalid");
+    counter.bytes += bytes;
+    if (counter.bytes > MAX_PLAN_CANONICAL_BYTES) throw reconcileError("Candidate plan exceeds aggregate byte budget", "candidate_plan_invalid");
+    return;
+  }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw reconcileError("Candidate plan contains a non-finite number", "candidate_plan_invalid");
+    counter.bytes += 16;
     return;
   }
   if (Array.isArray(value)) {
@@ -750,7 +776,10 @@ function assertDataOnly(value, depth, counter) {
   if (!isPlainObject(value)) throw reconcileError("Candidate plan contains executable or unsupported data", "candidate_plan_invalid");
   if (Object.keys(value).length > 256) throw reconcileError("Candidate plan object is too large", "candidate_plan_invalid");
   for (const [key, child] of Object.entries(value)) {
-    if (Buffer.byteLength(key, "utf8") > 256) throw reconcileError("Candidate plan key is too large", "candidate_plan_invalid");
+    const keyBytes = Buffer.byteLength(key, "utf8");
+    if (keyBytes > 256) throw reconcileError("Candidate plan key is too large", "candidate_plan_invalid");
+    counter.bytes += keyBytes;
+    if (counter.bytes > MAX_PLAN_CANONICAL_BYTES) throw reconcileError("Candidate plan exceeds aggregate byte budget", "candidate_plan_invalid");
     assertDataOnly(child, depth + 1, counter);
   }
 }
@@ -767,7 +796,6 @@ function safeReason(value, fallback) {
 
 function requireIdentifier(value, name) {
   if (typeof value !== "string" || !IDENTIFIER.test(value)) throw reconcileError(`${name} is invalid`);
-  return value;
 }
 
 function requireDigest(value, name) {
