@@ -25,11 +25,14 @@ import {
 } from "../src/academic/scheduled-acquisition-reconciliation.js";
 import {
   runScheduledAcquisitionOneCycle,
+  verifyScheduledAcquisitionSyntheticSuccessor,
 } from "../src/academic/scheduled-acquisition-runner.js";
 
 const NOW = 1_800_000_000;
 const REPLAY = "a".repeat(64);
 const DURABLE = "b".repeat(64);
+const NEXT_REPLAY = "c".repeat(64);
+const NEXT_DURABLE = "d".repeat(64);
 const UNIT = "calendar:grouped";
 
 function grant() {
@@ -96,6 +99,10 @@ function plan({ due = true } = {}) {
 
 function stateBinding() {
   return { replayDigest: REPLAY, durableFingerprint: DURABLE };
+}
+
+function successorBinding() {
+  return { replayDigest: NEXT_REPLAY, durableFingerprint: NEXT_DURABLE };
 }
 
 function safety() {
@@ -167,11 +174,17 @@ function runnerArgs({ journalPath, recurringGrant, reconciliation, now = NOW, ex
   };
 }
 
-function completedOutcome() {
+function completedOutcome(execution, finalStateBinding = successorBinding()) {
+  const successorProof = verifyScheduledAcquisitionSyntheticSuccessor({
+    executionContract: execution,
+    suppliedFinalStateBinding: finalStateBinding,
+    observedFinalStateBinding: finalStateBinding,
+  });
   return {
     status: "completed",
     failureCategory: null,
-    finalStateBinding: stateBinding(),
+    finalStateBinding,
+    successorProof,
     retryNotBeforeUnix: null,
     artifactRefs: [],
     providerCalls: 0,
@@ -186,11 +199,33 @@ function completedOutcome() {
 
 function failedOutcome(category, retryNotBeforeUnix = null) {
   return {
-    ...completedOutcome(),
     status: category === "recovery_required" ? "recovery_required" : "failed",
     failureCategory: category,
+    finalStateBinding: stateBinding(),
+    successorProof: null,
     retryNotBeforeUnix,
+    artifactRefs: [],
+    providerCalls: 0,
+    oauthCalls: 0,
+    providerWriteAttempted: false,
+    externalWriteAttempted: false,
+    modelExecutionAttempted: false,
+    notificationAttempted: false,
+    semanticEmailAttempted: false,
   };
+}
+
+function recoverReservedRun({ journalPath, recurringGrant, runId, evidenceDigit = "1", nowUnix = NOW }) {
+  return recordScheduledAcquisitionRecovery({
+    journalPath,
+    grant: recurringGrant,
+    recoveryKind: "uncertain_run_reconciled",
+    recoveryEvidenceDigest: evidenceDigit.repeat(64).slice(0, 64),
+    operatorStateDigest: "f".repeat(64),
+    runIds: [runId],
+    unitIds: [UNIT],
+    nowUnix,
+  });
 }
 
 test("one admitted reconciliation dispatches exactly one synthetic cycle with zero retries", async (t) => {
@@ -205,11 +240,12 @@ test("one admitted reconciliation dispatches exactly one synthetic cycle with ze
         calls += 1;
         assert.deepEqual(execution.selectedUnits, [UNIT]);
         assert.equal(execution.providerWriteAuthorized, false);
-        return completedOutcome();
+        return completedOutcome(execution);
       },
     }));
     assert.equal(calls, 1);
     assert.equal(result.status, "completed");
+    assert.deepEqual(result.finalStateBinding, successorBinding());
     assert.equal(result.coordinatorRetries, 0);
     assert.equal(result.leaseReleased, true);
     assert.equal(result.providerCalls, 0);
@@ -263,7 +299,8 @@ test("candidate/effective/state/account substitutions invalidate capability befo
       { initialStateBinding: { replayDigest: "f".repeat(64), durableFingerprint: DURABLE } },
       { accounts: { ...recurringGrant.accounts, gmail: "gmail.ffffffffffffffffffffffff" } },
     ].entries()) {
-      const admission = reconcile({ journalPath, recurringGrant, runId: `run-${index}` });
+      const runId = `run-${index}`;
+      const admission = reconcile({ journalPath, recurringGrant, runId });
       assert.throws(
         () => consumeScheduledAcquisitionInvocationCapability({
           capability: admission.invocationCapability,
@@ -283,13 +320,7 @@ test("candidate/effective/state/account substitutions invalidate capability befo
         (error) => error.code === "invocation_capability_binding_changed",
       );
       releaseScheduledAcquisitionSingleFlight(admission.singleFlightLease);
-      recordScheduledAcquisitionRecovery({
-        journalPath,
-        grant: recurringGrant,
-        recoveryEvidenceDigest: String(index + 1).padStart(64, "0"),
-        unitIds: [UNIT],
-        nowUnix: NOW,
-      });
+      recoverReservedRun({ journalPath, recurringGrant, runId, evidenceDigit: String(index + 1) });
     }
   });
 });
@@ -349,6 +380,7 @@ test("authentication-required and recovery-required outcomes park future admissi
       assert.equal(next.invocationCapability, null);
       const disposition = next.effectivePlan.units.find((entry) => entry.unitId === UNIT).disposition;
       assert.ok(["authentication_required", "recovery_required"].includes(disposition));
+      if (disposition === "recovery_required") assert.equal(next.status, "recovery_required");
     });
   }
 });
@@ -405,7 +437,10 @@ test("explicit recovered state records uncertain attempt and requires fresh plan
     recordScheduledAcquisitionRecovery({
       journalPath,
       grant: recurringGrant,
+      recoveryKind: "uncertain_run_reconciled",
       recoveryEvidenceDigest: "c".repeat(64),
+      operatorStateDigest: "d".repeat(64),
+      runIds: ["crash-run"],
       unitIds: [UNIT],
       nowUnix: NOW + 10,
     });
@@ -431,7 +466,7 @@ test("forbidden synthetic effects are not granted execution authority", async (t
       journalPath,
       recurringGrant,
       reconciliation: admission,
-      executor: async () => ({ ...completedOutcome(), providerWriteAttempted: true }),
+      executor: async (execution) => ({ ...completedOutcome(execution), providerWriteAttempted: true }),
     }));
     assert.notEqual(result.status, "completed");
     assert.equal(result.providerWriteAuthorized, false);
@@ -453,12 +488,82 @@ test("runner rejects arbitrary command/model/notification hooks at its boundary"
     ]) {
       await assert.rejects(
         () => runScheduledAcquisitionOneCycle({
-          ...runnerArgs({ journalPath, recurringGrant, reconciliation: admission, executor: async () => completedOutcome() }),
+          ...runnerArgs({ journalPath, recurringGrant, reconciliation: admission, executor: async (execution) => completedOutcome(execution) }),
           ...extra,
         }),
         (error) => error.code === "scheduler_runner_input_invalid",
       );
     }
     releaseScheduledAcquisitionSingleFlight(admission.singleFlightLease);
+  });
+});
+
+test("plain fake successor proof cannot produce completed accounting", async (t) => {
+  await withFixture(t, async ({ journalPath, recurringGrant }) => {
+    const admission = reconcile({ journalPath, recurringGrant, runId: "fake-successor" });
+    const fakeProof = {
+      version: "scheduled-acquisition-successor-proof-v1",
+      schedulerRunId: "fake-successor",
+      candidatePlanDigest: admission.candidatePlanDigest,
+      effectivePlanDigest: admission.effectivePlanDigest,
+      initialStateBinding: stateBinding(),
+      finalStateBinding: successorBinding(),
+    };
+    const result = await runScheduledAcquisitionOneCycle(runnerArgs({
+      journalPath,
+      recurringGrant,
+      reconciliation: admission,
+      executor: async () => ({ ...failedOutcome("unknown"), status: "completed", failureCategory: null, finalStateBinding: successorBinding(), successorProof: fakeProof }),
+    }));
+    assert.notEqual(result.status, "completed");
+    assert.equal(result.outcomeCategory, "malformed_result");
+    const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes });
+    assert.notEqual(journal.runs.at(-1).outcomeCategory, "completed");
+  });
+});
+
+test("unchanged successor is rejected before a completion proof can exist", async (t) => {
+  await withFixture(t, async ({ journalPath, recurringGrant }) => {
+    const admission = reconcile({ journalPath, recurringGrant, runId: "unchanged-successor" });
+    const result = await runScheduledAcquisitionOneCycle(runnerArgs({
+      journalPath,
+      recurringGrant,
+      reconciliation: admission,
+      executor: async (execution) => {
+        assert.throws(
+          () => verifyScheduledAcquisitionSyntheticSuccessor({
+            executionContract: execution,
+            suppliedFinalStateBinding: stateBinding(),
+            observedFinalStateBinding: stateBinding(),
+          }),
+          (error) => error.code === "scheduler_successor_unchanged",
+        );
+        return failedOutcome("malformed_result");
+      },
+    }));
+    assert.notEqual(result.status, "completed");
+  });
+});
+
+test("substituted supplied successor cannot be verified against observed successor", async (t) => {
+  await withFixture(t, async ({ journalPath, recurringGrant }) => {
+    const admission = reconcile({ journalPath, recurringGrant, runId: "substituted-successor" });
+    const result = await runScheduledAcquisitionOneCycle(runnerArgs({
+      journalPath,
+      recurringGrant,
+      reconciliation: admission,
+      executor: async (execution) => {
+        assert.throws(
+          () => verifyScheduledAcquisitionSyntheticSuccessor({
+            executionContract: execution,
+            suppliedFinalStateBinding: successorBinding(),
+            observedFinalStateBinding: { replayDigest: "e".repeat(64), durableFingerprint: NEXT_DURABLE },
+          }),
+          (error) => error.code === "scheduler_successor_verification_mismatch",
+        );
+        return failedOutcome("malformed_result");
+      },
+    }));
+    assert.notEqual(result.status, "completed");
   });
 });
