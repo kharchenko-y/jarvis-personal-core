@@ -111,30 +111,16 @@ function reserve(journalPath, grant, runId, runtimeEpoch = "epoch-1", nowUnix = 
 
 test("crash before reservation consumes no budget and requires explicit scheduler-liveness recovery", async (t) => {
   await withJournal(t, async ({ journalPath, grant }) => {
-    const crashed = acquireScheduledAcquisitionSingleFlight({
-      journalPath,
-      runId: "crash-before-reservation",
-      runtimeEpoch: "epoch-1",
-      nowUnix: NOW,
-    });
+    const crashed = acquireScheduledAcquisitionSingleFlight({ journalPath, runId: "crash-before-reservation", runtimeEpoch: "epoch-1", nowUnix: NOW });
     assert.equal(crashed.acquired, true);
-
-    const before = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: grant.journalPolicy.maxBytes,
-    });
+    const before = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(before.runs.length, 0);
     assert.equal(before.budgetWindow.attempts, 0);
     assert.equal(before.budgetWindow.httpAttempts, 0);
     assert.equal(before.budgetWindow.oauthAttempts, 0);
     assert.equal(before.budgetWindow.runtimeMs, 0);
 
-    const ambiguous = acquireScheduledAcquisitionSingleFlight({
-      journalPath,
-      runId: "new-without-proof",
-      runtimeEpoch: "epoch-2",
-      nowUnix: NOW + 1,
-    });
+    const ambiguous = acquireScheduledAcquisitionSingleFlight({ journalPath, runId: "new-without-proof", runtimeEpoch: "epoch-2", nowUnix: NOW + 1 });
     assert.equal(ambiguous.acquired, false);
     assert.equal(ambiguous.recoveryRequired, true);
 
@@ -146,11 +132,7 @@ test("crash before reservation consumes no budget and requires explicit schedule
       priorLiveness: { state: "recovered", runId: "crash-before-reservation" },
     });
     assert.equal(recovered.acquired, true);
-
-    const after = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: grant.journalPolicy.maxBytes,
-    });
+    const after = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(after.runs.length, 0);
     assert.equal(after.budgetWindow.attempts, 0);
     releaseScheduledAcquisitionSingleFlight(recovered.lease);
@@ -159,35 +141,16 @@ test("crash before reservation consumes no budget and requires explicit schedule
 
 test("crash after synthetic completion but before journal completion remains an unresolved started attempt", async (t) => {
   await withJournal(t, async ({ journalPath, grant }) => {
-    const lease = acquireScheduledAcquisitionSingleFlight({
-      journalPath,
-      runId: "crash-after-synthetic-completion",
-      runtimeEpoch: "epoch-1",
-      nowUnix: NOW,
-    });
+    const lease = acquireScheduledAcquisitionSingleFlight({ journalPath, runId: "crash-after-synthetic-completion", runtimeEpoch: "epoch-1", nowUnix: NOW });
     assert.equal(lease.acquired, true);
-
     reserve(journalPath, grant, "crash-after-synthetic-completion");
-    markScheduledAcquisitionRunStarted({
-      journalPath,
-      grant,
-      runId: "crash-after-synthetic-completion",
-      runtimeEpoch: "epoch-1",
-      nowUnix: NOW,
-    });
+    markScheduledAcquisitionRunStarted({ journalPath, grant, runId: "crash-after-synthetic-completion", runtimeEpoch: "epoch-1", nowUnix: NOW });
 
-    // Synthetic execution has completed in-process, but the process crashes before
-    // completeScheduledAcquisitionRun() can durably record the outcome. The journal
-    // must therefore retain the attempt as unresolved rather than infer success.
-    const journal = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: grant.journalPolicy.maxBytes,
-    });
+    const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(journal.runs.length, 1);
     assert.equal(journal.runs[0].state, "started");
     assert.equal(journal.runs[0].completedAtUnix, null);
     assert.equal(journal.budgetWindow.attempts, 1);
-
     assert.throws(
       () => reserve(journalPath, grant, "replacement-run", "epoch-2", NOW + 1),
       (error) => error.code === "scheduler_attempt_unresolved",
@@ -196,19 +159,17 @@ test("crash after synthetic completion but before journal completion remains an 
     recordScheduledAcquisitionRecovery({
       journalPath,
       grant,
+      recoveryKind: "uncertain_run_reconciled",
       recoveryEvidenceDigest: "e".repeat(64),
+      operatorStateDigest: "f".repeat(64),
+      runIds: ["crash-after-synthetic-completion"],
       unitIds: [UNIT],
       nowUnix: NOW + 2,
     });
-    const recoveredJournal = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: grant.journalPolicy.maxBytes,
-    });
+    const recoveredJournal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(recoveredJournal.runs[0].uncertain, true);
     assert.equal(recoveredJournal.runs[0].outcomeCategory, "unknown");
 
-    // Simulate the separately-proven dead process so only scheduler-owned lock
-    // residue is cleared; the consumed budget and uncertain attempt remain durable.
     const nextLease = acquireScheduledAcquisitionSingleFlight({
       journalPath,
       runId: "fresh-run-after-recovery",
@@ -217,10 +178,7 @@ test("crash after synthetic completion but before journal completion remains an 
       priorLiveness: { state: "recovered", runId: "crash-after-synthetic-completion" },
     });
     assert.equal(nextLease.acquired, true);
-    const finalJournal = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: grant.journalPolicy.maxBytes,
-    });
+    const finalJournal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(finalJournal.budgetWindow.attempts, 1);
     assert.equal(finalJournal.runs[0].uncertain, true);
     releaseScheduledAcquisitionSingleFlight(nextLease.lease);
@@ -234,16 +192,8 @@ test("rolling attempt HTTP OAuth and runtime budgets each fail closed independen
   });
   await withJournal(t, async ({ journalPath }) => {
     reserve(journalPath, attemptGrant, "attempt-budget-consumer");
-    const journal = readScheduledAcquisitionJournal({
-      journalPath,
-      maxBytes: attemptGrant.journalPolicy.maxBytes,
-    });
-    const result = inspectScheduledAcquisitionBudget({
-      journal,
-      grant: attemptGrant,
-      unitIds: [UNIT],
-      nowUnix: NOW,
-    });
+    const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: attemptGrant.journalPolicy.maxBytes });
+    const result = inspectScheduledAcquisitionBudget({ journal, grant: attemptGrant, unitIds: [UNIT], nowUnix: NOW });
     assert.equal(result.allowed, false, "attempt budget unexpectedly admitted work");
     assert.equal(result.reason, "rolling_budget_exhausted");
   }, attemptGrant);
@@ -269,16 +219,8 @@ test("rolling attempt HTTP OAuth and runtime budgets each fail closed independen
   for (const item of cases) {
     const grant = makeGrant({ unitBudget: item.unitBudget, rollingBudget: item.rollingBudget });
     await withJournal(t, async ({ journalPath }) => {
-      const journal = readScheduledAcquisitionJournal({
-        journalPath,
-        maxBytes: grant.journalPolicy.maxBytes,
-      });
-      const result = inspectScheduledAcquisitionBudget({
-        journal,
-        grant,
-        unitIds: [UNIT],
-        nowUnix: NOW,
-      });
+      const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+      const result = inspectScheduledAcquisitionBudget({ journal, grant, unitIds: [UNIT], nowUnix: NOW });
       assert.equal(result.allowed, false, `${item.label} budget unexpectedly admitted work`);
       assert.equal(result.reason, "rolling_budget_exhausted");
     }, grant);
