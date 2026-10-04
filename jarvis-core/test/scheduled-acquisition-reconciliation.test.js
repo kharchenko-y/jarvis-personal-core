@@ -347,6 +347,50 @@ test("journal unit recovery block stays top-level recovery_required", async (t) 
   });
 });
 
+test("mixed recovery_required candidate blocks later due unit before reservation", async (t) => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const seed = reconcileScheduledAcquisitionTick(reconcileArgs({ journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "mixed-recovery-seed" }));
+    assert.equal(seed.status, "admitted");
+    releaseIfAdmitted(seed);
+    completeScheduledAcquisitionRun({
+      journalPath,
+      grant,
+      runId: "mixed-recovery-seed",
+      outcomeCategory: "unknown",
+      finalStateBinding: stateBinding(),
+      nowUnix: NOW,
+    });
+
+    const before = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    const beforeBudget = structuredClone(before.budgetWindow);
+    const beforeRuns = before.runs.length;
+
+    const mixed = reconcileScheduledAcquisitionTick(reconcileArgs({
+      journalPath,
+      grant,
+      plan: candidatePlan({ calendar: true, gmail: true }),
+      runId: "mixed-recovery-run",
+      now: NOW + 1,
+      epoch: "epoch-2",
+    }));
+
+    assert.equal(mixed.status, "recovery_required");
+    assert.equal(mixed.reason, "unit_recovery_required");
+    assert.equal(mixed.invocationCapability, null);
+    assert.equal(mixed.singleFlightLease, null);
+    assert.equal(mixed.providerCalls, 0);
+    assert.equal(mixed.oauthCalls, 0);
+    assert.equal(mixed.effectivePlan.units.find((entry) => entry.unitId === "calendar:grouped").disposition, "recovery_required");
+    assert.equal(mixed.effectivePlan.units.find((entry) => entry.unitId === "gmail:health_receipts").disposition, "due");
+
+    const after = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.deepEqual(after.budgetWindow, beforeBudget);
+    assert.equal(after.runs.length, beforeRuns);
+    assert.equal(after.runs.some((run) => run.runId === "mixed-recovery-run"), false);
+    assert.equal(fs.existsSync(`${journalPath}.scheduler-lock`), false);
+  });
+});
+
 test("active journal transitions to paused then revoked grant without resetting accounting or dispatching", async (t) => {
   const activeGrant = makeGrant();
   await withScheduler(t, async ({ journalPath }) => {

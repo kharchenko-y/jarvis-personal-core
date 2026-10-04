@@ -295,24 +295,25 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
     const effectivePlanDigest = sha256(effective);
     const selectedUnits = effective.units.filter((entry) => entry.disposition === "due").map((entry) => entry.unitId);
     const nextEligibleAtUnix = minimumNextEligible(effective.units);
+    const recoveryEntry = effective.units.find((entry) => entry.candidate && entry.disposition === "recovery_required");
+
+    if (recoveryEntry) {
+      releaseScheduledAcquisitionSingleFlight(lease);
+      return reconciliationEnvelope({
+        schedulerRunId,
+        status: "recovery_required",
+        reason: sanitizeReason(recoveryEntry.reason || "recovery_required"),
+        candidatePlanDigest,
+        effectivePlan: effective,
+        effectivePlanDigest,
+        invocationCapability: null,
+        singleFlightLease: null,
+        wake: wakeEvidence,
+        nextEligibleAtUnix,
+      });
+    }
 
     if (selectedUnits.length === 0) {
-      const recoveryEntry = effective.units.find((entry) => entry.candidate && entry.disposition === "recovery_required");
-      if (recoveryEntry) {
-        releaseScheduledAcquisitionSingleFlight(lease);
-        return reconciliationEnvelope({
-          schedulerRunId,
-          status: "recovery_required",
-          reason: sanitizeReason(recoveryEntry.reason || "recovery_required"),
-          candidatePlanDigest,
-          effectivePlan: effective,
-          effectivePlanDigest,
-          invocationCapability: null,
-          singleFlightLease: null,
-          wake: wakeEvidence,
-          nextEligibleAtUnix,
-        });
-      }
       try {
         recordScheduledAcquisitionNoopReceipt({
           journalPath,
