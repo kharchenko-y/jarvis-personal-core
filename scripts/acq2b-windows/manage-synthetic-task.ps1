@@ -87,10 +87,14 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
         [int]$trigger.DaysInterval -ne 1) {
         throw 'acq2b_task_trigger_type_mismatch'
     }
-    if ([string]$trigger.StartBoundary -cne $startBoundary -or
-        -not [string]::IsNullOrEmpty([string]$trigger.EndBoundary) -or
-        $trigger.Enabled -ne $true) {
-        throw 'acq2b_task_trigger_lifetime_mismatch'
+    $startMatches = [string]$trigger.StartBoundary -ceq $startBoundary
+    $noEndBoundary = [string]::IsNullOrEmpty([string]$trigger.EndBoundary)
+    $enabledMatches = $trigger.Enabled -eq $true
+    if (-not $startMatches -or -not $noEndBoundary -or -not $enabledMatches) {
+        # Diagnostics contain only synthetic scheduling metadata, never tasks'
+        # action details, provider data, credentials, or external identities.
+        throw ("acq2b_task_trigger_lifetime_mismatch:startEquals={0};noEnd={1};enabled={2};start={3}" -f
+            $startMatches, $noEndBoundary, $enabledMatches, [string]$trigger.StartBoundary)
     }
     if ($null -eq $trigger.Repetition) { throw 'acq2b_task_repetition_missing' }
     $repetition = $trigger.Repetition
