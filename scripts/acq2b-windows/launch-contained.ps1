@@ -3,9 +3,12 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-if ($env:JARVIS_OPERATION_MODE -ne 'halt' -or $env:JARVIS_ALLOW_NETWORK -ne 'false') {
+if (($env:JARVIS_OPERATION_MODE -and $env:JARVIS_OPERATION_MODE -ne 'halt') -or
+    ($env:JARVIS_ALLOW_NETWORK -and $env:JARVIS_ALLOW_NETWORK -ne 'false')) {
     throw 'acq2b_unsafe_environment'
 }
+$env:JARVIS_OPERATION_MODE = 'halt'
+$env:JARVIS_ALLOW_NETWORK = 'false'
 foreach ($name in @(
     'VU_MOODLE_TOKEN','GMAIL_ACCESS_TOKEN','GMAIL_REFRESH_TOKEN',
     'GMAIL_READONLY_REFRESH_TOKEN','GMAIL_OAUTH_CLIENT_ID','GMAIL_OAUTH_CLIENT_SECRET',
