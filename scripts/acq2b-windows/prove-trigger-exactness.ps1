@@ -55,7 +55,7 @@ $short.Repetition.Duration = 'PT1H'
 $short.Repetition.StopAtDurationEnd = $false
 Assert-DriftRejected $short 'short_duration'
 
-$once = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
+$once = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) `
     -RepetitionInterval (New-TimeSpan -Minutes 5) `
     -RepetitionDuration (New-TimeSpan -Days 1)
 Assert-DriftRejected $once 'once'
