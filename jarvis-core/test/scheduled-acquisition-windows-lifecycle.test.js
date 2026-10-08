@@ -212,9 +212,12 @@ test("Windows job: forcibly terminating launcher stops both child and grandchild
       proc.once("exit",resolve);
       proc.once("error",reject);
     });
-    await new Promise(r=>setTimeout(r,550));
+    // Kernel Job teardown may be observed slightly after taskkill's process-exit
+    // notification. Allow a bounded 1.5s termination window, then require
+    // zero continuing writes over another 750ms for BOTH real descendants.
+    await new Promise(r=>setTimeout(r,1500));
     const before=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
-    await new Promise(r=>setTimeout(r,550));
+    await new Promise(r=>setTimeout(r,750));
     const after=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
     assert.deepEqual(after,before);
   } finally {
