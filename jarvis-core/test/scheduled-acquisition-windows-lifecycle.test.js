@@ -152,7 +152,7 @@ test("worker never accepts arbitrary executable flags or fixture outside temp ro
   }));
 });
 
-test("two manual synthetic wakes race under ACQ-2A cross-process single-flight", 
+test("two manual synthetic wakes race under ACQ-2A cross-process single-flight",
   {skip:process.platform!=="win32"}, async(t)=>{
   const dir=temp(t);
   const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
