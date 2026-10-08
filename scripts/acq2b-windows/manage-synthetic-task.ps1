@@ -48,98 +48,7 @@ function Assert-SafeTask($task) {
     }
     $actualUserId = [string]$task.Principal.UserId
     $actualSid = $actualUserId
-    if ($actualUserId -notmatch '^S-1-[0-9-]+
-    $settings = $task.Settings
-    if ([string]$settings.MultipleInstances -ne 'IgnoreNew' -or
-        $settings.StartWhenAvailable -ne $true -or
-        $settings.WakeToRun -ne $false -or
-        $settings.RunOnlyIfIdle -ne $false -or
-        $settings.DisallowStartIfOnBatteries -ne $false -or
-        $settings.StopIfGoingOnBatteries -ne $false -or
-        $settings.RestartCount -ne 0) {
-        throw 'acq2b_task_settings_mismatch'
-    }
-    $limit = [string]$settings.ExecutionTimeLimit
-    if ($limit -ne 'PT2M' -and $limit -ne '00:02:00') { throw 'acq2b_task_runtime_mismatch' }
-    $interval = [string]$task.Triggers[0].Repetition.Interval
-    if (-not $interval -or [Xml.XmlConvert]::ToTimeSpan($interval).TotalMinutes -lt 1 -or
-        [Xml.XmlConvert]::ToTimeSpan($interval).TotalMinutes -gt 60) {
-        throw 'acq2b_task_interval_mismatch'
-    }
-    if ($task.Triggers[0].Enabled -eq $false -or $task.Settings.Enabled -eq $false) {
-        throw 'acq2b_task_disabled'
-    }
-}
-function New-ClosedTask {
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $actionArguments -WorkingDirectory $repoRoot
-    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) -RepetitionDuration (New-TimeSpan -Days 1)
-    $principal = New-ScheduledTaskPrincipal -UserId $currentSid -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    return New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $description
-}
-function Get-OtherTaskInventoryDigest {
-    $list = @(Get-ScheduledTask | Where-Object { $_.TaskName -ne $taskName } |
-       Sort-Object TaskPath,TaskName | ForEach-Object {
-         # Inventory identity only: system tasks may use COM actions without Execute.
-         # Never read or print other tasks' action arguments or credential material.
-         "$($_.TaskPath)|$($_.TaskName)"
-       })
-    $joined = [string]::Join("`n", [string[]]$list)
-    $bytes = [Text.Encoding]::UTF8.GetBytes($joined)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant() }
-    finally { $sha.Dispose() }
-}
-
-$before = Get-OtherTaskInventoryDigest
-$existing = Get-ExactTask
-$status = $null
-switch ($Mode) {
-    'Inspect' {
-        Assert-SafeTask $existing
-        $status = 'verified'
-    }
-    'Install' {
-        if ($null -eq $existing) {
-            $definition = New-ClosedTask
-            Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -Force:$false | Out-Null
-            $status = 'installed'
-        } else {
-            Assert-SafeTask $existing
-            $status = 'already_installed'
-        }
-    }
-    'Update' {
-        Assert-SafeTask $existing
-        $definition = New-ClosedTask
-        Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $definition.Actions -Trigger $definition.Triggers -Settings $definition.Settings -Principal $definition.Principal | Out-Null
-        $status = 'updated'
-    }
-    'Remove' {
-        Assert-SafeTask $existing
-        Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
-        $status = 'removed'
-    }
-}
-$afterTask = Get-ExactTask
-if ($Mode -eq 'Remove') {
-    if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
-} else {
-    Assert-SafeTask $afterTask
-}
-$after = Get-OtherTaskInventoryDigest
-if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
-[ordered]@{
-    version = 'scheduled-acquisition-windows-task-management-v1'
-    mode = $Mode
-    status = $status
-    taskName = $taskName
-    otherTaskInventoryUnchanged = $true
-    otherTaskInventoryDigest = $after
-    providerCalls = 0
-    productionTaskMutationAuthorized = $false
-} | ConvertTo-Json -Compress -Depth 5
-) {
+    if ($actualUserId -notmatch '^S-1-[0-9-]+$') {
         try {
             $actualSid = (New-Object Security.Principal.NTAccount($actualUserId)).Translate(
                 [Security.Principal.SecurityIdentifier]).Value
@@ -151,7 +60,6 @@ if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
     if ([string]$task.Principal.LogonType -ne 'Interactive') {
         throw 'acq2b_task_principal_logon_mismatch'
     }
-    # Limited is the ScheduledTasks CIM spelling; LeastPrivilege is the XML spelling.
     if ([string]$task.Principal.RunLevel -notin @('Limited','LeastPrivilege')) {
         throw 'acq2b_task_principal_runlevel_mismatch'
     }
