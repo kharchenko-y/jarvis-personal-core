@@ -251,6 +251,13 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       const result=run(mode);assert.equal(result.status,0,result.stderr||result.stdout);
       assert.equal(JSON.parse(result.stdout).otherTaskInventoryUnchanged,true);
     }
+    const proof = runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"));
+    assert.equal(proof.status,0,proof.stderr||proof.stdout);
+    const outcome=JSON.parse(proof.stdout);
+    assert.equal(outcome.status,"verified");
+    assert.equal(outcome.scheduledDispatches,1);
+    assert.equal(outcome.manualLoserDispatches,0);
+    assert.equal(outcome.productionTasksTouched,0);
   }finally{
     if(installed){
       const last=run("Remove");
