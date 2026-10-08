@@ -105,6 +105,16 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
         $repetition.StopAtDurationEnd -ne $false) {
         throw 'acq2b_task_repetition_mismatch'
     }
+    $randomDelay = [string]$trigger.RandomDelay
+    if (-not [string]::IsNullOrEmpty($randomDelay)) {
+        try {
+            if ([Xml.XmlConvert]::ToTimeSpan($randomDelay) -ne [TimeSpan]::Zero) {
+                throw 'acq2b_task_random_delay_mismatch'
+            }
+        } catch {
+            throw 'acq2b_task_random_delay_mismatch'
+        }
+    }
     if ($task.Settings.Enabled -ne $true) { throw 'acq2b_task_disabled' }
 }
 function New-ClosedTask {
@@ -177,6 +187,10 @@ if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
     mode = $Mode
     status = $status
     taskName = $taskName
+    triggerType = if ($Mode -eq 'Remove') { $null } else { 'Daily' }
+    configuredIntervalMinutes = if ($Mode -eq 'Remove') { $null } else { $IntervalMinutes }
+    repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
+    lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
     otherTaskInventoryUnchanged = $true
     otherTaskInventoryDigest = $after
     providerCalls = 0
