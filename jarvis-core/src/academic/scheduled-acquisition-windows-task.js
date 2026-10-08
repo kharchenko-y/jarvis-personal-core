@@ -7,8 +7,10 @@ export const ACQ2B_ENTRYPOINT_RELATIVE = "scripts/acq2b-windows/launch-contained
 export const ACQ2B_TASK_DESCRIPTION = "Jarvis ACQ2B provider-free synthetic lifecycle v1; no production acquisition";
 const PATH_MAX = 4096;
 const EXECUTION_SECONDS = 120;
+export const ACQ2B_DAILY_START_BOUNDARY = "2020-01-01T00:00:00";
+export const ACQ2B_DAILY_REPETITION_DURATION = "P1D";
 const windowsRoot = /^[A-Za-z]:[\\/]/;
-const allowed = new Set(["version","taskName","description","entrypoint","principal","settings","syntheticIntervalMinutes"]);
+const allowed = new Set(["version","taskName","description","entrypoint","principal","settings","syntheticIntervalMinutes","trigger"]);
 
 export function createScheduledAcquisitionWindowsTaskDefinition({
   repoRoot,
@@ -51,6 +53,16 @@ export function createScheduledAcquisitionWindowsTaskDefinition({
       enabled: true,
     },
     syntheticIntervalMinutes,
+    trigger: {
+      type: "Daily",
+      startBoundary: ACQ2B_DAILY_START_BOUNDARY,
+      endBoundary: null,
+      daysInterval: 1,
+      repetitionIntervalMinutes: syntheticIntervalMinutes,
+      repetitionDuration: ACQ2B_DAILY_REPETITION_DURATION,
+      stopAtDurationEnd: false,
+      enabled: true,
+    },
   });
 }
 
