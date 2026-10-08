@@ -86,7 +86,7 @@ function Get-OtherTaskInventoryDigest {
     $joined = [string]::Join("`n", [string[]]$list)
     $bytes = [Text.Encoding]::UTF8.GetBytes($joined)
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { return ([Convert]::ToHexString($sha.ComputeHash($bytes))).ToLowerInvariant() }
+    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
 
