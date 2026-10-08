@@ -8,6 +8,8 @@ import test from "node:test";
 import {
   ACQ2B_SYNTHETIC_TASK_NAME,
   ACQ2B_ENTRYPOINT_RELATIVE,
+  ACQ2B_DAILY_START_BOUNDARY,
+  ACQ2B_DAILY_REPETITION_DURATION,
   createScheduledAcquisitionWindowsTaskDefinition,
   verifyScheduledAcquisitionWindowsTaskDefinition,
   assertAcq2bOfflineBoundary,
@@ -81,6 +83,16 @@ test("task definition is deterministic, fixed, current-user interactive and Igno
   assert.equal(a.settings.disallowStartIfOnBatteries,false);
   assert.equal(a.settings.stopIfGoingOnBatteries,false);
   assert.ok(a.settings.executionTimeLimitSeconds>0&&a.settings.executionTimeLimitSeconds<=120);
+  assert.deepEqual(a.trigger,{
+    type:"Daily",
+    startBoundary:ACQ2B_DAILY_START_BOUNDARY,
+    endBoundary:null,
+    daysInterval:1,
+    repetitionIntervalMinutes:5,
+    repetitionDuration:ACQ2B_DAILY_REPETITION_DURATION,
+    stopAtDurationEnd:false,
+    enabled:true,
+  });
   assert.equal(verifyScheduledAcquisitionWindowsTaskDefinition(a,a).status,"verified");
 });
 test("production task name, arbitrary task action, extra keys and principal expansion rejected",()=>{
@@ -92,6 +104,15 @@ test("production task name, arbitrary task action, extra keys and principal expa
     {settings:{...a.settings,multipleInstances:"Parallel"}},
     {settings:{...a.settings,restartCount:1}},
     {settings:{...a.settings,wakeToRun:true}},
+    {trigger:{...a.trigger,type:"Once"}},
+    {trigger:{...a.trigger,daysInterval:2}},
+    {trigger:{...a.trigger,startBoundary:"2020-01-02T00:00:00"}},
+    {trigger:{...a.trigger,endBoundary:"2020-01-02T00:00:00"}},
+    {trigger:{...a.trigger,repetitionDuration:"PT1H"}},
+    {trigger:{...a.trigger,repetitionIntervalMinutes:1}},
+    {trigger:{...a.trigger,repetitionIntervalMinutes:60}},
+    {trigger:{...a.trigger,stopAtDurationEnd:true}},
+    {trigger:{...a.trigger,enabled:false}},
     {unexpectedCommand:"cmd /c taskkill"},
   ]) {
     assert.throws(()=>verifyScheduledAcquisitionWindowsTaskDefinition({...a,...override},a));
@@ -103,6 +124,27 @@ test("synthetic interval is bounded and production cadence unspecified",()=>{
   }
   assert.equal(createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:1}).syntheticIntervalMinutes,1);
 });
+test("perpetual Daily trigger covers day two and later without reinstall or production cadence binding",()=>{
+  const config=createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:5,
+  });
+  const anchor=new Date(config.trigger.startBoundary);
+  assert.equal(config.trigger.type,"Daily");
+  assert.equal(config.trigger.endBoundary,null);
+  assert.equal(config.trigger.daysInterval,1);
+  assert.equal(config.trigger.repetitionDuration,"P1D");
+  for(const hoursAfterAnchor of [25,49,73,24*365]){
+    const future=new Date(anchor.getTime()+hoursAfterAnchor*3_600_000);
+    assert.ok(future.getTime()>anchor.getTime()+86_400_000);
+    assert.equal(config.trigger.endBoundary,null);
+    assert.equal(verifyScheduledAcquisitionWindowsTaskDefinition(config,config).status,"verified");
+  }
+  const intervalChanged=createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:60,
+  });
+  assert.throws(()=>verifyScheduledAcquisitionWindowsTaskDefinition(intervalChanged,config));
+});
+
 test("unsafe mode, network, secrets and external-write flag are blocked",()=>{
   assert.doesNotThrow(()=>assertAcq2bOfflineBoundary(syntheticEnv));
   for(const mutation of [
@@ -250,10 +292,34 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     const first=run("Install");assert.equal(first.status,0,first.stderr||first.stdout);installed=true;
     const firstObj=JSON.parse(first.stdout);
     assert.equal(firstObj.otherTaskInventoryUnchanged,true);
+    assert.equal(firstObj.triggerType,"Daily");
+    assert.equal(firstObj.repetitionDuration,"P1D");
+    assert.equal(firstObj.configuredIntervalMinutes,5);
+    assert.equal(firstObj.lifetimeUnbounded,true);
+    // The verifier must reject a valid-looking but substituted cadence.
+    for(const minutes of ["1","60"]){
+      const mismatch=run("Inspect",minutes);
+      assert.notEqual(mismatch.status,0,"Inspect accepted substituted "+minutes+"m cadence");
+    }
     for(const mode of ["Inspect","Install","Update","Inspect"]){
       const result=run(mode);assert.equal(result.status,0,result.stderr||result.stdout);
-      assert.equal(JSON.parse(result.stdout).otherTaskInventoryUnchanged,true);
+      const receipt=JSON.parse(result.stdout);
+      assert.equal(receipt.otherTaskInventoryUnchanged,true);
+      assert.equal(receipt.triggerType,"Daily");
+      assert.equal(receipt.repetitionDuration,"P1D");
+      assert.equal(receipt.configuredIntervalMinutes,5);
+      assert.equal(receipt.lifetimeUnbounded,true);
     }
+    // The registered task, not just the pure definition, must survive the
+    // one-day boundary without a reinstall or finite EndBoundary.
+    const driftProof=runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-trigger-exactness.ps1"));
+    assert.equal(driftProof.status,0,driftProof.stderr||driftProof.stdout);
+    const driftResult=JSON.parse(driftProof.stdout);
+    assert.equal(driftResult.status,"verified");
+    assert.equal(driftResult.shortDurationRejected,true);
+    assert.equal(driftResult.onceTriggerRejected,true);
+    assert.equal(driftResult.cadenceSubstitutionRejected,true);
+    assert.equal(driftResult.futureDayCovered,true);
     const proof = runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"));
     assert.equal(proof.status,0,proof.stderr||proof.stdout);
     const outcome=JSON.parse(proof.stdout);
