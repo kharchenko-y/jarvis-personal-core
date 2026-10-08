@@ -81,7 +81,9 @@ function New-ClosedTask {
 function Get-OtherTaskInventoryDigest {
     $list = @(Get-ScheduledTask | Where-Object { $_.TaskName -ne $taskName } |
        Sort-Object TaskPath,TaskName | ForEach-Object {
-         "$($_.TaskPath)|$($_.TaskName)|$((@($_.Actions | ForEach-Object { $_.Execute + ' ' + $_.Arguments }) -join ';'))"
+         # Inventory identity only: system tasks may use COM actions without Execute.
+         # Never read or print other tasks' action arguments or credential material.
+         "$($_.TaskPath)|$($_.TaskName)"
        })
     $joined = [string]::Join("`n", [string[]]$list)
     $bytes = [Text.Encoding]::UTF8.GetBytes($joined)
