@@ -16,7 +16,8 @@ $initial = & $manage -Mode Inspect -IntervalMinutes 5 | ConvertFrom-Json
 if ($initial.status -ne 'verified' -or $initial.configuredIntervalMinutes -ne 5) {
     throw 'acq2b_initial_trigger_unverified'
 }
-$baseline = @(Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath).Triggers
+$sourceTask = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath
+$baseline = @($sourceTask.Triggers)
 if ($baseline.Count -ne 1) { throw 'acq2b_trigger_count_invalid' }
 $baseTrigger = $baseline[0]
 
