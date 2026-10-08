@@ -49,10 +49,19 @@ function Assert-DriftRejected([object]$substitute, [string]$caseName) {
 $anchor = [datetime]::ParseExact('2020-01-01T00:00:00',
     'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
 
-$short = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
-$short.Repetition.Interval = 'PT5M'
-$short.Repetition.Duration = 'PT1H'
-$short.Repetition.StopAtDurationEnd = $false
+function New-DailyDriftTrigger([string]$interval, [string]$duration) {
+    $t = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
+    $pattern = New-CimInstance -Namespace 'Root/Microsoft/Windows/TaskScheduler' `
+        -ClassName 'MSFT_TaskRepetitionPattern' -ClientOnly -Property @{
+            Interval = $interval
+            Duration = $duration
+            StopAtDurationEnd = $false
+        }
+    $t.Repetition = $pattern
+    return $t
+}
+
+$short = New-DailyDriftTrigger 'PT5M' 'PT1H'
 Assert-DriftRejected $short 'short_duration'
 
 $once = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) `
@@ -60,16 +69,10 @@ $once = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) `
     -RepetitionDuration (New-TimeSpan -Days 1)
 Assert-DriftRejected $once 'once'
 
-$alternate = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
-$alternate.Repetition.Interval = 'PT1M'
-$alternate.Repetition.Duration = 'P1D'
-$alternate.Repetition.StopAtDurationEnd = $false
+$alternate = New-DailyDriftTrigger 'PT1M' 'P1D'
 Assert-DriftRejected $alternate 'changed_cadence'
 
-$bounded = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
-$bounded.Repetition.Interval = 'PT5M'
-$bounded.Repetition.Duration = 'P1D'
-$bounded.Repetition.StopAtDurationEnd = $false
+$bounded = New-DailyDriftTrigger 'PT5M' 'P1D'
 $bounded.EndBoundary = '2020-01-02T00:00:00'
 Assert-DriftRejected $bounded 'end_boundary'
 
