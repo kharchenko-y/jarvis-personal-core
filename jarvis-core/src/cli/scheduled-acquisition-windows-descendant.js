@@ -31,6 +31,9 @@ export function runSyntheticDescendant({
       stdio: "ignore", windowsHide: true, shell: false, env,
     });
     child.on("error", () => { process.exitCode = 2; });
+    if (env.ACQ2B_SYNTH_PARENT_EXIT === "1") {
+      setTimeout(() => process.exit(0), 450);
+    }
   }
   const name = isGrandchild ? "grandchild" : "child";
   const beat = path.join(resolved, name + ".heartbeat");
