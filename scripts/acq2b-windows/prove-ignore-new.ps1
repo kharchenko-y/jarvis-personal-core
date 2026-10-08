@@ -15,7 +15,7 @@ $worker=[IO.Path]::GetFullPath((Join-Path $repoRoot 'jarvis-core\src\cli\schedul
 $root=Join-Path $env:TEMP 'jarvis-acq2b-default'
 $manage=Join-Path $PSScriptRoot 'manage-synthetic-task.ps1'
 $verified = & $manage -Mode Inspect | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or $verified.status -ne 'verified') { throw 'acq2b_task_not_verified' }
+if ($null -eq $verified -or $verified.status -ne 'verified') { throw 'acq2b_task_not_verified' }
 if (-not (Test-Path -LiteralPath $root)) { [void](New-Item -ItemType Directory -Path $root -Force) }
 function Get-Receipts {
     return @(Get-ChildItem -LiteralPath $root -Filter 'receipt-*.json' -File -ErrorAction SilentlyContinue)
