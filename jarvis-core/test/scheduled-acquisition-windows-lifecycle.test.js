@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import {
+  ACQ2B_SYNTHETIC_TASK_NAME,
+  ACQ2B_ENTRYPOINT_RELATIVE,
+  createScheduledAcquisitionWindowsTaskDefinition,
+  verifyScheduledAcquisitionWindowsTaskDefinition,
+  assertAcq2bOfflineBoundary,
+} from "../src/academic/scheduled-acquisition-windows-task.js";
+import { runAcq2bSyntheticWorker } from "../src/cli/scheduled-acquisition-windows-worker.js";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const launcher = path.join(repoRoot, "scripts/acq2b-windows/launch-contained.ps1");
+const manager = path.join(repoRoot, "scripts/acq2b-windows/manage-synthetic-task.ps1");
+const syntheticEnv = {
+  ...process.env,
+  JARVIS_OPERATION_MODE: "halt",
+  JARVIS_ALLOW_NETWORK: "false",
+};
+for (const name of [
+  "VU_MOODLE_TOKEN", "GMAIL_ACCESS_TOKEN", "GMAIL_REFRESH_TOKEN",
+  "GMAIL_READONLY_REFRESH_TOKEN","GMAIL_OAUTH_CLIENT_ID","GMAIL_OAUTH_CLIENT_SECRET",
+  "GOOGLE_GMAIL_REFRESH_TOKEN","GOOGLE_CALENDAR_REFRESH_TOKEN",
+  "JARVIS_EXTERNAL_WRITE_AUTHORIZED","JARVIS_ALLOW_WRITES","JARVIS_ALLOW_EXTERNAL_WRITES",
+]) delete syntheticEnv[name];
+
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-acq2b-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function powershell() {
+  return path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+function runPowerShell(script, params = [], env = syntheticEnv) {
+  return spawnSync(powershell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...params], {
+    env, cwd: repoRoot, encoding: "utf8", timeout: 60_000, windowsHide: true,
+  });
+}
+
+async function waitUntil(predicate, ms=7000) {
+  const stop = Date.now()+ms;
+  while (Date.now()<stop) {
+    if (predicate()) return;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  assert.fail("timed out waiting for synthetic lifecycle signal");
+}
+
+function runWorker(dir, mode, more = []) {
+  return runAcq2bSyntheticWorker({
+    env: syntheticEnv,
+    argv: ["--fixture-root", dir, "--mode", mode, ...more],
+  });
+}
+
+test("task definition is deterministic, fixed, current-user interactive and IgnoreNew", () => {
+  const user = "LOCAL\\SyntheticUser";
+  const a = createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot, userId: user, syntheticIntervalMinutes: 5,
+  });
+  const b = createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot, userId: user, syntheticIntervalMinutes: 5,
+  });
+  assert.deepEqual(a,b);
+  assert.equal(a.taskName, ACQ2B_SYNTHETIC_TASK_NAME);
+  assert.ok(a.entrypoint.endsWith(path.join(...ACQ2B_ENTRYPOINT_RELATIVE.split("/"))));
+  assert.deepEqual(a.principal,{userId:user,logonType:"Interactive",runLevel:"Limited"});
+  assert.equal(a.settings.multipleInstances,"IgnoreNew");
+  assert.equal(a.settings.restartCount,0);
+  assert.equal(a.settings.wakeToRun,false);
+  assert.equal(a.settings.startWhenAvailable,true);
+  assert.equal(a.settings.runOnlyIfIdle,false);
+  assert.equal(a.settings.disallowStartIfOnBatteries,false);
+  assert.equal(a.settings.stopIfGoingOnBatteries,false);
+  assert.ok(a.settings.executionTimeLimitSeconds>0&&a.settings.executionTimeLimitSeconds<=120);
+  assert.equal(verifyScheduledAcquisitionWindowsTaskDefinition(a,a).status,"verified");
+});
+test("production task name, arbitrary task action, extra keys and principal expansion rejected",()=>{
+  const a=createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser"});
+  for (const override of [
+    {taskName:"Jarvis Academic Refresh MCP"},
+    {entrypoint:"C:\\Windows\\System32\\cmd.exe"},
+    {principal:{...a.principal,logonType:"S4U"}},
+    {settings:{...a.settings,multipleInstances:"Parallel"}},
+    {settings:{...a.settings,restartCount:1}},
+    {settings:{...a.settings,wakeToRun:true}},
+    {unexpectedCommand:"cmd /c taskkill"},
+  ]) {
+    assert.throws(()=>verifyScheduledAcquisitionWindowsTaskDefinition({...a,...override},a));
+  }
+});
+test("synthetic interval is bounded and production cadence unspecified",()=>{
+  for(const minutes of [0,61,-1,1.5,Infinity]) {
+    assert.throws(()=>createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:minutes}));
+  }
+  assert.equal(createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:1}).syntheticIntervalMinutes,1);
+});
+test("unsafe mode, network, secrets and external-write flag are blocked",()=>{
+  assert.doesNotThrow(()=>assertAcq2bOfflineBoundary(syntheticEnv));
+  for(const mutation of [
+    {JARVIS_OPERATION_MODE:"read_only"}, {JARVIS_ALLOW_NETWORK:"true"},
+    {GMAIL_OAUTH_CLIENT_SECRET:"synthetic-secret"},
+    {JARVIS_ALLOW_WRITES:"false"},
+  ]) assert.throws(()=>assertAcq2bOfflineBoundary({...syntheticEnv,...mutation}));
+});
+test("worker all-fresh creates bounded no-op with zero synthetic dispatch",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"fresh");
+  assert.equal(out.schedulerStatus,"no_op");
+  assert.equal(out.executorCalls,0);
+  assert.equal(out.providerCalls,0);
+  assert.equal(out.oauthCalls,0);
+  assert.equal(out.productionWorldStateMutated,false);
+  assert.ok(fs.readdirSync(dir).some(p=>p.startsWith("receipt-")));
+});
+test("worker admitted synthetic cycle uses ACQ-2A single-use local runner",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"due");
+  assert.equal(out.schedulerStatus,"admitted");
+  assert.equal(out.status,"completed");
+  assert.equal(out.executorCalls,1);
+  assert.equal(out.providerCalls,0);
+  assert.equal(out.modelAuthorized,false);
+  assert.equal(out.semanticGmailAuthorized,false);
+});
+test("huge synthetic missed backlog performs at most one current reconciliation",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"fresh",["--missed-ticks","1000000000"]);
+  assert.equal(out.missedTickCountObserved,1_000_000_000);
+  assert.equal(out.missedRunsReplayed,0);
+  assert.equal(out.executorCalls,0);
+});
+test("pause fixture cannot mint synthetic dispatch",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"paused");
+  assert.equal(out.executorCalls,0);
+  assert.equal(out.providerCalls,0);
+});
+test("worker never accepts arbitrary executable flags or fixture outside temp root",async(t)=>{
+  const dir=temp(t);
+  await assert.rejects(()=>runWorker(dir,"due",["--execute","powershell.exe"]));
+  await assert.rejects(()=>runAcq2bSyntheticWorker({
+    argv:["--mode","fresh","--fixture-root",repoRoot],env:syntheticEnv
+  }));
+});
+
+test("Windows job: forcibly terminating launcher stops both child and grandchild heartbeats",
+  {skip:process.platform!=="win32"},async(t)=>{
+  const dir=temp(t);
+  const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,ACQ2B_SYNTH_TIMEOUT_MS:"10000"};
+  const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
+    cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+  });
+  try{
+    await waitUntil(()=>fs.existsSync(path.join(dir,"child.heartbeat"))&&fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+    const kill=spawnSync("taskkill",["/PID",String(proc.pid),"/F"],{encoding:"utf8",windowsHide:true});
+    assert.equal(kill.status,0,kill.stderr);
+    await new Promise(r=>setTimeout(r,550));
+    const before=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
+    await new Promise(r=>setTimeout(r,550));
+    const after=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
+    assert.deepEqual(after,before);
+  } finally {
+    if(proc.exitCode===null) proc.kill();
+  }
+});
+test("Windows job: timeout terminates real child and grandchild heartbeats",
+  {skip:process.platform!=="win32"},async(t)=>{
+  const dir=temp(t);
+  const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,ACQ2B_SYNTH_TIMEOUT_MS:"1800"};
+  const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
+    cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+  });
+  try{
+    await waitUntil(()=>fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+    await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
+    const file=path.join(dir,"grandchild.heartbeat");
+    const before=fs.readFileSync(file,"utf8");
+    await new Promise(r=>setTimeout(r,550));
+    assert.equal(fs.readFileSync(file,"utf8"),before);
+  } finally {if(proc.exitCode===null)proc.kill();}
+});
+test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},()=>{
+  // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
+  if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
+  const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
+  let installed=false;
+  try{
+    const first=run("Install");assert.equal(first.status,0,first.stderr||first.stdout);installed=true;
+    const firstObj=JSON.parse(first.stdout);
+    assert.equal(firstObj.otherTaskInventoryUnchanged,true);
+    for(const mode of ["Inspect","Install","Update","Inspect"]){
+      const result=run(mode);assert.equal(result.status,0,result.stderr||result.stdout);
+      assert.equal(JSON.parse(result.stdout).otherTaskInventoryUnchanged,true);
+    }
+  }finally{
+    if(installed){
+      const last=run("Remove");
+      assert.equal(last.status,0,last.stderr||last.stdout);
+      assert.equal(JSON.parse(last.stdout).otherTaskInventoryUnchanged,true);
+    }
+  }
+});
