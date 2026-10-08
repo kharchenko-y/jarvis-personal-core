@@ -21,7 +21,7 @@ $baseline = @($sourceTask.Triggers)
 if ($baseline.Count -ne 1) { throw 'acq2b_trigger_count_invalid' }
 $baseTrigger = $baseline[0]
 
-function Assert-DriftRejected([object]$substitute, [string]$caseName) {
+function Assert-DriftRejected([object]$substitute, [string]$caseName, [string]$expectedError) {
     try {
         # Only the exact synthetic task is mutated. Existing actions and other
         # task identities are never changed.
@@ -30,7 +30,9 @@ function Assert-DriftRejected([object]$substitute, [string]$caseName) {
         try {
             & $manage -Mode Inspect -IntervalMinutes 5 | Out-Null
         } catch {
-            if ([string]$_.Exception.Message -match 'acq2b_task_') {
+            # A rejection for an unrelated authority/identity reason is NOT
+            # proof that the relevant trigger property was verified.
+            if ([string]$_.Exception.Message -like ($expectedError + '*')) {
                 $rejected = $true
             } else {
                 throw
@@ -63,19 +65,19 @@ function New-DailyDriftTrigger([string]$interval, [string]$duration) {
 }
 
 $short = New-DailyDriftTrigger 'PT5M' 'PT1H'
-Assert-DriftRejected $short 'short_duration'
+Assert-DriftRejected $short 'short_duration' 'acq2b_task_repetition_mismatch'
 
 $once = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) `
     -RepetitionInterval (New-TimeSpan -Minutes 5) `
     -RepetitionDuration (New-TimeSpan -Days 1)
-Assert-DriftRejected $once 'once'
+Assert-DriftRejected $once 'once' 'acq2b_task_trigger_type_mismatch'
 
 $alternate = New-DailyDriftTrigger 'PT1M' 'P1D'
-Assert-DriftRejected $alternate 'changed_cadence'
+Assert-DriftRejected $alternate 'changed_cadence' 'acq2b_task_repetition_mismatch'
 
 $bounded = New-DailyDriftTrigger 'PT5M' 'P1D'
 $bounded.EndBoundary = '2020-01-02T00:00:00'
-Assert-DriftRejected $bounded 'end_boundary'
+Assert-DriftRejected $bounded 'end_boundary' 'acq2b_task_trigger_lifetime_mismatch'
 
 # A real installed MSFT_TaskDailyTrigger has one fresh 24-hour repetition
 # window per day, and no EndBoundary. This is a structural >24h scheduling
