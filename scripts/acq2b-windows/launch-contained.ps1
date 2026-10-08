@@ -119,7 +119,10 @@ try {
     $startup = New-Object Acq2bStartupInfo
     $startup.cb = [Runtime.InteropServices.Marshal]::SizeOf([type][Acq2bStartupInfo])
     $info = New-Object Acq2bProcessInfo
-    $cmd = New-Object System.Text.StringBuilder ('"' + $node + '" "' + $entrypoint + '"')
+    # The Scheduled Task always performs a fixed provider-free synthetic due cycle.
+    # A bounded hold exposes the IgnoreNew lifecycle in real Windows CI; no caller action input.
+    $fixedArgs = if ($proof) { '' } else { ' --mode due --hold-ms 3500' }
+    $cmd = New-Object System.Text.StringBuilder ('"' + $node + '" "' + $entrypoint + '"' + $fixedArgs)
     # CREATE_SUSPENDED: all descendants inherit containment before the child can execute.
     if (-not [JarvisAcq2bJob]::CreateProcessW($node, $cmd, [IntPtr]::Zero,
       [IntPtr]::Zero, $false, 0x08000004, [IntPtr]::Zero, $repoRoot,
