@@ -16,6 +16,11 @@ $description = 'Jarvis ACQ2B provider-free synthetic lifecycle v1; no production
 $taskPath = '\'
 # Indefinite daily recurrence with a fresh repetition window every day.
 $startBoundary = '2020-01-01T00:00:00'
+# Windows ScheduledTasks serializes StartBoundary with the local zone offset.
+# Generate the expected bytes from the same FIXED daily anchor, not a loose regex.
+$fixedAnchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+$canonicalDailyTrigger = New-ScheduledTaskTrigger -Daily -At $fixedAnchor -DaysInterval 1
+$expectedStartBoundary = [string]$canonicalDailyTrigger.StartBoundary
 $repetitionDuration = 'P1D'
 $expectedCurrentInterval = if ($ExpectedCurrentIntervalMinutes -eq 0) { $IntervalMinutes } else { $ExpectedCurrentIntervalMinutes }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -87,7 +92,7 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
         [int]$trigger.DaysInterval -ne 1) {
         throw 'acq2b_task_trigger_type_mismatch'
     }
-    $startMatches = [string]$trigger.StartBoundary -ceq $startBoundary
+    $startMatches = [string]$trigger.StartBoundary -ceq $expectedStartBoundary
     $noEndBoundary = [string]::IsNullOrEmpty([string]$trigger.EndBoundary)
     $enabledMatches = $trigger.Enabled -eq $true
     if (-not $startMatches -or -not $noEndBoundary -or -not $enabledMatches) {
