@@ -60,7 +60,7 @@ export function verifyScheduledAcquisitionWindowsTaskDefinition(actual, expected
     fail("acq2b_task_contract_invalid");
   }
   const normalized = createScheduledAcquisitionWindowsTaskDefinition({
-    repoRoot: path.resolve(actual.entrypoint, "../../.."),
+    repoRoot: path.resolve(path.dirname(actual.entrypoint), "../.."),
     userId: actual.principal?.userId,
     syntheticIntervalMinutes: actual.syntheticIntervalMinutes,
   });
