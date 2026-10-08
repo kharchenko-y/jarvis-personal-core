@@ -60,6 +60,9 @@ public static class JarvisAcq2bJob {
   public static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
   [DllImport("kernel32.dll",SetLastError=true)]
   [return: MarshalAs(UnmanagedType.Bool)]
+  public static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+  [DllImport("kernel32.dll",SetLastError=true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
   public static extern bool SetInformationJobObject(IntPtr job, int infoClass,
     ref Acq2bExtendedLimits limits, uint length);
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
@@ -107,6 +110,11 @@ if ($env:ACQ2B_SYNTH_TIMEOUT_MS) {
 
 $job = [JarvisAcq2bJob]::CreateJobObjectW([IntPtr]::Zero, $null)
 if ($job -eq [IntPtr]::Zero) { throw 'acq2b_job_create_failed' }
+# Defensively prevent Job handles from escaping into any child via inheritance.
+if (-not [JarvisAcq2bJob]::SetHandleInformation($job, 1, 0)) {
+    [void][JarvisAcq2bJob]::CloseHandle($job)
+    throw 'acq2b_job_handle_inherit_invalid'
+}
 $process = [IntPtr]::Zero
 $thread = [IntPtr]::Zero
 try {
