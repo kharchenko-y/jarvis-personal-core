@@ -122,9 +122,15 @@ function New-ClosedTask {
     # Each daily trigger renews its 24h repetition pattern. No end boundary.
     $anchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     $trigger = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
-    $trigger.Repetition.Interval = [Xml.XmlConvert]::ToString((New-TimeSpan -Minutes $IntervalMinutes))
-    $trigger.Repetition.Duration = $repetitionDuration
-    $trigger.Repetition.StopAtDurationEnd = $false
+    # Daily triggers have no populated Repetition object until an explicit CIM
+    # repetition pattern is attached. Create it client-side (no task mutation).
+    $pattern = New-CimInstance -Namespace 'Root/Microsoft/Windows/TaskScheduler' `
+        -ClassName 'MSFT_TaskRepetitionPattern' -ClientOnly -Property @{
+            Interval = [Xml.XmlConvert]::ToString((New-TimeSpan -Minutes $IntervalMinutes))
+            Duration = $repetitionDuration
+            StopAtDurationEnd = $false
+        }
+    $trigger.Repetition = $pattern
     $trigger.Enabled = $true
     $principal = New-ScheduledTaskPrincipal -UserId $currentSid -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
