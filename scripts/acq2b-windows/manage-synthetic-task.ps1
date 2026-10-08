@@ -16,11 +16,13 @@ $description = 'Jarvis ACQ2B provider-free synthetic lifecycle v1; no production
 $taskPath = '\'
 # Indefinite daily recurrence with a fresh repetition window every day.
 $startBoundary = '2020-01-01T00:00:00'
-# Windows ScheduledTasks serializes StartBoundary with the local zone offset.
-# Generate the expected bytes from the same FIXED daily anchor, not a loose regex.
+# Installed Windows Task Scheduler XML stores StartBoundary with the local
+# timezone offset. Bind that offset exactly at the fixed historical anchor date
+# (including DST rules), not to an arbitrary UTC or zone-bearing timestamp.
 $fixedAnchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-$canonicalDailyTrigger = New-ScheduledTaskTrigger -Daily -At $fixedAnchor -DaysInterval 1
-$expectedStartBoundary = [string]$canonicalDailyTrigger.StartBoundary
+$anchorOffset = [TimeZoneInfo]::Local.GetUtcOffset($fixedAnchor)
+$expectedStartBoundary = ([DateTimeOffset]::new($fixedAnchor, $anchorOffset)).ToString(
+    'yyyy-MM-ddTHH:mm:sszzz', [Globalization.CultureInfo]::InvariantCulture)
 $repetitionDuration = 'P1D'
 $expectedCurrentInterval = if ($ExpectedCurrentIntervalMinutes -eq 0) { $IntervalMinutes } else { $ExpectedCurrentIntervalMinutes }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
