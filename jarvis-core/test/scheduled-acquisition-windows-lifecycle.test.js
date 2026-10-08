@@ -205,6 +205,13 @@ test("Windows job: forcibly terminating launcher stops both child and grandchild
     await waitUntil(()=>fs.existsSync(path.join(dir,"child.heartbeat"))&&fs.existsSync(path.join(dir,"grandchild.heartbeat")));
     const kill=spawnSync("taskkill",["/PID",String(proc.pid),"/F"],{encoding:"utf8",windowsHide:true});
     assert.equal(kill.status,0,kill.stderr);
+    // taskkill may return before the process-exit notification is delivered.
+    // Judge containment only after the exact launcher parent has really exited.
+    await new Promise((resolve,reject)=>{
+      if (proc.exitCode!==null) return resolve();
+      proc.once("exit",resolve);
+      proc.once("error",reject);
+    });
     await new Promise(r=>setTimeout(r,550));
     const before=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
     await new Promise(r=>setTimeout(r,550));
