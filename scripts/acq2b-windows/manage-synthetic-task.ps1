@@ -42,7 +42,8 @@ function Assert-SafeTask($task) {
     if ($task.Description -cne $description) { throw 'acq2b_task_provenance_mismatch' }
     if ($task.Actions.Count -ne 1 -or $task.Triggers.Count -ne 1) { throw 'acq2b_extra_action_or_trigger' }
     $action = $task.Actions[0]
-    if ($action.Execute -ine $powershell -or $action.Arguments -cne $actionArguments) {
+    if ($action.Execute -ine $powershell -or $action.Arguments -cne $actionArguments -or
+        $action.WorkingDirectory -ine $repoRoot) {
         throw 'acq2b_task_action_mismatch'
     }
     if ($task.Principal.UserId -ne $currentSid -or
