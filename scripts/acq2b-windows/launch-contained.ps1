@@ -65,6 +65,10 @@ public static class JarvisAcq2bJob {
   [return: MarshalAs(UnmanagedType.Bool)]
   public static extern bool SetInformationJobObject(IntPtr job, int infoClass,
     ref Acq2bExtendedLimits limits, uint length);
+  [DllImport("kernel32.dll",SetLastError=true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  public static extern bool QueryInformationJobObject(IntPtr job, int infoClass,
+    out Acq2bExtendedLimits limits, uint length, IntPtr returnedLength);
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
   [return: MarshalAs(UnmanagedType.Bool)]
   public static extern bool CreateProcessW(string application,
@@ -119,10 +123,24 @@ $process = [IntPtr]::Zero
 $thread = [IntPtr]::Zero
 try {
     $limits = New-Object Acq2bExtendedLimits
-    $limits.basic.flags = 0x2000 # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    $basicLimits = New-Object Acq2bBasicLimits
+    $basicLimits.flags = 0x2000 # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    # PowerShell nested value-type field assignment may update a boxed copy.
+    # Assign the complete BasicLimitInformation struct instead.
+    $limits.basic = $basicLimits
+    if (($limits.basic.flags -band 0x2000) -ne 0x2000) {
+        throw 'acq2b_job_limit_structure_invalid'
+    }
     $size = [Runtime.InteropServices.Marshal]::SizeOf([type][Acq2bExtendedLimits])
     if (-not [JarvisAcq2bJob]::SetInformationJobObject($job, 9, [ref]$limits, [uint32]$size)) {
         throw 'acq2b_job_limit_failed'
+    }
+    # Fail closed unless the kernel confirms kill-on-close before any child is created.
+    $verifiedLimits = New-Object Acq2bExtendedLimits
+    if (-not [JarvisAcq2bJob]::QueryInformationJobObject($job, 9,
+        [ref]$verifiedLimits, [uint32]$size, [IntPtr]::Zero) -or
+        ($verifiedLimits.basic.flags -band 0x2000) -ne 0x2000) {
+        throw 'acq2b_job_limit_unverified'
     }
     $startup = New-Object Acq2bStartupInfo
     $startup.cb = [Runtime.InteropServices.Marshal]::SizeOf([type][Acq2bStartupInfo])
