@@ -152,6 +152,48 @@ test("worker never accepts arbitrary executable flags or fixture outside temp ro
   }));
 });
 
+test("two manual synthetic wakes race under ACQ-2A cross-process single-flight", 
+  {skip:process.platform!=="win32"}, async(t)=>{
+  const dir=temp(t);
+  const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+  const first=spawn(process.execPath,[worker,"--fixture-root",dir,"--mode","due","--hold-ms","2200"],{
+    env:syntheticEnv,cwd:repoRoot,windowsHide:true,stdio:["ignore","pipe","pipe"],
+  });
+  try {
+    await waitUntil(()=>fs.existsSync(path.join(dir,"scheduler-journal.json.scheduler-lock")));
+    const loser=spawnSync(process.execPath,[worker,"--fixture-root",dir,"--mode","due"],{
+      env:syntheticEnv,cwd:repoRoot,windowsHide:true,encoding:"utf8",timeout:15_000,
+    });
+    assert.equal(loser.status,0,loser.stderr);
+    const loserReceipt=JSON.parse(loser.stdout.trim());
+    assert.equal(loserReceipt.executorCalls,0);
+    assert.equal(loserReceipt.providerCalls,0);
+    assert.ok(["no_op","recovery_required"].includes(loserReceipt.status));
+    await new Promise((resolve,reject)=>{first.once("exit",code=>code===0?resolve():reject(new Error("winner failed")));first.once("error",reject);});
+    const receipts=fs.readdirSync(dir).filter(n=>n.startsWith("receipt-"));
+    const completed=receipts.map(n=>JSON.parse(fs.readFileSync(path.join(dir,n),"utf8"))).filter(r=>r.executorCalls===1);
+    assert.equal(completed.length,1);
+  }finally {if(first.exitCode===null)first.kill();}
+});
+
+test("Windows job: ordinary parent exit kills surviving synthetic descendants",
+  {skip:process.platform!=="win32"}, async(t)=>{
+    const dir=temp(t);
+    const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,
+      ACQ2B_SYNTH_PARENT_EXIT:"1",ACQ2B_SYNTH_TIMEOUT_MS:"6000"};
+    const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
+      cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+    });
+    try {
+      await waitUntil(()=>fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+      await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
+      const file=path.join(dir,"grandchild.heartbeat");
+      const before=fs.readFileSync(file,"utf8");
+      await new Promise(r=>setTimeout(r,550));
+      assert.equal(fs.readFileSync(file,"utf8"),before);
+    }finally {if(proc.exitCode===null)proc.kill();}
+});
+
 test("Windows job: forcibly terminating launcher stops both child and grandchild heartbeats",
   {skip:process.platform!=="win32"},async(t)=>{
   const dir=temp(t);
