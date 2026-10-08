@@ -3,7 +3,9 @@ param(
     [ValidateSet('Install','Inspect','Update','Remove')]
     [string]$Mode,
     [ValidateRange(1,60)]
-    [int]$IntervalMinutes = 5
+    [int]$IntervalMinutes = 5,
+    [ValidateRange(0,60)]
+    [int]$ExpectedCurrentIntervalMinutes = 0
 )
 # ACQ-2B ONLY. NEVER manage any existing production Scheduled Task.
 $ErrorActionPreference = 'Stop'
@@ -12,6 +14,10 @@ Set-StrictMode -Version Latest
 $taskName = 'Jarvis ACQ2B Synthetic Lifecycle'
 $description = 'Jarvis ACQ2B provider-free synthetic lifecycle v1; no production acquisition'
 $taskPath = '\'
+# Indefinite daily recurrence with a fresh repetition window every day.
+$startBoundary = '2020-01-01T00:00:00'
+$repetitionDuration = 'P1D'
+$expectedCurrentInterval = if ($ExpectedCurrentIntervalMinutes -eq 0) { $IntervalMinutes } else { $ExpectedCurrentIntervalMinutes }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $entrypoint = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'launch-contained.ps1'))
 $powershell = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
@@ -36,7 +42,7 @@ function Get-ExactTask {
     if ($result.Count -eq 0) { return $null }
     return $result[0]
 }
-function Assert-SafeTask($task) {
+function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
     if ($null -eq $task) { throw 'acq2b_task_missing' }
     if ($task.TaskName -cne $taskName -or $task.TaskPath -ne $taskPath) { throw 'acq2b_task_identity_mismatch' }
     if ($task.Description -cne $description) { throw 'acq2b_task_provenance_mismatch' }
@@ -75,18 +81,41 @@ function Assert-SafeTask($task) {
     }
     $limit = [string]$settings.ExecutionTimeLimit
     if ($limit -ne 'PT2M' -and $limit -ne '00:02:00') { throw 'acq2b_task_runtime_mismatch' }
-    $interval = [string]$task.Triggers[0].Repetition.Interval
-    if (-not $interval -or [Xml.XmlConvert]::ToTimeSpan($interval).TotalMinutes -lt 1 -or
-        [Xml.XmlConvert]::ToTimeSpan($interval).TotalMinutes -gt 60) {
-        throw 'acq2b_task_interval_mismatch'
+    $trigger = $task.Triggers[0]
+    if ($null -eq $trigger.CimClass -or
+        $trigger.CimClass.CimClassName -cne 'MSFT_TaskDailyTrigger' -or
+        [int]$trigger.DaysInterval -ne 1) {
+        throw 'acq2b_task_trigger_type_mismatch'
     }
-    if ($task.Triggers[0].Enabled -eq $false -or $task.Settings.Enabled -eq $false) {
-        throw 'acq2b_task_disabled'
+    if ([string]$trigger.StartBoundary -cne $startBoundary -or
+        -not [string]::IsNullOrEmpty([string]$trigger.EndBoundary) -or
+        $trigger.Enabled -ne $true) {
+        throw 'acq2b_task_trigger_lifetime_mismatch'
     }
+    if ($null -eq $trigger.Repetition) { throw 'acq2b_task_repetition_missing' }
+    $repetition = $trigger.Repetition
+    try {
+        $actualInterval = [Xml.XmlConvert]::ToTimeSpan([string]$repetition.Interval)
+        $actualDuration = [Xml.XmlConvert]::ToTimeSpan([string]$repetition.Duration)
+    } catch {
+        throw 'acq2b_task_repetition_invalid'
+    }
+    if ($actualInterval -ne (New-TimeSpan -Minutes $expectedIntervalMinutes) -or
+        $actualDuration -ne (New-TimeSpan -Days 1) -or
+        $repetition.StopAtDurationEnd -ne $false) {
+        throw 'acq2b_task_repetition_mismatch'
+    }
+    if ($task.Settings.Enabled -ne $true) { throw 'acq2b_task_disabled' }
 }
 function New-ClosedTask {
     $action = New-ScheduledTaskAction -Execute $powershell -Argument $actionArguments -WorkingDirectory $repoRoot
-    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) -RepetitionDuration (New-TimeSpan -Days 1)
+    # Each daily trigger renews its 24h repetition pattern. No end boundary.
+    $anchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $trigger = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
+    $trigger.Repetition.Interval = [Xml.XmlConvert]::ToString((New-TimeSpan -Minutes $IntervalMinutes))
+    $trigger.Repetition.Duration = $repetitionDuration
+    $trigger.Repetition.StopAtDurationEnd = $false
+    $trigger.Enabled = $true
     $principal = New-ScheduledTaskPrincipal -UserId $currentSid -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     return New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $description
@@ -110,7 +139,7 @@ $existing = Get-ExactTask
 $status = $null
 switch ($Mode) {
     'Inspect' {
-        Assert-SafeTask $existing
+        Assert-SafeTask $existing $expectedCurrentInterval
         $status = 'verified'
     }
     'Install' {
@@ -119,18 +148,18 @@ switch ($Mode) {
             Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -Force:$false | Out-Null
             $status = 'installed'
         } else {
-            Assert-SafeTask $existing
+            Assert-SafeTask $existing $expectedCurrentInterval
             $status = 'already_installed'
         }
     }
     'Update' {
-        Assert-SafeTask $existing
+        Assert-SafeTask $existing $expectedCurrentInterval
         $definition = New-ClosedTask
         Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $definition.Actions -Trigger $definition.Triggers -Settings $definition.Settings -Principal $definition.Principal | Out-Null
         $status = 'updated'
     }
     'Remove' {
-        Assert-SafeTask $existing
+        Assert-SafeTask $existing $expectedCurrentInterval
         Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
         $status = 'removed'
     }
@@ -139,7 +168,7 @@ $afterTask = Get-ExactTask
 if ($Mode -eq 'Remove') {
     if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
 } else {
-    Assert-SafeTask $afterTask
+    Assert-SafeTask $afterTask $IntervalMinutes
 }
 $after = Get-OtherTaskInventoryDigest
 if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
