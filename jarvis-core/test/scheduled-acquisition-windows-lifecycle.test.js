@@ -363,6 +363,13 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.equal(driftResult.onceTriggerRejected,true);
     assert.equal(driftResult.cadenceSubstitutionRejected,true);
     assert.equal(driftResult.futureDayCovered,true);
+    const proof = runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"));
+    assert.equal(proof.status,0,proof.stderr||proof.stdout);
+    const outcome=JSON.parse(proof.stdout);
+    assert.equal(outcome.status,"verified");
+    assert.equal(outcome.scheduledDispatches,1);
+    assert.equal(outcome.manualLoserDispatches,0);
+    assert.equal(outcome.productionTasksTouched,0);
     // Repeated synthetic wakes must compact standalone diagnostics without
     // resetting or deleting the independent ACQ-2A accounting journal.
     for(let i=0;i<ACQ2B_STANDALONE_RECEIPT_LIMIT+8;i++){
@@ -374,20 +381,13 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
     assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
     assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
-    const proof = runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"));
-    assert.equal(proof.status,0,proof.stderr||proof.stdout);
-    const outcome=JSON.parse(proof.stdout);
-    assert.equal(outcome.status,"verified");
-    assert.equal(outcome.scheduledDispatches,1);
-    assert.equal(outcome.manualLoserDispatches,0);
-    assert.equal(outcome.productionTasksTouched,0);
     // A running task must NEVER be silently unregistered.
     const start=spawnSync(powershell(),[
       "-NoProfile","-NonInteractive","-Command",
       "Start-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle'",
     ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
     assert.equal(start.status,0,start.stderr);
-    awaitNever: {
+    {
       let running=false;
       for(let n=0;n<60;n++){
         const state=spawnSync(powershell(),[
