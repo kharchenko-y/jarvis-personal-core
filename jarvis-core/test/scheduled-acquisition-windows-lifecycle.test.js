@@ -173,7 +173,7 @@ test("DST StartBoundary contract accepts only exact anchor instant with trusted 
     "}",
     "$onlyWinter=[TimeSpan[]]@([TimeSpan]::FromHours(2))",
     "if(Test-Acq2bStartBoundary -Actual '2020-01-01T01:00:00+03:00' -Expected $expected -PermittedOffsets $onlyWinter){throw 'acq2b_untrusted_dst_offset_accepted'}"
-  ].join("; ");
+  ].join("\n");
   const result=spawnSync(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command",script],{
     env:syntheticEnv,cwd:repoRoot,encoding:"utf8",windowsHide:true,timeout:15000
   });
