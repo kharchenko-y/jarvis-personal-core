@@ -147,6 +147,192 @@ function New-ClosedTask {
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     return New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $description
 }
+
+# Standalone ACQ-2B fixture only. No recursive deletion, no user-supplied path.
+$syntheticRoot = [IO.Path]::GetFullPath((Join-Path $env:TEMP 'jarvis-acq2b-default'))
+$syntheticGateName = '.lifecycle-guard'
+function Assert-PlainDirectory([string]$location) {
+    $entry = Get-Item -LiteralPath $location -Force -ErrorAction Stop
+    if (-not $entry.PSIsContainer -or
+        ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'acq2b_fixture_directory_untrusted'
+    }
+}
+function Assert-PlainFile([string]$location, [long]$maximumBytes) {
+    $entry = Get-Item -LiteralPath $location -Force -ErrorAction Stop
+    if ($entry.PSIsContainer -or
+        ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        $entry.Length -gt $maximumBytes) {
+        throw 'acq2b_fixture_file_untrusted'
+    }
+}
+function Acquire-SyntheticTeardownGate {
+    if (-not (Test-Path -LiteralPath $syntheticRoot)) {
+        [void](New-Item -ItemType Directory -Path $syntheticRoot -ErrorAction Stop)
+    }
+    Assert-PlainDirectory $syntheticRoot
+    $gate = Join-Path $syntheticRoot $syntheticGateName
+    $acquired = $false
+    for ($attempt = 0; $attempt -lt 80; $attempt++) {
+        try {
+            [void](New-Item -ItemType Directory -Path $gate -ErrorAction Stop)
+            $acquired = $true
+            break
+        } catch {
+            if (-not (Test-Path -LiteralPath $gate)) { throw }
+            Assert-PlainDirectory $gate
+            Start-Sleep -Milliseconds 25
+        }
+    }
+    if (-not $acquired) { throw 'acq2b_lifecycle_mutex_ambiguous' }
+    return $gate
+}
+function Get-ValidatedSyntheticArtifacts([string]$gate) {
+    Assert-PlainDirectory $syntheticRoot
+    $validated = [Collections.Generic.List[string]]::new()
+    $items = @(Get-ChildItem -LiteralPath $syntheticRoot -Force -ErrorAction Stop)
+    foreach ($item in $items) {
+        if ($item.FullName -eq $gate) {
+            Assert-PlainDirectory $gate
+            continue
+        }
+        # Any active worker, ACQ-2A lease, mutation lock, journal
+        # temporary file, junction or unknown artifact blocks teardown.
+        if ($item.PSIsContainer -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'acq2b_fixture_unexpected_entry'
+        }
+        if ($item.Name -eq 'scheduler-journal.json') {
+            Assert-PlainFile $item.FullName 1048576
+            try { $journal = Get-Content -LiteralPath $item.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+            catch { throw 'acq2b_journal_provenance_invalid' }
+            if ($journal.version -ne 'scheduled-acquisition-journal-v1' -or
+                $journal.installationId -ne 'acq2b.synthetic.local' -or
+                $journal.databaseIdentity -ne 'acq2b.disposable.synthetic') {
+                throw 'acq2b_journal_provenance_invalid'
+            }
+        } elseif ($item.Name -cmatch '^receipt-(acq2b-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json
+    $list = @(Get-ScheduledTask | Where-Object { $_.TaskName -ne $taskName } |
+       Sort-Object TaskPath,TaskName | ForEach-Object {
+         # Inventory identity only: system tasks may use COM actions without Execute.
+         # Never read or print other tasks' action arguments or credential material.
+         "$($_.TaskPath)|$($_.TaskName)"
+       })
+    $joined = [string]::Join("`n", [string[]]$list)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($joined)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+$before = Get-OtherTaskInventoryDigest
+$existing = Get-ExactTask
+$status = $null
+switch ($Mode) {
+    'Inspect' {
+        Assert-SafeTask $existing $expectedCurrentInterval
+        $status = 'verified'
+    }
+    'Install' {
+        if ($null -eq $existing) {
+            $definition = New-ClosedTask
+            Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -Force:$false | Out-Null
+            $status = 'installed'
+        } else {
+            Assert-SafeTask $existing $expectedCurrentInterval
+            $status = 'already_installed'
+        }
+    }
+    'Update' {
+        Assert-SafeTask $existing $expectedCurrentInterval
+        $definition = New-ClosedTask
+        Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $definition.Actions -Trigger $definition.Triggers -Settings $definition.Settings -Principal $definition.Principal | Out-Null
+        $status = 'updated'
+    }
+    'Remove' {
+        Assert-SafeTask $existing $expectedCurrentInterval
+        $gate = Acquire-SyntheticTeardownGate
+        try {
+            # This short-lived filesystem gate also serializes manual workers.
+            # A worker registers active-<runId>.json under the same gate before
+            # touching ACQ-2A, then removes it only after receipt completion.
+            $live = Get-ExactTask
+            Assert-SafeTask $live $expectedCurrentInterval
+            if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
+            $artifacts = @(Get-ValidatedSyntheticArtifacts $gate)
+            # Re-check Task Scheduler liveness after file validation.
+            $live = Get-ExactTask
+            Assert-SafeTask $live $expectedCurrentInterval
+            if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
+            Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
+            if ($null -ne (Get-ExactTask)) { throw 'acq2b_remove_unverified' }
+            Remove-VerifiedSyntheticFixture $gate $artifacts
+            $status = 'removed'
+        } finally {
+            # On a refused removal, leave the verified synthetic task and
+            # evidence intact; release only our own gate.
+            if (Test-Path -LiteralPath $gate) {
+                Assert-PlainDirectory $gate
+                Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
+            }
+        }
+    }
+}
+$afterTask = Get-ExactTask
+if ($Mode -eq 'Remove') {
+    if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
+} else {
+    Assert-SafeTask $afterTask $IntervalMinutes
+}
+$after = Get-OtherTaskInventoryDigest
+if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
+[ordered]@{
+    version = 'scheduled-acquisition-windows-task-management-v1'
+    mode = $Mode
+    status = $status
+    taskName = $taskName
+    triggerType = if ($Mode -eq 'Remove') { $null } else { 'Daily' }
+    configuredIntervalMinutes = if ($Mode -eq 'Remove') { $null } else { $IntervalMinutes }
+    repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
+    lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
+    syntheticFixtureAbsent = if ($Mode -eq 'Remove') { -not (Test-Path -LiteralPath $syntheticRoot) } else { $null }
+    otherTaskInventoryUnchanged = $true
+    otherTaskInventoryDigest = $after
+    providerCalls = 0
+    productionTaskMutationAuthorized = $false
+} | ConvertTo-Json -Compress -Depth 5
+) {
+            Assert-PlainFile $item.FullName 8192
+            $expectedRunId = $Matches[1]
+            try { $receipt = Get-Content -LiteralPath $item.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+            catch { throw 'acq2b_receipt_provenance_invalid' }
+            if ($receipt.version -ne 'scheduled-acquisition-windows-worker-v1' -or
+                $receipt.runId -cne $expectedRunId -or $receipt.providerCalls -ne 0 -or
+                $receipt.oauthCalls -ne 0 -or $receipt.productionWorldStateMutated -ne $false) {
+                throw 'acq2b_receipt_provenance_invalid'
+            }
+        } else {
+            # In particular active-*.json and scheduler-journal.json.* locks
+            # may never be interpreted as removable inactive artifacts.
+            throw 'acq2b_fixture_unexpected_entry'
+        }
+        $validated.Add($item.FullName)
+    }
+    return $validated.ToArray()
+}
+function Remove-VerifiedSyntheticFixture([string]$gate, [string[]]$artifacts) {
+    foreach ($file in $artifacts) {
+        # Re-check type immediately before unlink. No wildcard or -Recurse.
+        Assert-PlainFile $file 1048576
+        Remove-Item -LiteralPath $file -Force -ErrorAction Stop
+    }
+    Assert-PlainDirectory $gate
+    Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
+    Assert-PlainDirectory $syntheticRoot
+    Remove-Item -LiteralPath $syntheticRoot -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $syntheticRoot) { throw 'acq2b_fixture_residue' }
+}
+
 function Get-OtherTaskInventoryDigest {
     $list = @(Get-ScheduledTask | Where-Object { $_.TaskName -ne $taskName } |
        Sort-Object TaskPath,TaskName | ForEach-Object {
