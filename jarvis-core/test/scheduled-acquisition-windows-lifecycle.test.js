@@ -14,7 +14,7 @@ import {
   verifyScheduledAcquisitionWindowsTaskDefinition,
   assertAcq2bOfflineBoundary,
 } from "../src/academic/scheduled-acquisition-windows-task.js";
-import { runAcq2bSyntheticWorker } from "../src/cli/scheduled-acquisition-windows-worker.js";
+import { runAcq2bSyntheticWorker, ACQ2B_STANDALONE_RECEIPT_LIMIT } from "../src/cli/scheduled-acquisition-windows-worker.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const launcher = path.join(repoRoot, "scripts/acq2b-windows/launch-contained.ps1");
@@ -218,6 +218,48 @@ test("two manual synthetic wakes race under ACQ-2A cross-process single-flight",
   }finally {if(first.exitCode===null)first.kill();}
 });
 
+
+test("B3: synthetic standalone receipts remain bounded while durable ACQ-2A journal survives wakes",async(t)=>{
+  const dir=temp(t);
+  const count=ACQ2B_STANDALONE_RECEIPT_LIMIT+9;
+  for(let i=0;i<count;i++){
+    const result=await runWorker(dir,"fresh");
+    assert.equal(result.providerCalls,0);
+    assert.equal(result.oauthCalls,0);
+    assert.ok(fs.existsSync(path.join(dir,"scheduler-journal.json")));
+    assert.ok(fs.readdirSync(dir).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    assert.deepEqual(fs.readdirSync(dir).filter(n=>n.startsWith("active-")),[]);
+  }
+  const names=fs.readdirSync(dir);
+  assert.equal(names.filter(n=>n.startsWith("receipt-")).length,ACQ2B_STANDALONE_RECEIPT_LIMIT);
+  const journal=JSON.parse(fs.readFileSync(path.join(dir,"scheduler-journal.json"),"utf8"));
+  assert.equal(journal.version,"scheduled-acquisition-journal-v1");
+  assert.equal(journal.installationId,"acq2b.synthetic.local");
+  assert.ok(journal.receipts.length>0,"journal no-op evidence was preserved");
+  assert.ok(journal.budgetWindow,"durable ACQ-2A budget accounting was preserved");
+  assert.equal(names.some(n=>n.includes("scheduler-lock")||n.includes("write-lock")),false);
+});
+
+test("B3: active-worker marker covers the complete admitted synthetic execution",async(t)=>{
+  const dir=temp(t);
+  const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+  const child=spawn(process.execPath,[worker,"--fixture-root",dir,"--mode","due","--hold-ms","1500"],{
+    cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"],
+  });
+  try{
+    await waitUntil(()=>fs.readdirSync(dir).some(n=>n.startsWith("active-acq2b-")));
+    assert.equal(fs.readdirSync(dir).filter(n=>n.startsWith("active-acq2b-")).length,1);
+    const end=await new Promise((resolve,reject)=>{
+      let stderr="";
+      child.stderr.on("data",chunk=>{stderr+=chunk;});
+      child.once("exit",code=>resolve({code,stderr}));
+      child.once("error",reject);
+    });
+    assert.equal(end.code,0,end.stderr);
+    assert.deepEqual(fs.readdirSync(dir).filter(n=>n.startsWith("active-")),[]);
+  }finally{if(child.exitCode===null)child.kill();}
+});
+
 test("Windows job: ordinary parent exit kills surviving synthetic descendants",
   {skip:process.platform!=="win32"}, async(t)=>{
     const dir=temp(t);
@@ -289,6 +331,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
   let installed=false;
   try{
+    const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
     const first=run("Install");assert.equal(first.status,0,first.stderr||first.stdout);installed=true;
     const firstObj=JSON.parse(first.stdout);
     assert.equal(firstObj.otherTaskInventoryUnchanged,true);
@@ -320,6 +363,17 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.equal(driftResult.onceTriggerRejected,true);
     assert.equal(driftResult.cadenceSubstitutionRejected,true);
     assert.equal(driftResult.futureDayCovered,true);
+    // Repeated synthetic wakes must compact standalone diagnostics without
+    // resetting or deleting the independent ACQ-2A accounting journal.
+    for(let i=0;i<ACQ2B_STANDALONE_RECEIPT_LIMIT+8;i++){
+      const tick=spawnSync(process.execPath,[
+        path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js"),
+        "--mode","fresh","--fixture-root",fixture,
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+      assert.equal(tick.status,0,tick.stderr);
+    }
+    assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
+    assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
     const proof = runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"));
     assert.equal(proof.status,0,proof.stderr||proof.stdout);
     const outcome=JSON.parse(proof.stdout);
@@ -327,11 +381,60 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.equal(outcome.scheduledDispatches,1);
     assert.equal(outcome.manualLoserDispatches,0);
     assert.equal(outcome.productionTasksTouched,0);
+    // A running task must NEVER be silently unregistered.
+    const start=spawnSync(powershell(),[
+      "-NoProfile","-NonInteractive","-Command",
+      "Start-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle'",
+    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+    assert.equal(start.status,0,start.stderr);
+    awaitNever: {
+      let running=false;
+      for(let n=0;n<60;n++){
+        const state=spawnSync(powershell(),[
+          "-NoProfile","-NonInteractive","-Command",
+          "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State",
+        ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+        if(state.stdout.trim()==="Running"){running=true;break;}
+        // This is synchronous hosted-CI polling, not unattended local proof.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+      }
+      assert.equal(running,true,"failed to observe the real running scheduled task");
+      const denied=run("Remove");
+      assert.notEqual(denied.status,0,"Remove unregistered a running synthetic worker");
+      assert.ok(denied.stderr.includes("acq2b_task_running")
+        || denied.stderr.includes("acq2b_fixture_unexpected_entry"),denied.stderr);
+    }
+    // Confirm that an unknown file is not deleted and blocks teardown.
+    for(let n=0;n<80;n++){
+      const state=spawnSync(powershell(),[
+        "-NoProfile","-NonInteractive","-Command",
+        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State",
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+      if(state.stdout.trim()!=="Running" && !fs.readdirSync(fixture).some(n=>n.startsWith("active-"))) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
+    }
+    const unknown=path.join(fixture,"user-owned-file.txt");
+    fs.writeFileSync(unknown,"do not remove");
+    const refused=run("Remove");
+    assert.notEqual(refused.status,0,"Remove deleted unexpected user-owned contents");
+    assert.equal(fs.readFileSync(unknown,"utf8"),"do not remove");
+    fs.unlinkSync(unknown);
+    // An ambiguous active marker also blocks unregistration.
+    const marker=path.join(fixture,"active-acq2b-00000000-0000-4000-8000-000000000000.json");
+    fs.writeFileSync(marker,"synthetic liveness uncertain");
+    assert.notEqual(run("Remove").status,0);
+    assert.ok(fs.existsSync(marker));
+    fs.unlinkSync(marker);
   }finally{
     if(installed){
       const last=run("Remove");
       assert.equal(last.status,0,last.stderr||last.stdout);
-      assert.equal(JSON.parse(last.stdout).otherTaskInventoryUnchanged,true);
+      const cleaned=JSON.parse(last.stdout);
+      assert.equal(cleaned.otherTaskInventoryUnchanged,true);
+      assert.equal(cleaned.syntheticFixtureAbsent,true);
+      assert.equal(fs.existsSync(path.join(os.tmpdir(),"jarvis-acq2b-default")),false);
+      const absent=run("Inspect");
+      assert.notEqual(absent.status,0,"synthetic task registration survived Remove");
     }
   }
 });
