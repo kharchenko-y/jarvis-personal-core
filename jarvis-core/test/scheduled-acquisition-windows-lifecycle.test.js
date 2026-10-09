@@ -145,6 +145,41 @@ test("perpetual Daily trigger covers day two and later without reinstall or prod
   assert.throws(()=>verifyScheduledAcquisitionWindowsTaskDefinition(intervalChanged,config));
 });
 
+
+test("DST StartBoundary contract accepts only exact anchor instant with trusted offsets",
+  {skip:process.platform!=="win32"},()=>{
+  const helper=path.join(repoRoot,"scripts/acq2b-windows/start-boundary-contract.ps1");
+  const quotedHelper=helper.replace(/'/g,"''");
+  const script=[
+    ". '"+quotedHelper+"'",
+    "$expected='2020-01-01T00:00:00+02:00'",
+    "$offsets=[TimeSpan[]]@([TimeSpan]::FromHours(2),[TimeSpan]::FromHours(3))",
+    "$cases=@(",
+    "  @{v='2020-01-01T00:00:00+02:00';ok=$true},",
+    "  @{v='2020-01-01T01:00:00+03:00';ok=$true},",
+    "  @{v='2020-01-01T00:01:00+02:00';ok=$false},",
+    "  @{v='2020-01-01T01:01:00+03:00';ok=$false},",
+    "  @{v='2020-01-01T02:00:00+04:00';ok=$false},",
+    "  @{v='2020-01-02T00:00:00+02:00';ok=$false},",
+    "  @{v='2020-01-01T00:00:00';ok=$false},",
+    "  @{v='2020-01-01T01:00:00Z';ok=$false},",
+    "  @{v='2020-01-01T01:00:00+03:00 ';ok=$false},",
+    "  @{v='2020-01-32T01:00:00+03:00';ok=$false},",
+    "  @{v='2020-01-01T01:00:00+03:15';ok=$false}",
+    ")",
+    "foreach($case in $cases){",
+    "  $got=Test-Acq2bStartBoundary -Actual $case.v -Expected $expected -PermittedOffsets $offsets",
+    "  if([bool]$got -ne [bool]$case.ok){throw ('acq2b_dst_regression_failed:'+ $case.v)}",
+    "}",
+    "$onlyWinter=[TimeSpan[]]@([TimeSpan]::FromHours(2))",
+    "if(Test-Acq2bStartBoundary -Actual '2020-01-01T01:00:00+03:00' -Expected $expected -PermittedOffsets $onlyWinter){throw 'acq2b_untrusted_dst_offset_accepted'}"
+  ].join("\n");
+  const result=spawnSync(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command",script],{
+    env:syntheticEnv,cwd:repoRoot,encoding:"utf8",windowsHide:true,timeout:15000
+  });
+  assert.equal(result.status,0,result.stderr||result.stdout);
+});
+
 test("unsafe mode, network, secrets and external-write flag are blocked",()=>{
   assert.doesNotThrow(()=>assertAcq2bOfflineBoundary(syntheticEnv));
   for(const mutation of [
@@ -426,6 +461,44 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.notEqual(run("Remove").status,0);
     assert.ok(fs.existsSync(marker));
     fs.unlinkSync(marker);
+    // Keep the independently proven IgnoreNew and B4 cases ahead of any
+    // hosted test-only Disable/Enable transition.
+    // Recovery-only inspection must validate a deliberately disabled EXACT
+    // synthetic task but never enable/update/unregister it implicitly.
+    const hostTask=(verb)=>spawnSync(powershell(),[
+      "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+      "-Command",verb+"-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\' | Out-Null"
+    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
+    assert.notEqual(run("InspectDisabledRecovery").status,0,
+      "Recovery mode accepted an enabled task");
+    const disabled=hostTask("Disable");
+    assert.equal(disabled.status,0,disabled.stderr);
+    try{
+      assert.notEqual(run("Inspect").status,0,"ordinary Inspect allowed disabled task");
+      assert.notEqual(run("Install").status,0,"Install modified disabled task");
+      assert.notEqual(run("Update").status,0,"Update modified disabled task");
+      assert.notEqual(run("Remove").status,0,"Remove deleted disabled task");
+      assert.notEqual(run("InspectDisabledRecovery","1").status,0,
+        "Recovery mode accepted altered expected interval");
+      const recoveryResult=run("InspectDisabledRecovery");
+      assert.equal(recoveryResult.status,0,recoveryResult.stderr||recoveryResult.stdout);
+      const recoveryReceipt=JSON.parse(recoveryResult.stdout);
+      assert.equal(recoveryReceipt.status,"verified_disabled_recovery");
+      assert.equal(recoveryReceipt.recoveryOnly,true);
+      assert.equal(recoveryReceipt.otherTaskInventoryUnchanged,true);
+    }finally{
+      const enabled=hostTask("Enable");
+      assert.equal(enabled.status,0,enabled.stderr);
+    }
+    assert.equal(run("Inspect").status,0,"re-enabled exact hosted test task failed inspection");
+    await waitUntil(()=>{
+      const probe=spawnSync(powershell(),[
+        "-NoProfile","-NonInteractive","-Command",
+        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State"
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
+      return probe.status===0 && probe.stdout.trim()!=="Running"
+        && !fs.readdirSync(fixture).some(n=>n.startsWith("active-"));
+    },30000);
   }catch(error){
     primaryError=error;
     throw error;
