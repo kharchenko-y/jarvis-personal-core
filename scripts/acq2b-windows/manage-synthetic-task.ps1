@@ -292,8 +292,29 @@ switch ($Mode) {
     }
     'Remove' {
         Assert-SafeTask $existing $expectedCurrentInterval
-        Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
-        $status = 'removed'
+        $gate = Acquire-SyntheticTeardownGate
+        try {
+            # Held mutex prevents newly entering workers from crossing the
+            # register-active boundary during task unregister/fixture teardown.
+            $live = Get-ExactTask
+            Assert-SafeTask $live $expectedCurrentInterval
+            if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
+            $artifacts = @(Get-ValidatedSyntheticArtifacts $gate)
+            $live = Get-ExactTask
+            Assert-SafeTask $live $expectedCurrentInterval
+            if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
+            Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
+            if ($null -ne (Get-ExactTask)) { throw 'acq2b_remove_unverified' }
+            Remove-VerifiedSyntheticFixture $gate $artifacts
+            $status = 'removed'
+        } finally {
+            # On denied Remove, preserve task and evidence; release only the
+            # manager's own short-lived mutex. Never delete unknown artifacts.
+            if (Test-Path -LiteralPath $gate) {
+                Assert-PlainDirectory $gate
+                Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
+            }
+        }
     }
 }
 $afterTask = Get-ExactTask
@@ -313,6 +334,7 @@ if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
     configuredIntervalMinutes = if ($Mode -eq 'Remove') { $null } else { $IntervalMinutes }
     repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
     lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
+    syntheticFixtureAbsent = if ($Mode -eq 'Remove') { -not (Test-Path -LiteralPath $syntheticRoot) } else { $null }
     otherTaskInventoryUnchanged = $true
     otherTaskInventoryDigest = $after
     providerCalls = 0
