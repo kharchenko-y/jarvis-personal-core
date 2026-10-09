@@ -149,7 +149,16 @@ function New-ClosedTask {
 }
 
 # Standalone ACQ-2B fixture only. No recursive deletion, no user-supplied path.
-$syntheticRoot = [IO.Path]::GetFullPath((Join-Path $env:TEMP 'jarvis-acq2b-default'))
+# Node owns fixture-root selection. PowerShell TEMP/TMP precedence may differ
+# from Node (notably on hosted Windows runners). Resolve the EXACT worker root
+# using the already-required node.exe runtime, never a caller-supplied path.
+$nodeExecutable = (Get-Command node.exe -ErrorAction Stop).Source
+$workerTempOutput = @(& $nodeExecutable -p 'require("node:os").tmpdir()')
+if ($LASTEXITCODE -ne 0 -or $workerTempOutput.Count -ne 1 -or
+    -not [IO.Path]::IsPathRooted([string]$workerTempOutput[0])) {
+    throw 'acq2b_worker_temp_root_unavailable'
+}
+$syntheticRoot = [IO.Path]::GetFullPath((Join-Path ([string]$workerTempOutput[0]) 'jarvis-acq2b-default'))
 $syntheticGateName = '.lifecycle-guard'
 function Assert-PlainDirectory([string]$location) {
     $entry = Get-Item -LiteralPath $location -Force -ErrorAction Stop
