@@ -442,6 +442,13 @@ test("Windows synthetic task install inspect idempotent update remove never affe
           assert.equal(cleaned.otherTaskInventoryUnchanged,true);
           assert.equal(cleaned.syntheticFixtureAbsent,true);
           assert.equal(fs.existsSync(path.join(os.tmpdir(),"jarvis-acq2b-default")),false);
+          // Hosted Scheduled Task environment may select TEMP rather than
+          // the spawning Node process's TMP. Neither dedicated fixture may
+          // survive a successful synthetic uninstall.
+          if(process.env.TEMP){
+            assert.equal(fs.existsSync(path.join(process.env.TEMP,"jarvis-acq2b-default")),false,
+              "Task Scheduler TEMP synthetic fixture survived Remove");
+          }
           const absent=run("Inspect");
           assert.notEqual(absent.status,0,"synthetic task registration survived Remove");
         }
