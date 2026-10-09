@@ -325,7 +325,7 @@ test("Windows job: timeout terminates real child and grandchild heartbeats",
   } finally {if(proc.exitCode===null)proc.kill();}
 });
 test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},()=>{
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async()=>{
   // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
@@ -381,28 +381,41 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
     assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
     assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
-    // A running task must NEVER be silently unregistered.
-    const start=spawnSync(powershell(),[
-      "-NoProfile","-NonInteractive","-Command",
-      "Start-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle'",
-    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
-    assert.equal(start.status,0,start.stderr);
-    {
-      let running=false;
-      for(let n=0;n<60;n++){
-        const state=spawnSync(powershell(),[
-          "-NoProfile","-NonInteractive","-Command",
-          "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State",
-        ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
-        if(state.stdout.trim()==="Running"){running=true;break;}
-        // This is synchronous hosted-CI polling, not unattended local proof.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
-      }
-      assert.equal(running,true,"failed to observe the real running scheduled task");
+    // A true concurrent synthetic worker remains active for long enough to
+    // test Remove's liveness gate without depending on a 3.5s OS task race.
+    // Also trigger the real scheduled task while the worker is present.
+    const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+    const held=spawn(process.execPath,[
+      worker,"--fixture-root",fixture,"--mode","fresh","--hold-ms","12000",
+    ],{cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+    try {
+      await waitUntil(()=>fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
+      const start=spawnSync(powershell(),[
+        "-NoProfile","-NonInteractive","-Command",
+        "Start-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle'",
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+      assert.equal(start.status,0,start.stderr);
       const denied=run("Remove");
-      assert.notEqual(denied.status,0,"Remove unregistered a running synthetic worker");
+      assert.notEqual(denied.status,0,"Remove unregistered a live synthetic worker");
       assert.ok(denied.stderr.includes("acq2b_task_running")
         || denied.stderr.includes("acq2b_fixture_unexpected_entry"),denied.stderr);
+      const inspected=run("Inspect");
+      assert.equal(inspected.status,0,inspected.stderr);
+      const end=await new Promise((resolve,reject)=>{
+        if(held.exitCode!==null) return resolve(held.exitCode);
+        held.once("exit",resolve);held.once("error",reject);
+      });
+      assert.equal(end,0,"bounded held synthetic worker failed");
+    }finally{if(held.exitCode===null)held.kill();}
+    await waitUntil(()=>!fs.readdirSync(fixture).some(n=>n.startsWith("active-")),15000);
+    // Finish any scheduled worker before hostile artifact-removal tests.
+    for(let n=0;n<25;n++){
+      const state=spawnSync(powershell(),[
+        "-NoProfile","-NonInteractive","-Command",
+        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State",
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+      if(state.status===0 && state.stdout.trim()!=="Running") break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
     }
     // Confirm that an unknown file is not deleted and blocks teardown.
     for(let n=0;n<80;n++){
