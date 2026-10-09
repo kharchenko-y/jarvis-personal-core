@@ -27,6 +27,11 @@ export async function runAcq2bSyntheticWorker({
   const runId = "acq2b-" + randomUUID();
   const releaseLifecycle = await beginSyntheticLifecycle(root, runId);
   try {
+  // CI-only synthetic hold may exercise teardown while even a no-op worker
+  // is registered as live. Ordinary scheduled due/executor hold is unchanged.
+  if (args.mode === "fresh" && args.holdMs > 0) {
+    await new Promise(resolve => setTimeout(resolve, args.holdMs));
+  }
   const journalPath = path.join(root, "scheduler-journal.json");
   const now = Math.floor(Date.now() / 1000);
   const epoch = randomUUID();
