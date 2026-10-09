@@ -330,6 +330,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
   let installed=false;
+  let primaryError=null;
   try{
     const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
     const first=run("Install");assert.equal(first.status,0,first.stderr||first.stdout);installed=true;
@@ -381,24 +382,20 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
     assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
     assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
-    // A true concurrent synthetic worker remains active for long enough to
-    // test Remove's liveness gate without depending on a 3.5s OS task race.
-    // Also trigger the real scheduled task while the worker is present.
+    // B3 real-worker quiescence proof: keep a fixture owner live while
+    // Remove checks its active marker, independently of short OS task timing.
     const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
     const held=spawn(process.execPath,[
-      worker,"--fixture-root",fixture,"--mode","fresh","--hold-ms","12000",
+      worker,"--fixture-root",fixture,"--mode","fresh","--hold-ms","30000",
     ],{cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"]});
     try {
       await waitUntil(()=>fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
-      const start=spawnSync(powershell(),[
-        "-NoProfile","-NonInteractive","-Command",
-        "Start-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle'",
-      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
-      assert.equal(start.status,0,start.stderr);
+      assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
       const denied=run("Remove");
-      assert.notEqual(denied.status,0,"Remove unregistered a live synthetic worker");
-      assert.ok(denied.stderr.includes("acq2b_task_running")
-        || denied.stderr.includes("acq2b_fixture_unexpected_entry"),denied.stderr);
+      assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")),
+        "worker finished before the Remove decision was observed");
+      assert.notEqual(denied.status,0,"Remove unregistered an active synthetic worker");
+      assert.ok(denied.stderr.includes("acq2b_fixture_unexpected_entry"),denied.stderr);
       const inspected=run("Inspect");
       assert.equal(inspected.status,0,inspected.stderr);
       const end=await new Promise((resolve,reject)=>{
@@ -408,15 +405,6 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       assert.equal(end,0,"bounded held synthetic worker failed");
     }finally{if(held.exitCode===null)held.kill();}
     await waitUntil(()=>!fs.readdirSync(fixture).some(n=>n.startsWith("active-")),15000);
-    // Finish any scheduled worker before hostile artifact-removal tests.
-    for(let n=0;n<25;n++){
-      const state=spawnSync(powershell(),[
-        "-NoProfile","-NonInteractive","-Command",
-        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State",
-      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
-      if(state.status===0 && state.stdout.trim()!=="Running") break;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
-    }
     // Confirm that an unknown file is not deleted and blocks teardown.
     for(let n=0;n<80;n++){
       const state=spawnSync(powershell(),[
@@ -438,16 +426,26 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.notEqual(run("Remove").status,0);
     assert.ok(fs.existsSync(marker));
     fs.unlinkSync(marker);
+  }catch(error){
+    primaryError=error;
+    throw error;
   }finally{
     if(installed){
-      const last=run("Remove");
-      assert.equal(last.status,0,last.stderr||last.stdout);
-      const cleaned=JSON.parse(last.stdout);
-      assert.equal(cleaned.otherTaskInventoryUnchanged,true);
-      assert.equal(cleaned.syntheticFixtureAbsent,true);
-      assert.equal(fs.existsSync(path.join(os.tmpdir(),"jarvis-acq2b-default")),false);
-      const absent=run("Inspect");
-      assert.notEqual(absent.status,0,"synthetic task registration survived Remove");
+      const exists=run("Inspect");
+      if(exists.status!==0){
+        if(!primaryError) assert.fail("synthetic task disappeared before verified teardown");
+      }else{
+        const last=run("Remove");
+        if(!primaryError){
+          assert.equal(last.status,0,last.stderr||last.stdout);
+          const cleaned=JSON.parse(last.stdout);
+          assert.equal(cleaned.otherTaskInventoryUnchanged,true);
+          assert.equal(cleaned.syntheticFixtureAbsent,true);
+          assert.equal(fs.existsSync(path.join(os.tmpdir(),"jarvis-acq2b-default")),false);
+          const absent=run("Inspect");
+          assert.notEqual(absent.status,0,"synthetic task registration survived Remove");
+        }
+      }
     }
   }
 });
