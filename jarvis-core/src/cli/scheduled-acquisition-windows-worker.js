@@ -188,7 +188,7 @@ export async function runAcq2bSyntheticWorker({
     modelAuthorized: false,
     semanticGmailAuthorized: false,
   });
-  writeBoundedSyntheticReceipt(root, receipt);
+  await withLifecycleMutex(root, () => writeBoundedSyntheticReceipt(root, receipt));
   return receipt;
   } finally {
     await releaseLifecycle();
@@ -210,7 +210,12 @@ async function withLifecycleMutex(root, operation) {
       break;
     } catch (error) {
       if (error?.code !== "EEXIST") fail("acq2b_lifecycle_mutex_unavailable");
-      const entry = fs.lstatSync(mutex);
+      let entry;
+      try { entry = fs.lstatSync(mutex); }
+      catch (cause) {
+        if (cause?.code === "ENOENT") continue; // concurrent gate release
+        throw cause;
+      }
       if (!entry.isDirectory() || entry.isSymbolicLink()) fail("acq2b_lifecycle_mutex_invalid");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
