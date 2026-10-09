@@ -11,6 +11,10 @@ const REPLAY = "a".repeat(64);
 const DURABLE = "b".repeat(64);
 const UNIT = "calendar:grouped";
 const MAX_HOLD_MS = 90_000;
+export const ACQ2B_STANDALONE_RECEIPT_LIMIT = 16;
+const RECEIPT_NAME = /^receipt-(acq2b-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
+const ACTIVE_NAME = /^active-acq2b-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
+const LIFECYCLE_MUTEX = ".lifecycle-guard";
 
 export async function runAcq2bSyntheticWorker({
   argv = process.argv.slice(2),
@@ -20,12 +24,12 @@ export async function runAcq2bSyntheticWorker({
   assertAcq2bOfflineBoundary(env);
   const args = parseWorkerArguments(argv);
   const root = args.fixtureRoot;
-  if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  if (!fs.statSync(root).isDirectory()) fail("acq2b_fixture_invalid");
+  const runId = "acq2b-" + randomUUID();
+  const releaseLifecycle = await beginSyntheticLifecycle(root, runId);
+  try {
   const journalPath = path.join(root, "scheduler-journal.json");
   const now = Math.floor(Date.now() / 1000);
   const epoch = randomUUID();
-  const runId = "acq2b-" + randomUUID();
   const deps = dependencies || await loadAcq2a();
 
   const descriptor = deps.scheduledAcquisitionUnitDescriptor(UNIT);
@@ -184,9 +188,102 @@ export async function runAcq2bSyntheticWorker({
     modelAuthorized: false,
     semanticGmailAuthorized: false,
   });
-  fs.writeFileSync(path.join(root, "receipt-" + runId + ".json"),
-    JSON.stringify(receipt) + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
+  writeBoundedSyntheticReceipt(root, receipt);
   return receipt;
+  } finally {
+    await releaseLifecycle();
+  }
+}
+
+
+// ACQ-2B only: short filesystem mutex protects the active-worker registry.
+// Unlike the ACQ-2A scheduler lease, this registry covers even no-op and
+// manual loser invocations. Teardown holds the mutex until task removal and
+// validated artifact cleanup finish; a worker cannot enter during teardown.
+async function withLifecycleMutex(root, operation) {
+  const mutex = path.join(root, LIFECYCLE_MUTEX);
+  let acquired = false;
+  for (let n = 0; n < 80; n++) {
+    try {
+      fs.mkdirSync(mutex, { mode: 0o700 });
+      acquired = true;
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") fail("acq2b_lifecycle_mutex_unavailable");
+      const entry = fs.lstatSync(mutex);
+      if (!entry.isDirectory() || entry.isSymbolicLink()) fail("acq2b_lifecycle_mutex_invalid");
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+  if (!acquired) fail("acq2b_lifecycle_mutex_ambiguous");
+  try { return operation(); }
+  finally { fs.rmdirSync(mutex); }
+}
+
+async function beginSyntheticLifecycle(root, runId) {
+  if (!fs.existsSync(root)) {
+    try { fs.mkdirSync(root, { mode: 0o700 }); }
+    catch (error) { if (error?.code !== "EEXIST") throw error; }
+  }
+  const dir = fs.lstatSync(root);
+  if (!dir.isDirectory() || dir.isSymbolicLink()) fail("acq2b_fixture_invalid");
+  const marker = path.join(root, "active-" + runId + ".json");
+  await withLifecycleMutex(root, () => {
+    fs.writeFileSync(marker, JSON.stringify({
+      version: "acq2b-synthetic-active-v1", runId,
+    }) + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
+  });
+  return async () => withLifecycleMutex(root, () => {
+    const entry = fs.lstatSync(marker);
+    if (!entry.isFile() || entry.isSymbolicLink()) fail("acq2b_lifecycle_marker_invalid");
+    fs.unlinkSync(marker);
+  });
+}
+
+// Standalone receipts are disposable diagnostics, never ACQ-2A scheduler
+// truth. Bound them independently; NEVER compact/remove the durable journal,
+// its budget accounting, lock files, unresolved attempts or recovery state.
+export function writeBoundedSyntheticReceipt(root, receipt) {
+  const dir = fs.lstatSync(root);
+  if (!dir.isDirectory() || dir.isSymbolicLink()) fail("acq2b_fixture_invalid");
+  if (!/^acq2b-[0-9a-f-]{36}$/.test(receipt?.runId)
+    || receipt.version !== ACQ2B_WORKER_VERSION) fail("acq2b_receipt_invalid");
+  const candidates = [];
+  for (const name of fs.readdirSync(root)) {
+    const match = RECEIPT_NAME.exec(name);
+    if (!match) continue;
+    const file = path.join(root, name);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8192) {
+      fail("acq2b_receipt_provenance_invalid");
+    }
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(file, "utf8")); }
+    catch { fail("acq2b_receipt_provenance_invalid"); }
+    if (parsed?.version !== ACQ2B_WORKER_VERSION || parsed.runId !== match[1]
+      || parsed.providerCalls !== 0 || parsed.oauthCalls !== 0
+      || parsed.productionWorldStateMutated !== false) {
+      fail("acq2b_receipt_provenance_invalid");
+    }
+    candidates.push({ file, name, mtimeMs: stat.mtimeMs });
+  }
+  const target = path.join(root, "receipt-" + receipt.runId + ".json");
+  fs.writeFileSync(target, JSON.stringify(receipt) + "\n", {
+    encoding: "utf8", flag: "wx", mode: 0o600,
+  });
+  candidates.push({ file: target, name: path.basename(target), mtimeMs: fs.statSync(target).mtimeMs });
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name, "en"));
+  for (const candidate of candidates.slice(ACQ2B_STANDALONE_RECEIPT_LIMIT)) {
+    try {
+      const stat = fs.lstatSync(candidate.file);
+      if (!stat.isFile() || stat.isSymbolicLink()) fail("acq2b_receipt_provenance_invalid");
+      fs.unlinkSync(candidate.file);
+    } catch (error) {
+      // Another concurrent synthetic wake may already have compacted this
+      // exact validated receipt. All other failures remain fail-closed.
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
 }
 
 async function loadAcq2a() {
