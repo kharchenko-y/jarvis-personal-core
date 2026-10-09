@@ -162,6 +162,9 @@ if ($LASTEXITCODE -ne 0 -or $workerTempOutput.Count -ne 1 -or
 }
 $syntheticRoot = [IO.Path]::GetFullPath((Join-Path ([string]$workerTempOutput[0]) 'jarvis-acq2b-default'))
 $syntheticGateName = '.lifecycle-guard'
+# A same-volume rename is the worker-admission retirement boundary. The
+# closed directory is not an execution root and is never created by workers.
+$syntheticRetiredRoot = $syntheticRoot + '.retiring'
 function Assert-PlainDirectory([string]$location) {
     $entry = Get-Item -LiteralPath $location -Force -ErrorAction Stop
     if (-not $entry.PSIsContainer -or
@@ -177,9 +180,16 @@ function Assert-PlainFile([string]$location, [long]$maximumBytes) {
         throw 'acq2b_fixture_file_untrusted'
     }
 }
-function Acquire-SyntheticTeardownGate {
+function Assert-OrCreateInstallFixture {
     if (-not (Test-Path -LiteralPath $syntheticRoot)) {
         [void](New-Item -ItemType Directory -Path $syntheticRoot -ErrorAction Stop)
+    }
+    Assert-PlainDirectory $syntheticRoot
+}
+function Acquire-SyntheticTeardownGate {
+    # Remove must never create an absent instance merely to dismantle it.
+    if (-not (Test-Path -LiteralPath $syntheticRoot)) {
+        throw 'acq2b_fixture_not_installed'
     }
     Assert-PlainDirectory $syntheticRoot
     $gate = Join-Path $syntheticRoot $syntheticGateName
@@ -241,17 +251,55 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
     }
     return $validated.ToArray()
 }
-function Remove-VerifiedSyntheticFixture([string]$gate, [string[]]$artifacts) {
+function Remove-VerifiedSyntheticFixture([string[]]$artifacts) {
+    # The old admission path has already been atomically retired while its
+    # guard remains held. No worker can re-create the old root or enter here.
+    Assert-PlainDirectory $syntheticRetiredRoot
+    $retiredGate = Join-Path $syntheticRetiredRoot $syntheticGateName
     foreach ($file in $artifacts) {
-        # Re-check type immediately before unlink. No wildcard or -Recurse.
-        Assert-PlainFile $file 1048576
-        Remove-Item -LiteralPath $file -Force -ErrorAction Stop
+        # Only validated direct children of the originally inspected root.
+        if ([IO.Path]::GetDirectoryName($file) -ine $syntheticRoot) {
+            throw 'acq2b_fixture_artifact_path_mismatch'
+        }
+        $closedFile = Join-Path $syntheticRetiredRoot ([IO.Path]::GetFileName($file))
+        Assert-PlainFile $closedFile 1048576
+        Remove-Item -LiteralPath $closedFile -Force -ErrorAction Stop
     }
-    Assert-PlainDirectory $gate
-    Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
-    Assert-PlainDirectory $syntheticRoot
-    Remove-Item -LiteralPath $syntheticRoot -Force -ErrorAction Stop
-    if (Test-Path -LiteralPath $syntheticRoot) { throw 'acq2b_fixture_residue' }
+    Assert-PlainDirectory $retiredGate
+    Remove-Item -LiteralPath $retiredGate -Force -ErrorAction Stop
+    Assert-PlainDirectory $syntheticRetiredRoot
+    Remove-Item -LiteralPath $syntheticRetiredRoot -Force -ErrorAction Stop
+    if ((Test-Path -LiteralPath $syntheticRoot) -or
+        (Test-Path -LiteralPath $syntheticRetiredRoot)) {
+        throw 'acq2b_fixture_residue'
+    }
+}
+function Wait-CiTeardownBarrier([string]$stage) {
+    # Test instrumentation only. The real safety boundary is atomic rename,
+    # NOT the presence/timing of this barrier or any sleep interval.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { return }
+    $location = $env:ACQ2B_CI_TEARDOWN_BARRIER
+    if ([string]::IsNullOrEmpty($location)) { return }
+    if ($stage -notin @('gate-held','retired')) { throw 'acq2b_ci_stage_invalid' }
+    $resolved = [IO.Path]::GetFullPath($location)
+    $relative = [IO.Path]::GetRelativePath(([IO.Path]::GetFullPath($workerTempOutput[0])), $resolved)
+    if ($relative -eq '.' -or $relative.StartsWith('..') -or
+        [IO.Path]::IsPathRooted($relative) -or
+        -not [IO.Path]::GetFileName($resolved).StartsWith('jarvis-acq2b-')) {
+        throw 'acq2b_ci_barrier_path_invalid'
+    }
+    Assert-PlainDirectory $resolved
+    $ready = Join-Path $resolved $stage
+    [IO.File]::WriteAllText($ready, "ready`n")
+    $release = Join-Path $resolved ('release-' + $stage)
+    for ($attempt=0; $attempt -lt 600; $attempt++) {
+        if (Test-Path -LiteralPath $release) {
+            Assert-PlainFile $release 1024
+            return
+        }
+        Start-Sleep -Milliseconds 25
+    }
+    throw 'acq2b_ci_teardown_barrier_timeout'
 }
 
 function Get-OtherTaskInventoryDigest {
@@ -277,6 +325,10 @@ switch ($Mode) {
         $status = 'verified'
     }
     'Install' {
+        if (Test-Path -LiteralPath $syntheticRetiredRoot) {
+            throw 'acq2b_retired_fixture_requires_review'
+        }
+        Assert-OrCreateInstallFixture
         if ($null -eq $existing) {
             $definition = New-ClosedTask
             Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -Force:$false | Out-Null
@@ -294,10 +346,12 @@ switch ($Mode) {
     }
     'Remove' {
         Assert-SafeTask $existing $expectedCurrentInterval
+        if (Test-Path -LiteralPath $syntheticRetiredRoot) {
+            throw 'acq2b_retired_fixture_requires_review'
+        }
         $gate = Acquire-SyntheticTeardownGate
+        $retired = $false
         try {
-            # Held mutex prevents newly entering workers from crossing the
-            # register-active boundary during task unregister/fixture teardown.
             $live = Get-ExactTask
             Assert-SafeTask $live $expectedCurrentInterval
             if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
@@ -305,14 +359,35 @@ switch ($Mode) {
             $live = Get-ExactTask
             Assert-SafeTask $live $expectedCurrentInterval
             if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
+            Wait-CiTeardownBarrier 'gate-held'
+            # Close the admission path while keeping its guard INSIDE the
+            # moved directory. Queued workers now fail ENOENT on the old path
+            # and may not initialize a new root. No gate-release gap exists.
+            Move-Item -LiteralPath $syntheticRoot -Destination $syntheticRetiredRoot -ErrorAction Stop
+            $retired = $true
+            Wait-CiTeardownBarrier 'retired'
             Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
             if ($null -ne (Get-ExactTask)) { throw 'acq2b_remove_unverified' }
-            Remove-VerifiedSyntheticFixture $gate $artifacts
+            Remove-VerifiedSyntheticFixture $artifacts
+            $retired = $false
             $status = 'removed'
+        } catch {
+            if ($retired) {
+                # Before task removal, reverse retirement with journal intact.
+                # After removal, keep a CLOSED directory and fail explicitly;
+                # never resurrect a partially dismantled execution root.
+                if ($null -ne (Get-ExactTask)) {
+                    Move-Item -LiteralPath $syntheticRetiredRoot -Destination $syntheticRoot -ErrorAction Stop
+                    $retired = $false
+                } else {
+                    throw ('acq2b_closed_teardown_incomplete_task_absent: ' + $_.Exception.Message)
+                }
+            }
+            throw
         } finally {
-            # On denied Remove, preserve task and evidence; release only the
-            # manager's own short-lived mutex. Never delete unknown artifacts.
-            if (Test-Path -LiteralPath $gate) {
+            # Only release a gate still under the original installed root.
+            # A closed/uncertain retirement remains fail-closed.
+            if (-not $retired -and (Test-Path -LiteralPath $gate)) {
                 Assert-PlainDirectory $gate
                 Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
             }
