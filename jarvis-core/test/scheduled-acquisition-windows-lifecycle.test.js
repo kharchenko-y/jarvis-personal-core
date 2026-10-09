@@ -456,3 +456,100 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
   }
 });
+
+
+test("B4: queued and late manual wakes cannot enter an atomically retired Windows fixture",
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
+  if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
+  const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
+  const retired=fixture+".retiring";
+  const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+  const run=(mode)=>runPowerShell(manager,["-Mode",mode]);
+  const exitOf=(child)=>new Promise((resolve,reject)=>{
+    let stderr="", stdout="";
+    child.stderr.on("data",data=>{stderr+=data;});
+    child.stdout.on("data",data=>{stdout+=data;});
+    child.once("error",reject);
+    child.once("exit",code=>resolve({code,stderr,stdout}));
+  });
+  for(let iteration=0;iteration<2;iteration++){
+    const barrier=temp(t);
+    let installed=false, teardown=null, queued=null;
+    try {
+      const initial=run("Install");
+      assert.equal(initial.status,0,initial.stderr);
+      installed=true;
+      const journal=path.join(fixture,"scheduler-journal.json");
+      const tick=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+      });
+      assert.equal(tick.status,0,tick.stderr);
+      const journalBefore=fs.readFileSync(journal);
+      // Ambiguous retired-state provenance refuses Remove without unregistering
+      // or touching the durable scheduler journal.
+      if(iteration===0){
+        fs.mkdirSync(retired);
+        const refused=run("Remove");
+        assert.notEqual(refused.status,0,"foreign retirement path was accepted");
+        assert.equal(run("Inspect").status,0);
+        assert.deepEqual(fs.readFileSync(journal),journalBefore);
+        fs.rmdirSync(retired);
+      }
+      teardown=spawn(powershell(),[
+        "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+        "-File",manager,"-Mode","Remove",
+      ],{cwd:repoRoot,env:{...syntheticEnv,ACQ2B_CI_TEARDOWN_BARRIER:barrier},
+        windowsHide:true,stdio:["ignore","pipe","pipe"]});
+      const result=exitOf(teardown);
+      await waitUntil(()=>fs.existsSync(path.join(barrier,"gate-held")),15000);
+      assert.ok(fs.existsSync(path.join(fixture,".lifecycle-guard")));
+      queued=spawn(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:{...syntheticEnv,ACQ2B_CI_MUTEX_CONTENDER_DIR:barrier},
+        windowsHide:true,stdio:["ignore","pipe","pipe"]});
+      const queuedResult=exitOf(queued);
+      // A real worker has observed the occupied lifecycle gate. No guessed
+      // scheduler timing or sleep-based race injection is used here.
+      await waitUntil(()=>fs.existsSync(path.join(barrier,"contender-queued")),15000);
+      fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
+      await waitUntil(()=>fs.existsSync(path.join(barrier,"retired")),15000);
+      assert.equal(fs.existsSync(fixture),false,"admission root still exists after retirement");
+      assert.ok(fs.existsSync(path.join(retired,".lifecycle-guard")));
+      // A new manual wake after retirement cannot recreate the old root.
+      const late=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+      });
+      assert.notEqual(late.status,0,"late worker entered a retired installation");
+      assert.equal(fs.existsSync(fixture),false);
+      fs.writeFileSync(path.join(barrier,"release-retired"),"go");
+      const removed=await result;
+      assert.equal(removed.code,0,removed.stderr);
+      const outcome=JSON.parse(removed.stdout.trim());
+      assert.equal(outcome.status,"removed");
+      assert.equal(outcome.otherTaskInventoryUnchanged,true);
+      assert.equal(outcome.syntheticFixtureAbsent,true);
+      installed=false;
+      const loser=await queuedResult;
+      assert.notEqual(loser.code,0,"queued worker entered during fixture retirement");
+      assert.equal(fs.existsSync(fixture),false);
+      assert.equal(fs.existsSync(retired),false);
+      assert.notEqual(run("Inspect").status,0,"Task Scheduler registration survived retirement");
+      // A worker launched after complete teardown also fails closed.
+      const after=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+      });
+      assert.notEqual(after.status,0);
+      assert.equal(fs.existsSync(fixture),false);
+    } finally {
+      // Release only CI synchronization gates; do not delete an uncertain
+      // retired fixture or overwrite the actual synthetic task.
+      fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
+      fs.writeFileSync(path.join(barrier,"release-retired"),"go");
+      if(queued && queued.exitCode===null) queued.kill();
+      if(teardown && teardown.exitCode===null) teardown.kill();
+      if(installed && run("Inspect").status===0){
+        const cleanup=run("Remove");
+        assert.equal(cleanup.status,0,cleanup.stderr);
+      }
+    }
+  }
+});
