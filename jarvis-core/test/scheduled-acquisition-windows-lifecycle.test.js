@@ -389,34 +389,6 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       assert.equal(receipt.configuredIntervalMinutes,5);
       assert.equal(receipt.lifetimeUnbounded,true);
     }
-    // Recovery-only inspection must validate a deliberately disabled EXACT
-    // synthetic task but never enable/update/unregister it implicitly.
-    const hostTask=(verb)=>spawnSync(powershell(),[
-      "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
-      "-Command",verb+"-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\' | Out-Null"
-    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
-    assert.notEqual(run("InspectDisabledRecovery").status,0,
-      "Recovery mode accepted an enabled task");
-    const disabled=hostTask("Disable");
-    assert.equal(disabled.status,0,disabled.stderr);
-    try{
-      assert.notEqual(run("Inspect").status,0,"ordinary Inspect allowed disabled task");
-      assert.notEqual(run("Install").status,0,"Install modified disabled task");
-      assert.notEqual(run("Update").status,0,"Update modified disabled task");
-      assert.notEqual(run("Remove").status,0,"Remove deleted disabled task");
-      assert.notEqual(run("InspectDisabledRecovery","1").status,0,
-        "Recovery mode accepted altered expected interval");
-      const recoveryResult=run("InspectDisabledRecovery");
-      assert.equal(recoveryResult.status,0,recoveryResult.stderr||recoveryResult.stdout);
-      const recoveryReceipt=JSON.parse(recoveryResult.stdout);
-      assert.equal(recoveryReceipt.status,"verified_disabled_recovery");
-      assert.equal(recoveryReceipt.recoveryOnly,true);
-      assert.equal(recoveryReceipt.otherTaskInventoryUnchanged,true);
-    }finally{
-      const enabled=hostTask("Enable");
-      assert.equal(enabled.status,0,enabled.stderr);
-    }
-    assert.equal(run("Inspect").status,0,"re-enabled exact hosted test task failed inspection");
     // The registered task, not just the pure definition, must survive the
     // one-day boundary without a reinstall or finite EndBoundary.
     const driftProof=runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-trigger-exactness.ps1"));
@@ -489,6 +461,44 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.notEqual(run("Remove").status,0);
     assert.ok(fs.existsSync(marker));
     fs.unlinkSync(marker);
+    // Keep the independently proven IgnoreNew and B4 cases ahead of any
+    // hosted test-only Disable/Enable transition.
+    // Recovery-only inspection must validate a deliberately disabled EXACT
+    // synthetic task but never enable/update/unregister it implicitly.
+    const hostTask=(verb)=>spawnSync(powershell(),[
+      "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+      "-Command",verb+"-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\' | Out-Null"
+    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
+    assert.notEqual(run("InspectDisabledRecovery").status,0,
+      "Recovery mode accepted an enabled task");
+    const disabled=hostTask("Disable");
+    assert.equal(disabled.status,0,disabled.stderr);
+    try{
+      assert.notEqual(run("Inspect").status,0,"ordinary Inspect allowed disabled task");
+      assert.notEqual(run("Install").status,0,"Install modified disabled task");
+      assert.notEqual(run("Update").status,0,"Update modified disabled task");
+      assert.notEqual(run("Remove").status,0,"Remove deleted disabled task");
+      assert.notEqual(run("InspectDisabledRecovery","1").status,0,
+        "Recovery mode accepted altered expected interval");
+      const recoveryResult=run("InspectDisabledRecovery");
+      assert.equal(recoveryResult.status,0,recoveryResult.stderr||recoveryResult.stdout);
+      const recoveryReceipt=JSON.parse(recoveryResult.stdout);
+      assert.equal(recoveryReceipt.status,"verified_disabled_recovery");
+      assert.equal(recoveryReceipt.recoveryOnly,true);
+      assert.equal(recoveryReceipt.otherTaskInventoryUnchanged,true);
+    }finally{
+      const enabled=hostTask("Enable");
+      assert.equal(enabled.status,0,enabled.stderr);
+    }
+    assert.equal(run("Inspect").status,0,"re-enabled exact hosted test task failed inspection");
+    await waitUntil(()=>{
+      const probe=spawnSync(powershell(),[
+        "-NoProfile","-NonInteractive","-Command",
+        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State"
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
+      return probe.status===0 && probe.stdout.trim()!=="Running"
+        && !fs.readdirSync(fixture).some(n=>n.startsWith("active-"));
+    },30000);
   }catch(error){
     primaryError=error;
     throw error;
