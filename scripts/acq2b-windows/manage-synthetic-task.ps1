@@ -153,7 +153,7 @@ function New-ClosedTask {
 # from Node (notably on hosted Windows runners). Resolve the EXACT worker root
 # using the already-required node.exe runtime, never a caller-supplied path.
 $nodeExecutable = (Get-Command node.exe -ErrorAction Stop).Source
-$workerTempOutput = @(& $nodeExecutable -p 'require("node:os").tmpdir()')
+$workerTempOutput = @(& $nodeExecutable -p 'process.env.TMP || process.env.TEMP || process.env.USERPROFILE')
 if ($LASTEXITCODE -ne 0 -or $workerTempOutput.Count -ne 1 -or
     -not [IO.Path]::IsPathRooted([string]$workerTempOutput[0])) {
     throw 'acq2b_worker_temp_root_unavailable'
