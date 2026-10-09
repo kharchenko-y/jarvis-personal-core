@@ -152,8 +152,10 @@ function New-ClosedTask {
 # Node owns fixture-root selection. PowerShell TEMP/TMP precedence may differ
 # from Node (notably on hosted Windows runners). Resolve the EXACT worker root
 # using the already-required node.exe runtime, never a caller-supplied path.
+# Match Node's documented Windows order: TEMP before TMP; when neither is
+# available, refuse cleanup rather than guess a fixture path.
 $nodeExecutable = (Get-Command node.exe -ErrorAction Stop).Source
-$workerTempOutput = @(& $nodeExecutable -p 'process.env.TMP || process.env.TEMP || process.env.USERPROFILE')
+$workerTempOutput = @(& $nodeExecutable -p 'process.env.TEMP || process.env.TMP')
 if ($LASTEXITCODE -ne 0 -or $workerTempOutput.Count -ne 1 -or
     -not [IO.Path]::IsPathRooted([string]$workerTempOutput[0])) {
     throw 'acq2b_worker_temp_root_unavailable'
