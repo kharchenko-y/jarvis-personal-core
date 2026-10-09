@@ -222,6 +222,9 @@ async function withLifecycleMutex(root, operation) {
         throw cause;
       }
       if (!entry.isDirectory() || entry.isSymbolicLink()) fail("acq2b_lifecycle_mutex_invalid");
+      // Hosted-Windows-only deterministic race barrier. A real waiter has
+      // observed the occupied gate before the manager retires the fixture.
+      signalCiMutexWaiter();
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
@@ -231,11 +234,15 @@ async function withLifecycleMutex(root, operation) {
 }
 
 async function beginSyntheticLifecycle(root, runId) {
-  if (!fs.existsSync(root)) {
-    try { fs.mkdirSync(root, { mode: 0o700 }); }
-    catch (error) { if (error?.code !== "EEXIST") throw error; }
+  // Never reconstruct a removed/retired synthetic installation. The fixed
+  // Scheduled Task installer owns initial fixture creation. An already queued
+  // worker must fail closed if Remove has atomically retired the root.
+  let dir;
+  try { dir = fs.lstatSync(root); }
+  catch (error) {
+    if (error?.code === "ENOENT") fail("acq2b_fixture_not_installed");
+    throw error;
   }
-  const dir = fs.lstatSync(root);
   if (!dir.isDirectory() || dir.isSymbolicLink()) fail("acq2b_fixture_invalid");
   const marker = path.join(root, "active-" + runId + ".json");
   await withLifecycleMutex(root, () => {
@@ -248,6 +255,23 @@ async function beginSyntheticLifecycle(root, runId) {
     if (!entry.isFile() || entry.isSymbolicLink()) fail("acq2b_lifecycle_marker_invalid");
     fs.unlinkSync(marker);
   });
+}
+
+function signalCiMutexWaiter() {
+  if (process.env.GITHUB_ACTIONS !== "true" ||
+      process.env.RUNNER_ENVIRONMENT !== "github-hosted") return;
+  const signalDir = process.env.ACQ2B_CI_MUTEX_CONTENDER_DIR;
+  if (!signalDir) return;
+  const target = path.resolve(signalDir);
+  const base = path.resolve(os.tmpdir());
+  const relative = path.relative(base, target);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)
+      || !path.basename(target).startsWith("jarvis-acq2b-")) {
+    fail("acq2b_ci_signal_path_invalid");
+  }
+  const entry = fs.lstatSync(target);
+  if (!entry.isDirectory() || entry.isSymbolicLink()) fail("acq2b_ci_signal_path_invalid");
+  fs.writeFileSync(path.join(target, "contender-queued"), "queued\n", {flag:"w"});
 }
 
 // Standalone receipts are disposable diagnostics, never ACQ-2A scheduler
