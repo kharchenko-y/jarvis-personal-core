@@ -282,9 +282,9 @@ function Wait-CiTeardownBarrier([string]$stage) {
     if ([string]::IsNullOrEmpty($location)) { return }
     if ($stage -notin @('gate-held','retired')) { throw 'acq2b_ci_stage_invalid' }
     $resolved = [IO.Path]::GetFullPath($location)
-    $relative = [IO.Path]::GetRelativePath(([IO.Path]::GetFullPath($workerTempOutput[0])), $resolved)
-    if ($relative -eq '.' -or $relative.StartsWith('..') -or
-        [IO.Path]::IsPathRooted($relative) -or
+    # Windows PowerShell 5.1 runs on .NET Framework (no Path.GetRelativePath).
+    $tempPrefix = [IO.Path]::GetFullPath([string]$workerTempOutput[0]).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+    if (-not $resolved.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or
         -not [IO.Path]::GetFileName($resolved).StartsWith('jarvis-acq2b-')) {
         throw 'acq2b_ci_barrier_path_invalid'
     }
