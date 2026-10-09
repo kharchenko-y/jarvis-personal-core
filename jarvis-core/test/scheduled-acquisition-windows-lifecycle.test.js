@@ -1,0 +1,555 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import {
+  ACQ2B_SYNTHETIC_TASK_NAME,
+  ACQ2B_ENTRYPOINT_RELATIVE,
+  ACQ2B_DAILY_START_BOUNDARY,
+  ACQ2B_DAILY_REPETITION_DURATION,
+  createScheduledAcquisitionWindowsTaskDefinition,
+  verifyScheduledAcquisitionWindowsTaskDefinition,
+  assertAcq2bOfflineBoundary,
+} from "../src/academic/scheduled-acquisition-windows-task.js";
+import { runAcq2bSyntheticWorker, ACQ2B_STANDALONE_RECEIPT_LIMIT } from "../src/cli/scheduled-acquisition-windows-worker.js";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const launcher = path.join(repoRoot, "scripts/acq2b-windows/launch-contained.ps1");
+const manager = path.join(repoRoot, "scripts/acq2b-windows/manage-synthetic-task.ps1");
+const syntheticEnv = {
+  ...process.env,
+  JARVIS_OPERATION_MODE: "halt",
+  JARVIS_ALLOW_NETWORK: "false",
+};
+for (const name of [
+  "VU_MOODLE_TOKEN", "GMAIL_ACCESS_TOKEN", "GMAIL_REFRESH_TOKEN",
+  "GMAIL_READONLY_REFRESH_TOKEN","GMAIL_OAUTH_CLIENT_ID","GMAIL_OAUTH_CLIENT_SECRET",
+  "GOOGLE_GMAIL_REFRESH_TOKEN","GOOGLE_CALENDAR_REFRESH_TOKEN",
+  "JARVIS_EXTERNAL_WRITE_AUTHORIZED","JARVIS_ALLOW_WRITES","JARVIS_ALLOW_EXTERNAL_WRITES",
+]) delete syntheticEnv[name];
+
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-acq2b-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function powershell() {
+  return path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+function runPowerShell(script, params = [], env = syntheticEnv) {
+  return spawnSync(powershell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...params], {
+    env, cwd: repoRoot, encoding: "utf8", timeout: 60_000, windowsHide: true,
+  });
+}
+
+async function waitUntil(predicate, ms=7000) {
+  const stop = Date.now()+ms;
+  while (Date.now()<stop) {
+    if (predicate()) return;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  assert.fail("timed out waiting for synthetic lifecycle signal");
+}
+
+function runWorker(dir, mode, more = []) {
+  return runAcq2bSyntheticWorker({
+    env: syntheticEnv,
+    argv: ["--fixture-root", dir, "--mode", mode, ...more],
+  });
+}
+
+test("task definition is deterministic, fixed, current-user interactive and IgnoreNew", () => {
+  const user = "LOCAL\\SyntheticUser";
+  const a = createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot, userId: user, syntheticIntervalMinutes: 5,
+  });
+  const b = createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot, userId: user, syntheticIntervalMinutes: 5,
+  });
+  assert.deepEqual(a,b);
+  assert.equal(a.taskName, ACQ2B_SYNTHETIC_TASK_NAME);
+  assert.ok(a.entrypoint.endsWith(path.join(...ACQ2B_ENTRYPOINT_RELATIVE.split("/"))));
+  assert.deepEqual(a.principal,{userId:user,logonType:"Interactive",runLevel:"Limited"});
+  assert.equal(a.settings.multipleInstances,"IgnoreNew");
+  assert.equal(a.settings.restartCount,0);
+  assert.equal(a.settings.wakeToRun,false);
+  assert.equal(a.settings.startWhenAvailable,true);
+  assert.equal(a.settings.runOnlyIfIdle,false);
+  assert.equal(a.settings.disallowStartIfOnBatteries,false);
+  assert.equal(a.settings.stopIfGoingOnBatteries,false);
+  assert.ok(a.settings.executionTimeLimitSeconds>0&&a.settings.executionTimeLimitSeconds<=120);
+  assert.deepEqual(a.trigger,{
+    type:"Daily",
+    startBoundary:ACQ2B_DAILY_START_BOUNDARY,
+    endBoundary:null,
+    daysInterval:1,
+    repetitionIntervalMinutes:5,
+    repetitionDuration:ACQ2B_DAILY_REPETITION_DURATION,
+    stopAtDurationEnd:false,
+    enabled:true,
+  });
+  assert.equal(verifyScheduledAcquisitionWindowsTaskDefinition(a,a).status,"verified");
+});
+test("production task name, arbitrary task action, extra keys and principal expansion rejected",()=>{
+  const a=createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser"});
+  for (const override of [
+    {taskName:"Jarvis Academic Refresh MCP"},
+    {entrypoint:"C:\\Windows\\System32\\cmd.exe"},
+    {principal:{...a.principal,logonType:"S4U"}},
+    {settings:{...a.settings,multipleInstances:"Parallel"}},
+    {settings:{...a.settings,restartCount:1}},
+    {settings:{...a.settings,wakeToRun:true}},
+    {trigger:{...a.trigger,type:"Once"}},
+    {trigger:{...a.trigger,daysInterval:2}},
+    {trigger:{...a.trigger,startBoundary:"2020-01-02T00:00:00"}},
+    {trigger:{...a.trigger,endBoundary:"2020-01-02T00:00:00"}},
+    {trigger:{...a.trigger,repetitionDuration:"PT1H"}},
+    {trigger:{...a.trigger,repetitionIntervalMinutes:1}},
+    {trigger:{...a.trigger,repetitionIntervalMinutes:60}},
+    {trigger:{...a.trigger,stopAtDurationEnd:true}},
+    {trigger:{...a.trigger,enabled:false}},
+    {unexpectedCommand:"cmd /c taskkill"},
+  ]) {
+    assert.throws(()=>verifyScheduledAcquisitionWindowsTaskDefinition({...a,...override},a));
+  }
+});
+test("synthetic interval is bounded and production cadence unspecified",()=>{
+  for(const minutes of [0,61,-1,1.5,Infinity]) {
+    assert.throws(()=>createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:minutes}));
+  }
+  assert.equal(createScheduledAcquisitionWindowsTaskDefinition({repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:1}).syntheticIntervalMinutes,1);
+});
+test("perpetual Daily trigger covers day two and later without reinstall or production cadence binding",()=>{
+  const config=createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:5,
+  });
+  const anchor=new Date(config.trigger.startBoundary);
+  assert.equal(config.trigger.type,"Daily");
+  assert.equal(config.trigger.endBoundary,null);
+  assert.equal(config.trigger.daysInterval,1);
+  assert.equal(config.trigger.repetitionDuration,"P1D");
+  for(const hoursAfterAnchor of [25,49,73,24*365]){
+    const future=new Date(anchor.getTime()+hoursAfterAnchor*3_600_000);
+    assert.ok(future.getTime()>anchor.getTime()+86_400_000);
+    assert.equal(config.trigger.endBoundary,null);
+    assert.equal(verifyScheduledAcquisitionWindowsTaskDefinition(config,config).status,"verified");
+  }
+  const intervalChanged=createScheduledAcquisitionWindowsTaskDefinition({
+    repoRoot,userId:"LOCAL\\SyntheticUser",syntheticIntervalMinutes:60,
+  });
+  assert.throws(()=>verifyScheduledAcquisitionWindowsTaskDefinition(intervalChanged,config));
+});
+
+test("unsafe mode, network, secrets and external-write flag are blocked",()=>{
+  assert.doesNotThrow(()=>assertAcq2bOfflineBoundary(syntheticEnv));
+  for(const mutation of [
+    {JARVIS_OPERATION_MODE:"read_only"}, {JARVIS_ALLOW_NETWORK:"true"},
+    {GMAIL_OAUTH_CLIENT_SECRET:"synthetic-secret"},
+    {JARVIS_ALLOW_WRITES:"false"},
+  ]) assert.throws(()=>assertAcq2bOfflineBoundary({...syntheticEnv,...mutation}));
+});
+test("worker all-fresh creates bounded no-op with zero synthetic dispatch",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"fresh");
+  assert.equal(out.schedulerStatus,"no_op");
+  assert.equal(out.executorCalls,0);
+  assert.equal(out.providerCalls,0);
+  assert.equal(out.oauthCalls,0);
+  assert.equal(out.productionWorldStateMutated,false);
+  assert.ok(fs.readdirSync(dir).some(p=>p.startsWith("receipt-")));
+});
+test("worker admitted synthetic cycle uses ACQ-2A single-use local runner",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"due");
+  assert.equal(out.schedulerStatus,"admitted");
+  assert.equal(out.status,"completed");
+  assert.equal(out.executorCalls,1);
+  assert.equal(out.providerCalls,0);
+  assert.equal(out.modelAuthorized,false);
+  assert.equal(out.semanticGmailAuthorized,false);
+});
+test("huge synthetic missed backlog performs at most one current reconciliation",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"fresh",["--missed-ticks","1000000000"]);
+  assert.equal(out.missedTickCountObserved,1_000_000_000);
+  assert.equal(out.missedRunsReplayed,0);
+  assert.equal(out.executorCalls,0);
+});
+test("pause fixture cannot mint synthetic dispatch",async(t)=>{
+  const dir=temp(t);
+  const out=await runWorker(dir,"paused");
+  assert.equal(out.executorCalls,0);
+  assert.equal(out.providerCalls,0);
+});
+test("worker never accepts arbitrary executable flags or fixture outside temp root",async(t)=>{
+  const dir=temp(t);
+  await assert.rejects(()=>runWorker(dir,"due",["--execute","powershell.exe"]));
+  await assert.rejects(()=>runAcq2bSyntheticWorker({
+    argv:["--mode","fresh","--fixture-root",repoRoot],env:syntheticEnv
+  }));
+});
+
+test("two manual synthetic wakes race under ACQ-2A cross-process single-flight",
+  {skip:process.platform!=="win32"}, async(t)=>{
+  const dir=temp(t);
+  const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+  const first=spawn(process.execPath,[worker,"--fixture-root",dir,"--mode","due","--hold-ms","2200"],{
+    env:syntheticEnv,cwd:repoRoot,windowsHide:true,stdio:["ignore","pipe","pipe"],
+  });
+  try {
+    await waitUntil(()=>fs.existsSync(path.join(dir,"scheduler-journal.json.scheduler-lock")));
+    const loser=spawnSync(process.execPath,[worker,"--fixture-root",dir,"--mode","due"],{
+      env:syntheticEnv,cwd:repoRoot,windowsHide:true,encoding:"utf8",timeout:15_000,
+    });
+    assert.equal(loser.status,0,loser.stderr);
+    const loserReceipt=JSON.parse(loser.stdout.trim());
+    assert.equal(loserReceipt.executorCalls,0);
+    assert.equal(loserReceipt.providerCalls,0);
+    assert.ok(["no_op","recovery_required"].includes(loserReceipt.status));
+    await new Promise((resolve,reject)=>{first.once("exit",code=>code===0?resolve():reject(new Error("winner failed")));first.once("error",reject);});
+    const receipts=fs.readdirSync(dir).filter(n=>n.startsWith("receipt-"));
+    const completed=receipts.map(n=>JSON.parse(fs.readFileSync(path.join(dir,n),"utf8"))).filter(r=>r.executorCalls===1);
+    assert.equal(completed.length,1);
+  }finally {if(first.exitCode===null)first.kill();}
+});
+
+
+test("B3: synthetic standalone receipts remain bounded while durable ACQ-2A journal survives wakes",async(t)=>{
+  const dir=temp(t);
+  const count=ACQ2B_STANDALONE_RECEIPT_LIMIT+9;
+  for(let i=0;i<count;i++){
+    const result=await runWorker(dir,"fresh");
+    assert.equal(result.providerCalls,0);
+    assert.equal(result.oauthCalls,0);
+    assert.ok(fs.existsSync(path.join(dir,"scheduler-journal.json")));
+    assert.ok(fs.readdirSync(dir).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    assert.deepEqual(fs.readdirSync(dir).filter(n=>n.startsWith("active-")),[]);
+  }
+  const names=fs.readdirSync(dir);
+  assert.equal(names.filter(n=>n.startsWith("receipt-")).length,ACQ2B_STANDALONE_RECEIPT_LIMIT);
+  const journal=JSON.parse(fs.readFileSync(path.join(dir,"scheduler-journal.json"),"utf8"));
+  assert.equal(journal.version,"scheduled-acquisition-journal-v1");
+  assert.equal(journal.installationId,"acq2b.synthetic.local");
+  assert.ok(journal.receipts.length>0,"journal no-op evidence was preserved");
+  assert.ok(journal.budgetWindow,"durable ACQ-2A budget accounting was preserved");
+  assert.equal(names.some(n=>n.includes("scheduler-lock")||n.includes("write-lock")),false);
+});
+
+test("B3: active-worker marker covers the complete admitted synthetic execution",async(t)=>{
+  const dir=temp(t);
+  const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+  const child=spawn(process.execPath,[worker,"--fixture-root",dir,"--mode","due","--hold-ms","1500"],{
+    cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"],
+  });
+  try{
+    await waitUntil(()=>fs.readdirSync(dir).some(n=>n.startsWith("active-acq2b-")));
+    assert.equal(fs.readdirSync(dir).filter(n=>n.startsWith("active-acq2b-")).length,1);
+    const end=await new Promise((resolve,reject)=>{
+      let stderr="";
+      child.stderr.on("data",chunk=>{stderr+=chunk;});
+      child.once("exit",code=>resolve({code,stderr}));
+      child.once("error",reject);
+    });
+    assert.equal(end.code,0,end.stderr);
+    assert.deepEqual(fs.readdirSync(dir).filter(n=>n.startsWith("active-")),[]);
+  }finally{if(child.exitCode===null)child.kill();}
+});
+
+test("Windows job: ordinary parent exit kills surviving synthetic descendants",
+  {skip:process.platform!=="win32"}, async(t)=>{
+    const dir=temp(t);
+    const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,
+      ACQ2B_SYNTH_PARENT_EXIT:"1",ACQ2B_SYNTH_TIMEOUT_MS:"6000"};
+    const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
+      cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+    });
+    try {
+      await waitUntil(()=>fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+      await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
+      const file=path.join(dir,"grandchild.heartbeat");
+      const before=fs.readFileSync(file,"utf8");
+      await new Promise(r=>setTimeout(r,550));
+      assert.equal(fs.readFileSync(file,"utf8"),before);
+    }finally {if(proc.exitCode===null)proc.kill();}
+});
+
+test("Windows job: forcibly terminating launcher stops both child and grandchild heartbeats",
+  {skip:process.platform!=="win32"},async(t)=>{
+  const dir=temp(t);
+  const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,ACQ2B_SYNTH_TIMEOUT_MS:"10000"};
+  const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
+    cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+  });
+  try{
+    await waitUntil(()=>fs.existsSync(path.join(dir,"child.heartbeat"))&&fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+    const kill=spawnSync("taskkill",["/PID",String(proc.pid),"/F"],{encoding:"utf8",windowsHide:true});
+    assert.equal(kill.status,0,kill.stderr);
+    // taskkill may return before the process-exit notification is delivered.
+    // Judge containment only after the exact launcher parent has really exited.
+    await new Promise((resolve,reject)=>{
+      if (proc.exitCode!==null) return resolve();
+      proc.once("exit",resolve);
+      proc.once("error",reject);
+    });
+    // Kernel Job teardown may be observed slightly after taskkill's process-exit
+    // notification. Allow a bounded 1.5s termination window, then require
+    // zero continuing writes over another 750ms for BOTH real descendants.
+    await new Promise(r=>setTimeout(r,1500));
+    const before=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
+    await new Promise(r=>setTimeout(r,750));
+    const after=["child","grandchild"].map(n=>fs.readFileSync(path.join(dir,n+".heartbeat"),"utf8"));
+    assert.deepEqual(after,before);
+  } finally {
+    if(proc.exitCode===null) proc.kill();
+  }
+});
+test("Windows job: timeout terminates real child and grandchild heartbeats",
+  {skip:process.platform!=="win32"},async(t)=>{
+  const dir=temp(t);
+  const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,ACQ2B_SYNTH_TIMEOUT_MS:"1800"};
+  const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
+    cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+  });
+  try{
+    await waitUntil(()=>fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+    await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
+    const file=path.join(dir,"grandchild.heartbeat");
+    const before=fs.readFileSync(file,"utf8");
+    await new Promise(r=>setTimeout(r,550));
+    assert.equal(fs.readFileSync(file,"utf8"),before);
+  } finally {if(proc.exitCode===null)proc.kill();}
+});
+test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async()=>{
+  // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
+  if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
+  const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
+  let installed=false;
+  let primaryError=null;
+  try{
+    const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
+    const first=run("Install");assert.equal(first.status,0,first.stderr||first.stdout);installed=true;
+    const firstObj=JSON.parse(first.stdout);
+    assert.equal(firstObj.otherTaskInventoryUnchanged,true);
+    assert.equal(firstObj.triggerType,"Daily");
+    assert.equal(firstObj.repetitionDuration,"P1D");
+    assert.equal(firstObj.configuredIntervalMinutes,5);
+    assert.equal(firstObj.lifetimeUnbounded,true);
+    // The verifier must reject a valid-looking but substituted cadence.
+    for(const minutes of ["1","60"]){
+      const mismatch=run("Inspect",minutes);
+      assert.notEqual(mismatch.status,0,"Inspect accepted substituted "+minutes+"m cadence");
+    }
+    for(const mode of ["Inspect","Install","Update","Inspect"]){
+      const result=run(mode);assert.equal(result.status,0,result.stderr||result.stdout);
+      const receipt=JSON.parse(result.stdout);
+      assert.equal(receipt.otherTaskInventoryUnchanged,true);
+      assert.equal(receipt.triggerType,"Daily");
+      assert.equal(receipt.repetitionDuration,"P1D");
+      assert.equal(receipt.configuredIntervalMinutes,5);
+      assert.equal(receipt.lifetimeUnbounded,true);
+    }
+    // The registered task, not just the pure definition, must survive the
+    // one-day boundary without a reinstall or finite EndBoundary.
+    const driftProof=runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-trigger-exactness.ps1"));
+    assert.equal(driftProof.status,0,driftProof.stderr||driftProof.stdout);
+    const driftResult=JSON.parse(driftProof.stdout);
+    assert.equal(driftResult.status,"verified");
+    assert.equal(driftResult.shortDurationRejected,true);
+    assert.equal(driftResult.onceTriggerRejected,true);
+    assert.equal(driftResult.cadenceSubstitutionRejected,true);
+    assert.equal(driftResult.futureDayCovered,true);
+    const proof = runPowerShell(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"));
+    assert.equal(proof.status,0,proof.stderr||proof.stdout);
+    const outcome=JSON.parse(proof.stdout);
+    assert.equal(outcome.status,"verified");
+    assert.equal(outcome.scheduledDispatches,1);
+    assert.equal(outcome.manualLoserDispatches,0);
+    assert.equal(outcome.productionTasksTouched,0);
+    // Repeated synthetic wakes must compact standalone diagnostics without
+    // resetting or deleting the independent ACQ-2A accounting journal.
+    for(let i=0;i<ACQ2B_STANDALONE_RECEIPT_LIMIT+8;i++){
+      const tick=spawnSync(process.execPath,[
+        path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js"),
+        "--mode","fresh","--fixture-root",fixture,
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+      assert.equal(tick.status,0,tick.stderr);
+    }
+    assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
+    assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    // B3 real-worker quiescence proof: keep a fixture owner live while
+    // Remove checks its active marker, independently of short OS task timing.
+    const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+    const held=spawn(process.execPath,[
+      worker,"--fixture-root",fixture,"--mode","fresh","--hold-ms","30000",
+    ],{cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+    try {
+      await waitUntil(()=>fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
+      assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
+      const denied=run("Remove");
+      assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")),
+        "worker finished before the Remove decision was observed");
+      assert.notEqual(denied.status,0,"Remove unregistered an active synthetic worker");
+      assert.ok(denied.stderr.includes("acq2b_fixture_unexpected_entry"),denied.stderr);
+      const inspected=run("Inspect");
+      assert.equal(inspected.status,0,inspected.stderr);
+      const end=await new Promise((resolve,reject)=>{
+        if(held.exitCode!==null) return resolve(held.exitCode);
+        held.once("exit",resolve);held.once("error",reject);
+      });
+      assert.equal(end,0,"bounded held synthetic worker failed");
+    }finally{if(held.exitCode===null)held.kill();}
+    await waitUntil(()=>!fs.readdirSync(fixture).some(n=>n.startsWith("active-")),15000);
+    // Confirm that an unknown file is not deleted and blocks teardown.
+    for(let n=0;n<80;n++){
+      const state=spawnSync(powershell(),[
+        "-NoProfile","-NonInteractive","-Command",
+        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State",
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000});
+      if(state.stdout.trim()!=="Running" && !fs.readdirSync(fixture).some(n=>n.startsWith("active-"))) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
+    }
+    const unknown=path.join(fixture,"user-owned-file.txt");
+    fs.writeFileSync(unknown,"do not remove");
+    const refused=run("Remove");
+    assert.notEqual(refused.status,0,"Remove deleted unexpected user-owned contents");
+    assert.equal(fs.readFileSync(unknown,"utf8"),"do not remove");
+    fs.unlinkSync(unknown);
+    // An ambiguous active marker also blocks unregistration.
+    const marker=path.join(fixture,"active-acq2b-00000000-0000-4000-8000-000000000000.json");
+    fs.writeFileSync(marker,"synthetic liveness uncertain");
+    assert.notEqual(run("Remove").status,0);
+    assert.ok(fs.existsSync(marker));
+    fs.unlinkSync(marker);
+  }catch(error){
+    primaryError=error;
+    throw error;
+  }finally{
+    if(installed){
+      const exists=run("Inspect");
+      if(exists.status!==0){
+        if(!primaryError) assert.fail("synthetic task disappeared before verified teardown");
+      }else{
+        const last=run("Remove");
+        if(!primaryError){
+          assert.equal(last.status,0,last.stderr||last.stdout);
+          const cleaned=JSON.parse(last.stdout);
+          assert.equal(cleaned.otherTaskInventoryUnchanged,true);
+          assert.equal(cleaned.syntheticFixtureAbsent,true);
+          assert.equal(fs.existsSync(path.join(os.tmpdir(),"jarvis-acq2b-default")),false);
+          // Hosted Scheduled Task environment may select TEMP rather than
+          // the spawning Node process's TMP. Neither dedicated fixture may
+          // survive a successful synthetic uninstall.
+          if(process.env.TEMP){
+            assert.equal(fs.existsSync(path.join(process.env.TEMP,"jarvis-acq2b-default")),false,
+              "Task Scheduler TEMP synthetic fixture survived Remove");
+          }
+          const absent=run("Inspect");
+          assert.notEqual(absent.status,0,"synthetic task registration survived Remove");
+        }
+      }
+    }
+  }
+});
+
+
+test("B4: queued and late manual wakes cannot enter an atomically retired Windows fixture",
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
+  if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
+  const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
+  const retired=fixture+".retiring";
+  const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
+  const run=(mode)=>runPowerShell(manager,["-Mode",mode]);
+  const exitOf=(child)=>new Promise((resolve,reject)=>{
+    let stderr="", stdout="";
+    child.stderr.on("data",data=>{stderr+=data;});
+    child.stdout.on("data",data=>{stdout+=data;});
+    child.once("error",reject);
+    child.once("exit",code=>resolve({code,stderr,stdout}));
+  });
+  for(let iteration=0;iteration<2;iteration++){
+    const barrier=temp(t);
+    let installed=false, teardown=null, queued=null;
+    try {
+      const initial=run("Install");
+      assert.equal(initial.status,0,initial.stderr);
+      installed=true;
+      const journal=path.join(fixture,"scheduler-journal.json");
+      const tick=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+      });
+      assert.equal(tick.status,0,tick.stderr);
+      const journalBefore=fs.readFileSync(journal);
+      // Ambiguous retired-state provenance refuses Remove without unregistering
+      // or touching the durable scheduler journal.
+      if(iteration===0){
+        fs.mkdirSync(retired);
+        const refused=run("Remove");
+        assert.notEqual(refused.status,0,"foreign retirement path was accepted");
+        assert.equal(run("Inspect").status,0);
+        assert.deepEqual(fs.readFileSync(journal),journalBefore);
+        fs.rmdirSync(retired);
+      }
+      teardown=spawn(powershell(),[
+        "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+        "-File",manager,"-Mode","Remove",
+      ],{cwd:repoRoot,env:{...syntheticEnv,ACQ2B_CI_TEARDOWN_BARRIER:barrier},
+        windowsHide:true,stdio:["ignore","pipe","pipe"]});
+      const result=exitOf(teardown);
+      await waitUntil(()=>fs.existsSync(path.join(barrier,"gate-held")),15000);
+      assert.ok(fs.existsSync(path.join(fixture,".lifecycle-guard")));
+      queued=spawn(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:{...syntheticEnv,ACQ2B_CI_MUTEX_CONTENDER_DIR:barrier},
+        windowsHide:true,stdio:["ignore","pipe","pipe"]});
+      const queuedResult=exitOf(queued);
+      // A real worker has observed the occupied lifecycle gate. No guessed
+      // scheduler timing or sleep-based race injection is used here.
+      await waitUntil(()=>fs.existsSync(path.join(barrier,"contender-queued")),15000);
+      fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
+      await waitUntil(()=>fs.existsSync(path.join(barrier,"retired")),15000);
+      assert.equal(fs.existsSync(fixture),false,"admission root still exists after retirement");
+      assert.ok(fs.existsSync(path.join(retired,".lifecycle-guard")));
+      // A new manual wake after retirement cannot recreate the old root.
+      const late=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+      });
+      assert.notEqual(late.status,0,"late worker entered a retired installation");
+      assert.equal(fs.existsSync(fixture),false);
+      fs.writeFileSync(path.join(barrier,"release-retired"),"go");
+      const removed=await result;
+      assert.equal(removed.code,0,removed.stderr);
+      const outcome=JSON.parse(removed.stdout.trim());
+      assert.equal(outcome.status,"removed");
+      assert.equal(outcome.otherTaskInventoryUnchanged,true);
+      assert.equal(outcome.syntheticFixtureAbsent,true);
+      installed=false;
+      const loser=await queuedResult;
+      assert.notEqual(loser.code,0,"queued worker entered during fixture retirement");
+      assert.equal(fs.existsSync(fixture),false);
+      assert.equal(fs.existsSync(retired),false);
+      assert.notEqual(run("Inspect").status,0,"Task Scheduler registration survived retirement");
+      // A worker launched after complete teardown also fails closed.
+      const after=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+      });
+      assert.notEqual(after.status,0);
+      assert.equal(fs.existsSync(fixture),false);
+    } finally {
+      // Release only CI synchronization gates; do not delete an uncertain
+      // retired fixture or overwrite the actual synthetic task.
+      fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
+      fs.writeFileSync(path.join(barrier,"release-retired"),"go");
+      if(queued && queued.exitCode===null) queued.kill();
+      if(teardown && teardown.exitCode===null) teardown.kill();
+      if(installed && run("Inspect").status===0){
+        const cleanup=run("Remove");
+        assert.equal(cleanup.status,0,cleanup.stderr);
+      }
+    }
+  }
+});
