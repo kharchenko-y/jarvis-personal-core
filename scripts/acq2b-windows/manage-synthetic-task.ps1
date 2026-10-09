@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Install','Inspect','Update','Remove')]
+    [ValidateSet('Install','Inspect','InspectDisabledRecovery','Update','Remove')]
     [string]$Mode,
     [ValidateRange(1,60)]
     [int]$IntervalMinutes = 5,
@@ -23,6 +23,14 @@ $fixedAnchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Gl
 $anchorOffset = [TimeZoneInfo]::Local.GetUtcOffset($fixedAnchor)
 $expectedStartBoundary = ([DateTimeOffset]::new($fixedAnchor, $anchorOffset)).ToString(
     'yyyy-MM-ddTHH:mm:sszzz', [Globalization.CultureInfo]::InvariantCulture)
+# Windows may serialize the identical anchor instant using a daylight/current
+# offset. Only offsets derived from this host's own zone are admissible.
+$permittedStartOffsets = [TimeSpan[]]@(
+    $anchorOffset,
+    [TimeZoneInfo]::Local.GetUtcOffset($fixedAnchor.AddMonths(6)),
+    [TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now)
+)
+. (Join-Path $PSScriptRoot 'start-boundary-contract.ps1')
 $repetitionDuration = 'P1D'
 $expectedCurrentInterval = if ($ExpectedCurrentIntervalMinutes -eq 0) { $IntervalMinutes } else { $ExpectedCurrentIntervalMinutes }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -49,7 +57,7 @@ function Get-ExactTask {
     if ($result.Count -eq 0) { return $null }
     return $result[0]
 }
-function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
+function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisabledRecovery = $false) {
     if ($null -eq $task) { throw 'acq2b_task_missing' }
     if ($task.TaskName -cne $taskName -or $task.TaskPath -ne $taskPath) { throw 'acq2b_task_identity_mismatch' }
     if ($task.Description -cne $description) { throw 'acq2b_task_provenance_mismatch' }
@@ -94,7 +102,8 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
         [int]$trigger.DaysInterval -ne 1) {
         throw 'acq2b_task_trigger_type_mismatch'
     }
-    $startMatches = [string]$trigger.StartBoundary -ceq $expectedStartBoundary
+    $startMatches = Test-Acq2bStartBoundary -Actual ([string]$trigger.StartBoundary) `
+        -Expected $expectedStartBoundary -PermittedOffsets $permittedStartOffsets
     $noEndBoundary = [string]::IsNullOrEmpty([string]$trigger.EndBoundary)
     $enabledMatches = $trigger.Enabled -eq $true
     if (-not $startMatches -or -not $noEndBoundary -or -not $enabledMatches) {
@@ -126,7 +135,15 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes) {
             throw 'acq2b_task_random_delay_mismatch'
         }
     }
-    if ($task.Settings.Enabled -ne $true) { throw 'acq2b_task_disabled' }
+    if ($expectDisabledRecovery) {
+        # Recovery-only read path: must be exactly the deliberately disabled
+        # synthetic task. Does NOT change task or trigger settings.
+        if ($task.Settings.Enabled -ne $false -or [string]$task.State -ne 'Disabled') {
+            throw 'acq2b_recovery_requires_disabled'
+        }
+    } elseif ($task.Settings.Enabled -ne $true) {
+        throw 'acq2b_task_disabled'
+    }
 }
 function New-ClosedTask {
     $action = New-ScheduledTaskAction -Execute $powershell -Argument $actionArguments -WorkingDirectory $repoRoot
@@ -324,6 +341,10 @@ switch ($Mode) {
         Assert-SafeTask $existing $expectedCurrentInterval
         $status = 'verified'
     }
+    'InspectDisabledRecovery' {
+        Assert-SafeTask $existing $expectedCurrentInterval $true
+        $status = 'verified_disabled_recovery'
+    }
     'Install' {
         if (Test-Path -LiteralPath $syntheticRetiredRoot) {
             throw 'acq2b_retired_fixture_requires_review'
@@ -398,7 +419,7 @@ $afterTask = Get-ExactTask
 if ($Mode -eq 'Remove') {
     if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
 } else {
-    Assert-SafeTask $afterTask $IntervalMinutes
+    Assert-SafeTask $afterTask $IntervalMinutes ($Mode -eq 'InspectDisabledRecovery')
 }
 $after = Get-OtherTaskInventoryDigest
 if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
@@ -412,6 +433,7 @@ if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
     repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
     lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
     syntheticFixtureAbsent = if ($Mode -eq 'Remove') { -not (Test-Path -LiteralPath $syntheticRoot) } else { $null }
+    recoveryOnly = ($Mode -eq 'InspectDisabledRecovery')
     otherTaskInventoryUnchanged = $true
     otherTaskInventoryDigest = $after
     providerCalls = 0
