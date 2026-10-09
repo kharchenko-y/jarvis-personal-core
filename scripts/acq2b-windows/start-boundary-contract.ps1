@@ -22,7 +22,7 @@ function Test-Acq2bStartBoundary {
         -not [DateTimeOffset]::TryParseExact($Expected, $format, $culture, $style, [ref]$expectedInstant)) {
         return $false
     }
-    if ($actualInstant.UtcTicks -ne $expectedInstant.UtcTicks) {
+    if ($actualInstant.UtcDateTime.Ticks -ne $expectedInstant.UtcDateTime.Ticks) {
         return $false
     }
     foreach ($offset in $PermittedOffsets) {
