@@ -50,9 +50,13 @@ function Assert-WshPolicyAvailable {
                       'HKCU:\SOFTWARE\Microsoft\Windows Script Host\Settings')) {
         $keyItem = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
         if ($null -eq $keyItem) { continue }
-        $value = Get-ItemPropertyValue -LiteralPath $key -Name 'Enabled' -ErrorAction SilentlyContinue
-        if ($null -ne $value -and [int]$value -eq 0) {
-            throw 'acq2b_wsh_policy_disabled'
+        # An absent Enabled value is Windows' permitted default; a present
+        # explicit block (or malformed policy) must fail closed.
+        if (@($keyItem.GetValueNames()) -contains 'Enabled') {
+            $raw = $keyItem.GetValue('Enabled')
+            if ($raw -isnot [int] -or $raw -ne 1) {
+                throw 'acq2b_wsh_policy_disabled'
+            }
         }
     }
 }
