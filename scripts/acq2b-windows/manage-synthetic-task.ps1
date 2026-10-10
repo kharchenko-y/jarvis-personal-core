@@ -48,10 +48,9 @@ $actionArguments = '//B //Nologo "' + $headlessEntrypoint + '"'
 function Assert-WshPolicyAvailable {
     foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows Script Host\Settings',
                       'HKCU:\SOFTWARE\Microsoft\Windows Script Host\Settings')) {
-        $enabledValue = Get-ItemPropertyValue -LiteralPath $key -Name 'Enabled' -ErrorAction SilentlyContinue
-        if ($null -ne $enabledValue -and [int]$enabledValue -eq 0) {
-            throw 'acq2b_wsh_policy_disabled'
-        }
+        $config = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($null -ne $config -and $null -ne $config.Enabled -and
+            [int]$config.Enabled -eq 0) { throw 'acq2b_wsh_policy_disabled' }
     }
 }
 $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -385,109 +384,7 @@ switch ($Mode) {
         $status = 'verified_disabled_legacy'
     }
     'MigrateDisabledHeadless' {
-        if ($ExpectedTaskXmlSha256 -cnotmatch '^[0-9a-f]{64}
-        if (Test-Path -LiteralPath $syntheticRetiredRoot) {
-            throw 'acq2b_retired_fixture_requires_review'
-        }
-        Assert-OrCreateInstallFixture
-        if ($null -eq $existing) {
-            $definition = New-ClosedTask
-            Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -Force:$false | Out-Null
-            $status = 'installed'
-        } else {
-            Assert-SafeTask $existing $expectedCurrentInterval
-            $status = 'already_installed'
-        }
-    }
-    'Update' {
-        Assert-SafeTask $existing $expectedCurrentInterval
-        $definition = New-ClosedTask
-        Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $definition.Actions -Trigger $definition.Triggers -Settings $definition.Settings -Principal $definition.Principal | Out-Null
-        $status = 'updated'
-    }
-    'Remove' {
-        Assert-SafeTask $existing $expectedCurrentInterval
-        if (Test-Path -LiteralPath $syntheticRetiredRoot) {
-            throw 'acq2b_retired_fixture_requires_review'
-        }
-        $gate = Acquire-SyntheticTeardownGate
-        $retired = $false
-        try {
-            $live = Get-ExactTask
-            Assert-SafeTask $live $expectedCurrentInterval
-            if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
-            $artifacts = @(Get-ValidatedSyntheticArtifacts $gate)
-            $live = Get-ExactTask
-            Assert-SafeTask $live $expectedCurrentInterval
-            if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }
-            Wait-CiTeardownBarrier 'gate-held'
-            # Close the admission path while keeping its guard INSIDE the
-            # moved directory. Queued workers now fail ENOENT on the old path
-            # and may not initialize a new root. No gate-release gap exists.
-            Move-Item -LiteralPath $syntheticRoot -Destination $syntheticRetiredRoot -ErrorAction Stop
-            $retired = $true
-            Wait-CiTeardownBarrier 'retired'
-            Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
-            if ($null -ne (Get-ExactTask)) { throw 'acq2b_remove_unverified' }
-            Remove-VerifiedSyntheticFixture $artifacts
-            $retired = $false
-            $status = 'removed'
-        } catch {
-            if ($retired) {
-                # Before task removal, reverse retirement with journal intact.
-                # After removal, keep a CLOSED directory and fail explicitly;
-                # never resurrect a partially dismantled execution root.
-                if ($null -ne (Get-ExactTask)) {
-                    Move-Item -LiteralPath $syntheticRetiredRoot -Destination $syntheticRoot -ErrorAction Stop
-                    $retired = $false
-                } else {
-                    throw ('acq2b_closed_teardown_incomplete_task_absent: ' + $_.Exception.Message)
-                }
-            }
-            throw
-        } finally {
-            # Only release a gate still under the original installed root.
-            # A closed/uncertain retirement remains fail-closed.
-            if (-not $retired -and (Test-Path -LiteralPath $gate)) {
-                Assert-PlainDirectory $gate
-                Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
-            }
-        }
-    }
-}
-$afterTask = Get-ExactTask
-if ($Mode -eq 'Remove') {
-    if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
-} else {
-    if ($Mode -eq 'InspectDisabledLegacy') {
-        Assert-SafeTask $afterTask $IntervalMinutes $true $true
-    } else {
-        Assert-SafeTask $afterTask $IntervalMinutes ($Mode -in @('InspectDisabledRecovery','MigrateDisabledHeadless'))
-    }
-}
-$after = Get-OtherTaskInventoryDigest
-if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
-[ordered]@{
-    version = 'scheduled-acquisition-windows-task-management-v1'
-    mode = $Mode
-    status = $status
-    taskName = $taskName
-    triggerType = if ($Mode -eq 'Remove') { $null } else { 'Daily' }
-    configuredIntervalMinutes = if ($Mode -eq 'Remove') { $null } else { $IntervalMinutes }
-    repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
-    lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
-    syntheticFixtureAbsent = if ($Mode -eq 'Remove') { -not (Test-Path -LiteralPath $syntheticRoot) } else { $null }
-    recoveryOnly = ($Mode -in @('InspectDisabledRecovery','InspectDisabledLegacy'))
-    migrationOnly = ($Mode -eq 'MigrateDisabledHeadless')
-    preTaskXmlSha256 = if ($Mode -eq 'MigrateDisabledHeadless') { $preXmlSha256 } else { $null }
-    postTaskXmlSha256 = if ($Mode -eq 'MigrateDisabledHeadless') { $postXmlSha256 } else { $null }
-    taskXmlSha256 = if ($Mode -in @('InspectDisabledLegacy','InspectDisabledRecovery')) { Get-XmlDigest (Get-ExactTaskXml) } else { $null }
-    otherTaskInventoryUnchanged = $true
-    otherTaskInventoryDigest = $after
-    providerCalls = 0
-    productionTaskMutationAuthorized = $false
-} | ConvertTo-Json -Compress -Depth 5
-) {
+        if ($ExpectedTaskXmlSha256 -cnotmatch '^[0-9a-f]{64}$') {
             throw 'acq2b_migration_xml_digest_required'
         }
         Assert-WshPolicyAvailable
@@ -620,7 +517,11 @@ $afterTask = Get-ExactTask
 if ($Mode -eq 'Remove') {
     if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
 } else {
-    Assert-SafeTask $afterTask $IntervalMinutes ($Mode -eq 'InspectDisabledRecovery')
+    if ($Mode -eq 'InspectDisabledLegacy') {
+        Assert-SafeTask $afterTask $IntervalMinutes $true $true
+    } else {
+        Assert-SafeTask $afterTask $IntervalMinutes ($Mode -in @('InspectDisabledRecovery','MigrateDisabledHeadless'))
+    }
 }
 $after = Get-OtherTaskInventoryDigest
 if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
@@ -634,7 +535,11 @@ if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
     repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
     lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
     syntheticFixtureAbsent = if ($Mode -eq 'Remove') { -not (Test-Path -LiteralPath $syntheticRoot) } else { $null }
-    recoveryOnly = ($Mode -eq 'InspectDisabledRecovery')
+    recoveryOnly = ($Mode -in @('InspectDisabledRecovery','InspectDisabledLegacy'))
+    migrationOnly = ($Mode -eq 'MigrateDisabledHeadless')
+    preTaskXmlSha256 = if ($Mode -eq 'MigrateDisabledHeadless') { $preXmlSha256 } else { $null }
+    postTaskXmlSha256 = if ($Mode -eq 'MigrateDisabledHeadless') { $postXmlSha256 } else { $null }
+    taskXmlSha256 = if ($Mode -in @('InspectDisabledLegacy','InspectDisabledRecovery')) { Get-XmlDigest (Get-ExactTaskXml) } else { $null }
     otherTaskInventoryUnchanged = $true
     otherTaskInventoryDigest = $after
     providerCalls = 0
