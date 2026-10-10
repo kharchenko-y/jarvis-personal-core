@@ -48,9 +48,12 @@ $actionArguments = '//B //Nologo "' + $headlessEntrypoint + '"'
 function Assert-WshPolicyAvailable {
     foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows Script Host\Settings',
                       'HKCU:\SOFTWARE\Microsoft\Windows Script Host\Settings')) {
-        $config = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-        if ($null -ne $config -and $null -ne $config.Enabled -and
-            [int]$config.Enabled -eq 0) { throw 'acq2b_wsh_policy_disabled' }
+        $keyItem = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($null -eq $keyItem) { continue }
+        $value = Get-ItemPropertyValue -LiteralPath $key -Name 'Enabled' -ErrorAction SilentlyContinue
+        if ($null -ne $value -and [int]$value -eq 0) {
+            throw 'acq2b_wsh_policy_disabled'
+        }
     }
 }
 $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
