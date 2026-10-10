@@ -1,11 +1,12 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Install','Inspect','InspectDisabledRecovery','Update','Remove')]
+    [ValidateSet('Install','Inspect','InspectDisabledRecovery','InspectDisabledLegacy','MigrateDisabledHeadless','Update','Remove')]
     [string]$Mode,
     [ValidateRange(1,60)]
     [int]$IntervalMinutes = 5,
     [ValidateRange(0,60)]
-    [int]$ExpectedCurrentIntervalMinutes = 0
+    [int]$ExpectedCurrentIntervalMinutes = 0,
+    [string]$ExpectedTaskXmlSha256 = ''
 )
 # ACQ-2B ONLY. NEVER manage any existing production Scheduled Task.
 $ErrorActionPreference = 'Stop'
@@ -36,9 +37,22 @@ $expectedCurrentInterval = if ($ExpectedCurrentIntervalMinutes -eq 0) { $Interva
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $entrypoint = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'launch-contained.ps1'))
 $powershell = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
-if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf)) { throw 'acq2b_entrypoint_missing' }
-if ($entrypoint.Contains('"') -or $repoRoot.Contains('"')) { throw 'acq2b_path_invalid' }
-$actionArguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $entrypoint + '"'
+$wscript = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\wscript.exe'))
+$headlessEntrypoint = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'launch-headless.js'))
+if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $headlessEntrypoint -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw 'acq2b_entrypoint_missing' }
+if ($repoRoot.Contains('"') -or $repoRoot.Contains('%')) { throw 'acq2b_path_invalid' }
+$legacyActionArguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $entrypoint + '"'
+$actionArguments = '//B //Nologo "' + $headlessEntrypoint + '"'
+function Assert-WshPolicyAvailable {
+    foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows Script Host\Settings',
+                      'HKCU:\SOFTWARE\Microsoft\Windows Script Host\Settings')) {
+        $config = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($null -ne $config -and $null -ne $config.Enabled -and
+            [int]$config.Enabled -eq 0) { throw 'acq2b_wsh_policy_disabled' }
+    }
+}
 $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if (-not $currentSid.StartsWith('S-1-5-21-')) { throw 'acq2b_interactive_user_required' }
 if ($env:JARVIS_OPERATION_MODE -ne 'halt' -or $env:JARVIS_ALLOW_NETWORK -ne 'false') {
@@ -57,13 +71,15 @@ function Get-ExactTask {
     if ($result.Count -eq 0) { return $null }
     return $result[0]
 }
-function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisabledRecovery = $false) {
+function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisabledRecovery = $false, [bool]$legacyAction = $false) {
     if ($null -eq $task) { throw 'acq2b_task_missing' }
     if ($task.TaskName -cne $taskName -or $task.TaskPath -ne $taskPath) { throw 'acq2b_task_identity_mismatch' }
     if ($task.Description -cne $description) { throw 'acq2b_task_provenance_mismatch' }
     if ($task.Actions.Count -ne 1 -or $task.Triggers.Count -ne 1) { throw 'acq2b_extra_action_or_trigger' }
     $action = $task.Actions[0]
-    if ($action.Execute -ine $powershell -or $action.Arguments -cne $actionArguments -or
+    $expectedExe = if ($legacyAction) { $powershell } else { $wscript }
+    $expectedArgs = if ($legacyAction) { $legacyActionArguments } else { $actionArguments }
+    if ($action.Execute -ine $expectedExe -or $action.Arguments -cne $expectedArgs -or
         $action.WorkingDirectory -ine $repoRoot) {
         throw 'acq2b_task_action_mismatch'
     }
@@ -146,7 +162,8 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisa
     }
 }
 function New-ClosedTask {
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $actionArguments -WorkingDirectory $repoRoot
+    Assert-WshPolicyAvailable
+    $action = New-ScheduledTaskAction -Execute $wscript -Argument $actionArguments -WorkingDirectory $repoRoot
     # Each daily trigger renews its 24h repetition pattern. No end boundary.
     $anchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     $trigger = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
@@ -319,6 +336,23 @@ function Wait-CiTeardownBarrier([string]$stage) {
     throw 'acq2b_ci_teardown_barrier_timeout'
 }
 
+function Get-ExactTaskXml {
+    $xml = Export-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$xml)) { throw 'acq2b_task_xml_unavailable' }
+    return [string]$xml
+}
+function Get-XmlDigest([string]$xml) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Get-JournalDigest {
+    $file = Join-Path $syntheticRoot 'scheduler-journal.json'
+    Assert-PlainFile $file 1048576
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($file)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
 function Get-OtherTaskInventoryDigest {
     $list = @(Get-ScheduledTask | Where-Object { $_.TaskName -ne $taskName } |
        Sort-Object TaskPath,TaskName | ForEach-Object {
@@ -344,6 +378,10 @@ switch ($Mode) {
     'InspectDisabledRecovery' {
         Assert-SafeTask $existing $expectedCurrentInterval $true
         $status = 'verified_disabled_recovery'
+    }
+    'InspectDisabledLegacy' {
+        Assert-SafeTask $existing $expectedCurrentInterval $true $true
+        $status = 'verified_disabled_legacy'
     }
     'Install' {
         if (Test-Path -LiteralPath $syntheticRetiredRoot) {
