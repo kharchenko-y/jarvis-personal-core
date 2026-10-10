@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 export const ACQ2B_SYNTHETIC_TASK_NAME = "Jarvis ACQ2B Synthetic Lifecycle";
 export const ACQ2B_WINDOWS_TASK_VERSION = "scheduled-acquisition-windows-task-v1";
-export const ACQ2B_ENTRYPOINT_RELATIVE = "scripts/acq2b-windows/launch-contained.ps1";
+export const ACQ2B_ENTRYPOINT_RELATIVE = "scripts/acq2b-windows/launch-headless.js";
 export const ACQ2B_TASK_DESCRIPTION = "Jarvis ACQ2B provider-free synthetic lifecycle v1; no production acquisition";
 const PATH_MAX = 4096;
 const EXECUTION_SECONDS = 120;
