@@ -374,7 +374,7 @@ test("Windows job: timeout terminates real child and grandchild heartbeats",
   } finally {if(proc.exitCode===null)proc.kill();}
 });
 test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async()=>{
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
   // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
@@ -547,6 +547,91 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       const replay=runPowerShell(manager,["-Mode","MigrateDisabledHeadless",
         "-ExpectedTaskXmlSha256",legacyReceipt.taskXmlSha256]);
       assert.notEqual(replay.status,0,"migration re-applied over new action");
+
+      // Deterministic injected failure: no write yet means an exact legacy
+      // action requires identity/journal proof but NO compensation write.
+      const reset=setAction("legacy");
+      assert.equal(reset.status,0,reset.stderr);
+      const inspectBefore=run("InspectDisabledLegacy");
+      assert.equal(inspectBefore.status,0,inspectBefore.stderr);
+      const initialHash=JSON.parse(inspectBefore.stdout).taskXmlSha256;
+      const journalForFaults=fs.readFileSync(path.join(fixture,"scheduler-journal.json"));
+      const migrationArgs=["-Mode","MigrateDisabledHeadless",
+        "-ExpectedTaskXmlSha256",initialHash];
+      const beforeWrite=runPowerShell(manager,migrationArgs,{
+        ...syntheticEnv,ACQ2B_CI_MIGRATION_FAIL_AT:"before-write"
+      });
+      assert.notEqual(beforeWrite.status,0,"pre-write injected failure accepted");
+      assert.match(beforeWrite.stderr,/acq2b_migration_failed:/);
+      const unchanged=run("InspectDisabledLegacy");
+      assert.equal(unchanged.status,0,unchanged.stderr);
+      assert.equal(JSON.parse(unchanged.stdout).taskXmlSha256,initialHash,
+        "pre-write failure changed exact legacy task XML");
+
+      // Exact intended new action + injected failure: full provenance
+      // validation permits rollback to the original XML and durable journal.
+      const afterWrite=runPowerShell(manager,migrationArgs,{
+        ...syntheticEnv,ACQ2B_CI_MIGRATION_FAIL_AT:"after-write"
+      });
+      assert.notEqual(afterWrite.status,0,"post-write injected failure accepted");
+      assert.match(afterWrite.stderr,/acq2b_migration_failed:/);
+      const rolledBack=run("InspectDisabledLegacy");
+      assert.equal(rolledBack.status,0,rolledBack.stderr);
+      assert.equal(JSON.parse(rolledBack.stdout).taskXmlSha256,initialHash,
+        "exact new headless action did not rollback to legacy XML");
+      assert.deepEqual(fs.readFileSync(path.join(fixture,"scheduler-journal.json")),journalForFaults);
+
+      // Adversarial concurrency: pause AFTER Set-ScheduledTask has installed
+      // headless, replace ONLY the hosted synthetic action with an unexpected
+      // one, then release migration into catch. Compensation must NOT overwrite
+      // the substituted action, even though task remains Disabled.
+      const barrier=temp(t);
+      const migrating=spawn(powershell(),[
+        "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+        "-File",manager,...migrationArgs,
+      ],{
+        cwd:repoRoot,env:{
+          ...syntheticEnv,
+          ACQ2B_CI_MIGRATION_FAIL_AT:"after-write",
+          ACQ2B_CI_MIGRATION_BARRIER:barrier,
+        },windowsHide:true,stdio:["ignore","pipe","pipe"],
+      });
+      const migratingResult=new Promise((resolve,reject)=>{
+        let stdout="",stderr="";
+        migrating.stdout.on("data",chunk=>{stdout+=chunk;});
+        migrating.stderr.on("data",chunk=>{stderr+=chunk;});
+        migrating.once("error",reject);
+        migrating.once("exit",code=>resolve({code,stdout,stderr}));
+      });
+      try {
+        await waitUntil(()=>fs.existsSync(path.join(barrier,"after-write-ready")),30000);
+        const unexpected=setAction("headless",true);
+        assert.equal(unexpected.status,0,unexpected.stderr);
+        const readExactXml=()=>{
+          const r=spawnSync(powershell(),["-NoProfile","-NonInteractive",
+            "-Command","Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'"],{
+            cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+          });
+          assert.equal(r.status,0,r.stderr);
+          return r.stdout;
+        };
+        const foreignXml=readExactXml();
+        assert.notEqual(run("InspectDisabledRecovery").status,0,
+          "foreign injected action passed new disabled inspection");
+        assert.notEqual(run("InspectDisabledLegacy").status,0,
+          "foreign injected action passed legacy disabled inspection");
+        fs.writeFileSync(path.join(barrier,"release-after-write"),"go");
+        const failure=await migratingResult;
+        assert.notEqual(failure.code,0,"foreign action was silently compensated");
+        assert.match(failure.stderr,/acq2b_migration_recovery_required:unexpected_action/);
+        assert.equal(readExactXml(),foreignXml,
+          "migration rollback overwrote a foreign action/configuration");
+        assert.deepEqual(fs.readFileSync(path.join(fixture,"scheduler-journal.json")),
+          journalForFaults,"adversarial rollback touched durable accounting");
+      }finally{
+        fs.writeFileSync(path.join(barrier,"release-after-write"),"go");
+        if(migrating.exitCode===null) migrating.kill();
+      }
     } finally {
       // Hosted runner only: restore exact new action before enabling/teardown.
       const restore=setAction("headless");
