@@ -1,11 +1,12 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Install','Inspect','InspectDisabledRecovery','Update','Remove')]
+    [ValidateSet('Install','Inspect','InspectDisabledRecovery','InspectDisabledLegacy','MigrateDisabledHeadless','Update','Remove')]
     [string]$Mode,
     [ValidateRange(1,60)]
     [int]$IntervalMinutes = 5,
     [ValidateRange(0,60)]
-    [int]$ExpectedCurrentIntervalMinutes = 0
+    [int]$ExpectedCurrentIntervalMinutes = 0,
+    [string]$ExpectedTaskXmlSha256 = ''
 )
 # ACQ-2B ONLY. NEVER manage any existing production Scheduled Task.
 $ErrorActionPreference = 'Stop'
@@ -36,9 +37,29 @@ $expectedCurrentInterval = if ($ExpectedCurrentIntervalMinutes -eq 0) { $Interva
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $entrypoint = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'launch-contained.ps1'))
 $powershell = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
-if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf)) { throw 'acq2b_entrypoint_missing' }
-if ($entrypoint.Contains('"') -or $repoRoot.Contains('"')) { throw 'acq2b_path_invalid' }
-$actionArguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $entrypoint + '"'
+$wscript = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\wscript.exe'))
+$headlessEntrypoint = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'launch-headless.js'))
+if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $headlessEntrypoint -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw 'acq2b_entrypoint_missing' }
+if ($repoRoot.Contains('"') -or $repoRoot.Contains('%')) { throw 'acq2b_path_invalid' }
+$legacyActionArguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $entrypoint + '"'
+$actionArguments = '//B //Nologo "' + $headlessEntrypoint + '"'
+function Assert-WshPolicyAvailable {
+    foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows Script Host\Settings',
+                      'HKCU:\SOFTWARE\Microsoft\Windows Script Host\Settings')) {
+        $keyItem = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($null -eq $keyItem) { continue }
+        # An absent Enabled value is Windows' permitted default; a present
+        # explicit block (or malformed policy) must fail closed.
+        if (@($keyItem.GetValueNames()) -contains 'Enabled') {
+            $raw = $keyItem.GetValue('Enabled')
+            if ($raw -isnot [int] -or $raw -ne 1) {
+                throw 'acq2b_wsh_policy_disabled'
+            }
+        }
+    }
+}
 $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if (-not $currentSid.StartsWith('S-1-5-21-')) { throw 'acq2b_interactive_user_required' }
 if ($env:JARVIS_OPERATION_MODE -ne 'halt' -or $env:JARVIS_ALLOW_NETWORK -ne 'false') {
@@ -57,13 +78,15 @@ function Get-ExactTask {
     if ($result.Count -eq 0) { return $null }
     return $result[0]
 }
-function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisabledRecovery = $false) {
+function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisabledRecovery = $false, [bool]$legacyAction = $false) {
     if ($null -eq $task) { throw 'acq2b_task_missing' }
     if ($task.TaskName -cne $taskName -or $task.TaskPath -ne $taskPath) { throw 'acq2b_task_identity_mismatch' }
     if ($task.Description -cne $description) { throw 'acq2b_task_provenance_mismatch' }
     if ($task.Actions.Count -ne 1 -or $task.Triggers.Count -ne 1) { throw 'acq2b_extra_action_or_trigger' }
     $action = $task.Actions[0]
-    if ($action.Execute -ine $powershell -or $action.Arguments -cne $actionArguments -or
+    $expectedExe = if ($legacyAction) { $powershell } else { $wscript }
+    $expectedArgs = if ($legacyAction) { $legacyActionArguments } else { $actionArguments }
+    if ($action.Execute -ine $expectedExe -or $action.Arguments -cne $expectedArgs -or
         $action.WorkingDirectory -ine $repoRoot) {
         throw 'acq2b_task_action_mismatch'
     }
@@ -146,7 +169,8 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisa
     }
 }
 function New-ClosedTask {
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $actionArguments -WorkingDirectory $repoRoot
+    Assert-WshPolicyAvailable
+    $action = New-ScheduledTaskAction -Execute $wscript -Argument $actionArguments -WorkingDirectory $repoRoot
     # Each daily trigger renews its 24h repetition pattern. No end boundary.
     $anchor = [datetime]::ParseExact($startBoundary, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     $trigger = New-ScheduledTaskTrigger -Daily -At $anchor -DaysInterval 1
@@ -319,6 +343,52 @@ function Wait-CiTeardownBarrier([string]$stage) {
     throw 'acq2b_ci_teardown_barrier_timeout'
 }
 
+function Get-ExactTaskXml {
+    $xml = Export-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$xml)) { throw 'acq2b_task_xml_unavailable' }
+    return [string]$xml
+}
+function Get-XmlDigest([string]$xml) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Get-JournalDigest {
+    $file = Join-Path $syntheticRoot 'scheduler-journal.json'
+    Assert-PlainFile $file 1048576
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($file)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+# CI-only deterministic migration rollback regression hook. No deployment
+# behavior changes: the hook is inert outside GitHub-hosted Windows runners.
+function Invoke-CiMigrationFailure([string]$stage) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { return }
+    if ($env:ACQ2B_CI_MIGRATION_FAIL_AT -cne $stage) { return }
+    if ($stage -notin @('before-write','after-write')) { throw 'acq2b_ci_migration_stage_invalid' }
+    $location = $env:ACQ2B_CI_MIGRATION_BARRIER
+    if ($stage -eq 'after-write' -and -not [string]::IsNullOrEmpty($location)) {
+        $resolved = [IO.Path]::GetFullPath($location)
+        $tempPrefix = [IO.Path]::GetFullPath([string]$workerTempOutput[0]).TrimEnd('\','/') +
+            [IO.Path]::DirectorySeparatorChar
+        if (-not $resolved.StartsWith($tempPrefix,[StringComparison]::OrdinalIgnoreCase) -or
+            -not [IO.Path]::GetFileName($resolved).StartsWith('jarvis-acq2b-')) {
+            throw 'acq2b_ci_migration_barrier_path_invalid'
+        }
+        Assert-PlainDirectory $resolved
+        [IO.File]::WriteAllText((Join-Path $resolved 'after-write-ready'),"ready`n")
+        $release = Join-Path $resolved 'release-after-write'
+        for ($attempt=0; $attempt -lt 600; $attempt++) {
+            if (Test-Path -LiteralPath $release) {
+                Assert-PlainFile $release 1024
+                break
+            }
+            Start-Sleep -Milliseconds 25
+        }
+        if (-not (Test-Path -LiteralPath $release)) { throw 'acq2b_ci_migration_barrier_timeout' }
+    }
+    throw ('acq2b_ci_migration_failure_' + $stage)
+}
 function Get-OtherTaskInventoryDigest {
     $list = @(Get-ScheduledTask | Where-Object { $_.TaskName -ne $taskName } |
        Sort-Object TaskPath,TaskName | ForEach-Object {
@@ -344,6 +414,110 @@ switch ($Mode) {
     'InspectDisabledRecovery' {
         Assert-SafeTask $existing $expectedCurrentInterval $true
         $status = 'verified_disabled_recovery'
+    }
+    'InspectDisabledLegacy' {
+        Assert-SafeTask $existing $expectedCurrentInterval $true $true
+        $status = 'verified_disabled_legacy'
+    }
+    'MigrateDisabledHeadless' {
+        if ($ExpectedTaskXmlSha256 -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'acq2b_migration_xml_digest_required'
+        }
+        Assert-WshPolicyAvailable
+        Assert-SafeTask $existing $expectedCurrentInterval $true $true
+        if (Test-Path -LiteralPath $syntheticRetiredRoot) {
+            throw 'acq2b_retired_fixture_requires_review'
+        }
+        $gate = Acquire-SyntheticTeardownGate
+        $writeAttempted = $false
+        $preXmlSha256 = $null
+        $postXmlSha256 = $null
+        try {
+            Assert-SafeTask (Get-ExactTask) $expectedCurrentInterval $true $true
+            [void](Get-ValidatedSyntheticArtifacts $gate)
+            $journalBefore = Get-JournalDigest
+            $preXmlSha256 = Get-XmlDigest (Get-ExactTaskXml)
+            if ($preXmlSha256 -cne $ExpectedTaskXmlSha256) {
+                throw 'acq2b_migration_xml_digest_mismatch'
+            }
+            # Recheck exact task identity, disabled state and digest under gate.
+            Assert-SafeTask (Get-ExactTask) $expectedCurrentInterval $true $true
+            if ((Get-XmlDigest (Get-ExactTaskXml)) -cne $preXmlSha256) {
+                throw 'acq2b_migration_xml_changed'
+            }
+            $newAction = New-ScheduledTaskAction -Execute $wscript -Argument $actionArguments -WorkingDirectory $repoRoot
+            $writeAttempted = $true
+            Invoke-CiMigrationFailure 'before-write'
+            Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $newAction -ErrorAction Stop | Out-Null
+            Invoke-CiMigrationFailure 'after-write'
+            Assert-SafeTask (Get-ExactTask) $expectedCurrentInterval $true
+            $postXmlSha256 = Get-XmlDigest (Get-ExactTaskXml)
+            if ($postXmlSha256 -ceq $preXmlSha256 -or (Get-JournalDigest) -cne $journalBefore) {
+                throw 'acq2b_migration_postflight_invalid'
+            }
+            $status = 'migrated_disabled_headless'
+        } catch {
+            $migrationFailure = $_.Exception.Message
+            if ($writeAttempted) {
+                # A disabled flag alone proves nothing about ownership.
+                # Classify exact action provenance before ANY compensation.
+                # Foreign action, other settings drift, or ambiguous task:
+                # fail closed and leave the registration/evidence untouched.
+                $candidate = Get-ExactTask
+                if ($null -eq $candidate -or $candidate.Actions.Count -ne 1 -or
+                    [string]$candidate.State -ne 'Disabled' -or
+                    $candidate.Settings.Enabled -ne $false) {
+                    throw ('acq2b_migration_recovery_required:' + $migrationFailure)
+                }
+                $candidateAction = $candidate.Actions[0]
+                $legacyExact = ($candidateAction.Execute -ieq $powershell -and
+                    $candidateAction.Arguments -ceq $legacyActionArguments -and
+                    $candidateAction.WorkingDirectory -ieq $repoRoot)
+                $headlessExact = ($candidateAction.Execute -ieq $wscript -and
+                    $candidateAction.Arguments -ceq $actionArguments -and
+                    $candidateAction.WorkingDirectory -ieq $repoRoot)
+                if (-not $legacyExact -and -not $headlessExact) {
+                    throw ('acq2b_migration_recovery_required:unexpected_action:' + $migrationFailure)
+                }
+                try {
+                    Assert-SafeTask $candidate $expectedCurrentInterval $true $legacyExact
+                    if ((Get-JournalDigest) -cne $journalBefore) {
+                        throw 'acq2b_migration_journal_changed'
+                    }
+                    if ($legacyExact) {
+                        # Set-ScheduledTask did not change anything: prove the
+                        # full original XML identity, then fail the migration
+                        # without writing to the task.
+                        if ((Get-XmlDigest (Get-ExactTaskXml)) -cne $preXmlSha256) {
+                            throw 'acq2b_migration_legacy_xml_changed'
+                        }
+                    } else {
+                        # Rollback permitted ONLY for a fully asserted exact
+                        # new headless action and unchanged provenance.
+                        $headlessXmlSha256 = Get-XmlDigest (Get-ExactTaskXml)
+                        Assert-SafeTask (Get-ExactTask) $expectedCurrentInterval $true
+                        if ((Get-XmlDigest (Get-ExactTaskXml)) -cne $headlessXmlSha256) {
+                            throw 'acq2b_migration_headless_xml_changed'
+                        }
+                        $oldAction = New-ScheduledTaskAction -Execute $powershell -Argument $legacyActionArguments -WorkingDirectory $repoRoot
+                        Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $oldAction -ErrorAction Stop | Out-Null
+                        Assert-SafeTask (Get-ExactTask) $expectedCurrentInterval $true $true
+                        if ((Get-XmlDigest (Get-ExactTaskXml)) -cne $preXmlSha256 -or
+                            (Get-JournalDigest) -cne $journalBefore) {
+                            throw 'acq2b_migration_rollback_unverified'
+                        }
+                    }
+                } catch {
+                    throw ('acq2b_migration_recovery_required:' + $_.Exception.Message)
+                }
+            }
+            throw ('acq2b_migration_failed:' + $migrationFailure)
+        } finally {
+            if (Test-Path -LiteralPath $gate) {
+                Assert-PlainDirectory $gate
+                Remove-Item -LiteralPath $gate -Force -ErrorAction Stop
+            }
+        }
     }
     'Install' {
         if (Test-Path -LiteralPath $syntheticRetiredRoot) {
@@ -419,7 +593,11 @@ $afterTask = Get-ExactTask
 if ($Mode -eq 'Remove') {
     if ($null -ne $afterTask) { throw 'acq2b_remove_unverified' }
 } else {
-    Assert-SafeTask $afterTask $IntervalMinutes ($Mode -eq 'InspectDisabledRecovery')
+    if ($Mode -eq 'InspectDisabledLegacy') {
+        Assert-SafeTask $afterTask $IntervalMinutes $true $true
+    } else {
+        Assert-SafeTask $afterTask $IntervalMinutes ($Mode -in @('InspectDisabledRecovery','MigrateDisabledHeadless'))
+    }
 }
 $after = Get-OtherTaskInventoryDigest
 if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
@@ -433,7 +611,11 @@ if ($before -cne $after) { throw 'acq2b_production_task_inventory_changed' }
     repetitionDuration = if ($Mode -eq 'Remove') { $null } else { $repetitionDuration }
     lifetimeUnbounded = if ($Mode -eq 'Remove') { $null } else { $true }
     syntheticFixtureAbsent = if ($Mode -eq 'Remove') { -not (Test-Path -LiteralPath $syntheticRoot) } else { $null }
-    recoveryOnly = ($Mode -eq 'InspectDisabledRecovery')
+    recoveryOnly = ($Mode -in @('InspectDisabledRecovery','InspectDisabledLegacy'))
+    migrationOnly = ($Mode -eq 'MigrateDisabledHeadless')
+    preTaskXmlSha256 = if ($Mode -eq 'MigrateDisabledHeadless') { $preXmlSha256 } else { $null }
+    postTaskXmlSha256 = if ($Mode -eq 'MigrateDisabledHeadless') { $postXmlSha256 } else { $null }
+    taskXmlSha256 = if ($Mode -in @('InspectDisabledLegacy','InspectDisabledRecovery')) { Get-XmlDigest (Get-ExactTaskXml) } else { $null }
     otherTaskInventoryUnchanged = $true
     otherTaskInventoryDigest = $after
     providerCalls = 0

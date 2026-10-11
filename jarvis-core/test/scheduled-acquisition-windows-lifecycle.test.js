@@ -180,6 +180,20 @@ test("DST StartBoundary contract accepts only exact anchor instant with trusted 
   assert.equal(result.status,0,result.stderr||result.stdout);
 });
 
+test("Windows headless fixed WSH wrapper rejects arguments and propagates launch failures",
+  {skip:process.platform!=="win32"},()=>{
+  const gui=path.join(process.env.SystemRoot||"C:\\Windows","System32","wscript.exe");
+  const wrapper=path.join(repoRoot,"scripts/acq2b-windows/launch-headless.js");
+  const invoke=(extra=[],env=syntheticEnv)=>spawnSync(gui,["//B","//Nologo",wrapper,...extra],{
+    cwd:repoRoot,env,encoding:"utf8",windowsHide:true,timeout:20000,
+  });
+  assert.notEqual(invoke(["untrusted-script-argument"]).status,0,
+    "headless action accepted arbitrary arguments");
+  const denied=invoke([],{...syntheticEnv,JARVIS_ALLOW_NETWORK:"true"});
+  assert.notEqual(denied.status,0,"PowerShell failure falsely returned success through WSH");
+  assert.notEqual(denied.status,null,"headless launch never returned an exit code");
+});
+
 test("unsafe mode, network, secrets and external-write flag are blocked",()=>{
   assert.doesNotThrow(()=>assertAcq2bOfflineBoundary(syntheticEnv));
   for(const mutation of [
@@ -360,7 +374,7 @@ test("Windows job: timeout terminates real child and grandchild heartbeats",
   } finally {if(proc.exitCode===null)proc.kill();}
 });
 test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async()=>{
+  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
   // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
@@ -461,41 +475,175 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.notEqual(run("Remove").status,0);
     assert.ok(fs.existsSync(marker));
     fs.unlinkSync(marker);
-    // Keep the independently proven IgnoreNew and B4 cases ahead of any
-    // hosted test-only Disable/Enable transition.
-    // Recovery-only inspection must validate a deliberately disabled EXACT
-    // synthetic task but never enable/update/unregister it implicitly.
+    // Hosted-only task mutation regression: must never modify production task.
+    // The existing IgnoreNew/daily/liveness tests already ran on the new
+    // actual WSH action before this explicitly controlled migration scenario.
     const hostTask=(verb)=>spawnSync(powershell(),[
       "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
       "-Command",verb+"-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\' | Out-Null"
     ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
-    assert.notEqual(run("InspectDisabledRecovery").status,0,
-      "Recovery mode accepted an enabled task");
+    const escaped=(v)=>v.replace(/'/g,"''");
+    const setAction=(which,corrupt=false)=>{
+      const root=escaped(repoRoot);
+      const script=escaped(path.join(repoRoot,"scripts/acq2b-windows/launch-contained.ps1"));
+      const wrapper=escaped(path.join(repoRoot,"scripts/acq2b-windows/launch-headless.js"));
+      const exe=which==="legacy"
+        ? path.join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe")
+        : path.join(process.env.SystemRoot,"System32","wscript.exe");
+      const args=which==="legacy"
+        ? '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+script+'"'
+        : '//B //Nologo "'+wrapper+'"'+(corrupt?" unexpected":"");
+      const cmd="$a=New-ScheduledTaskAction -Execute '"+escaped(exe)+
+        "' -Argument '"+escaped(args)+"' -WorkingDirectory '"+root+
+        "'; Set-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\' -Action $a | Out-Null";
+      return spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",cmd],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000
+      });
+    };
+    assert.notEqual(run("InspectDisabledRecovery").status,0,"enabled task passed disabled recovery");
     const disabled=hostTask("Disable");
     assert.equal(disabled.status,0,disabled.stderr);
-    try{
-      assert.notEqual(run("Inspect").status,0,"ordinary Inspect allowed disabled task");
-      assert.notEqual(run("Install").status,0,"Install modified disabled task");
-      assert.notEqual(run("Update").status,0,"Update modified disabled task");
-      assert.notEqual(run("Remove").status,0,"Remove deleted disabled task");
-      assert.notEqual(run("InspectDisabledRecovery","1").status,0,
-        "Recovery mode accepted altered expected interval");
-      const recoveryResult=run("InspectDisabledRecovery");
-      assert.equal(recoveryResult.status,0,recoveryResult.stderr||recoveryResult.stdout);
-      const recoveryReceipt=JSON.parse(recoveryResult.stdout);
-      assert.equal(recoveryReceipt.status,"verified_disabled_recovery");
-      assert.equal(recoveryReceipt.recoveryOnly,true);
-      assert.equal(recoveryReceipt.otherTaskInventoryUnchanged,true);
-    }finally{
+    try {
+      assert.notEqual(run("Inspect").status,0,"disabled task accepted by ordinary Inspect");
+      assert.notEqual(run("Update").status,0,"disabled task accepted by generic Update");
+      assert.notEqual(run("Remove").status,0,"disabled task removed");
+      const newRecovery=run("InspectDisabledRecovery");
+      assert.equal(newRecovery.status,0,newRecovery.stderr);
+      assert.equal(JSON.parse(newRecovery.stdout).status,"verified_disabled_recovery");
+      const altered=setAction("headless",true);
+      assert.equal(altered.status,0,altered.stderr);
+      assert.notEqual(run("InspectDisabledRecovery").status,0,"tampered WSH args passed strict action identity");
+      assert.notEqual(run("InspectDisabledLegacy").status,0,"tampered WSH args passed legacy identity");
+      const restore=setAction("headless");
+      assert.equal(restore.status,0,restore.stderr);
+      assert.equal(run("InspectDisabledRecovery").status,0);
+
+      const legacy=setAction("legacy");
+      assert.equal(legacy.status,0,legacy.stderr);
+      assert.notEqual(run("InspectDisabledRecovery").status,0,"legacy action passed new identity");
+      const legacyInspect=run("InspectDisabledLegacy");
+      assert.equal(legacyInspect.status,0,legacyInspect.stderr);
+      const legacyReceipt=JSON.parse(legacyInspect.stdout);
+      assert.match(legacyReceipt.taskXmlSha256,/^[a-f0-9]{64}$/);
+      const journalBefore=fs.readFileSync(path.join(fixture,"scheduler-journal.json"));
+      const receiptsBefore=fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).sort();
+      const wrong=runPowerShell(manager,["-Mode","MigrateDisabledHeadless",
+        "-ExpectedTaskXmlSha256","0".repeat(64)]);
+      assert.notEqual(wrong.status,0,"wrong XML preflight hash mutated task");
+      assert.equal(run("InspectDisabledLegacy").status,0,"failed migration modified legacy action");
+      const migrated=runPowerShell(manager,["-Mode","MigrateDisabledHeadless",
+        "-ExpectedTaskXmlSha256",legacyReceipt.taskXmlSha256]);
+      assert.equal(migrated.status,0,migrated.stderr||migrated.stdout);
+      const migration=JSON.parse(migrated.stdout);
+      assert.equal(migration.status,"migrated_disabled_headless");
+      assert.equal(migration.migrationOnly,true);
+      assert.equal(migration.preTaskXmlSha256,legacyReceipt.taskXmlSha256);
+      assert.match(migration.postTaskXmlSha256,/^[a-f0-9]{64}$/);
+      assert.notEqual(migration.postTaskXmlSha256,migration.preTaskXmlSha256);
+      assert.equal(run("InspectDisabledRecovery").status,0,"postmigration task did not remain disabled");
+      assert.notEqual(run("InspectDisabledLegacy").status,0,"legacy task survived migration");
+      assert.deepEqual(fs.readFileSync(path.join(fixture,"scheduler-journal.json")),journalBefore);
+      assert.deepEqual(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).sort(),receiptsBefore);
+      const replay=runPowerShell(manager,["-Mode","MigrateDisabledHeadless",
+        "-ExpectedTaskXmlSha256",legacyReceipt.taskXmlSha256]);
+      assert.notEqual(replay.status,0,"migration re-applied over new action");
+
+      // Deterministic injected failure: no write yet means an exact legacy
+      // action requires identity/journal proof but NO compensation write.
+      const reset=setAction("legacy");
+      assert.equal(reset.status,0,reset.stderr);
+      const inspectBefore=run("InspectDisabledLegacy");
+      assert.equal(inspectBefore.status,0,inspectBefore.stderr);
+      const initialHash=JSON.parse(inspectBefore.stdout).taskXmlSha256;
+      const journalForFaults=fs.readFileSync(path.join(fixture,"scheduler-journal.json"));
+      const migrationArgs=["-Mode","MigrateDisabledHeadless",
+        "-ExpectedTaskXmlSha256",initialHash];
+      const beforeWrite=runPowerShell(manager,migrationArgs,{
+        ...syntheticEnv,ACQ2B_CI_MIGRATION_FAIL_AT:"before-write"
+      });
+      assert.notEqual(beforeWrite.status,0,"pre-write injected failure accepted");
+      assert.match(beforeWrite.stderr,/acq2b_migration_failed:/);
+      const unchanged=run("InspectDisabledLegacy");
+      assert.equal(unchanged.status,0,unchanged.stderr);
+      assert.equal(JSON.parse(unchanged.stdout).taskXmlSha256,initialHash,
+        "pre-write failure changed exact legacy task XML");
+
+      // Exact intended new action + injected failure: full provenance
+      // validation permits rollback to the original XML and durable journal.
+      const afterWrite=runPowerShell(manager,migrationArgs,{
+        ...syntheticEnv,ACQ2B_CI_MIGRATION_FAIL_AT:"after-write"
+      });
+      assert.notEqual(afterWrite.status,0,"post-write injected failure accepted");
+      assert.match(afterWrite.stderr,/acq2b_migration_failed:/);
+      const rolledBack=run("InspectDisabledLegacy");
+      assert.equal(rolledBack.status,0,rolledBack.stderr);
+      assert.equal(JSON.parse(rolledBack.stdout).taskXmlSha256,initialHash,
+        "exact new headless action did not rollback to legacy XML");
+      assert.deepEqual(fs.readFileSync(path.join(fixture,"scheduler-journal.json")),journalForFaults);
+
+      // Adversarial concurrency: pause AFTER Set-ScheduledTask has installed
+      // headless, replace ONLY the hosted synthetic action with an unexpected
+      // one, then release migration into catch. Compensation must NOT overwrite
+      // the substituted action, even though task remains Disabled.
+      const barrier=temp(t);
+      const migrating=spawn(powershell(),[
+        "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+        "-File",manager,...migrationArgs,
+      ],{
+        cwd:repoRoot,env:{
+          ...syntheticEnv,
+          ACQ2B_CI_MIGRATION_FAIL_AT:"after-write",
+          ACQ2B_CI_MIGRATION_BARRIER:barrier,
+        },windowsHide:true,stdio:["ignore","pipe","pipe"],
+      });
+      const migratingResult=new Promise((resolve,reject)=>{
+        let stdout="",stderr="";
+        migrating.stdout.on("data",chunk=>{stdout+=chunk;});
+        migrating.stderr.on("data",chunk=>{stderr+=chunk;});
+        migrating.once("error",reject);
+        migrating.once("exit",code=>resolve({code,stdout,stderr}));
+      });
+      try {
+        await waitUntil(()=>fs.existsSync(path.join(barrier,"after-write-ready")),30000);
+        const unexpected=setAction("headless",true);
+        assert.equal(unexpected.status,0,unexpected.stderr);
+        const readExactXml=()=>{
+          const r=spawnSync(powershell(),["-NoProfile","-NonInteractive",
+            "-Command","Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'"],{
+            cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+          });
+          assert.equal(r.status,0,r.stderr);
+          return r.stdout;
+        };
+        const foreignXml=readExactXml();
+        assert.notEqual(run("InspectDisabledRecovery").status,0,
+          "foreign injected action passed new disabled inspection");
+        assert.notEqual(run("InspectDisabledLegacy").status,0,
+          "foreign injected action passed legacy disabled inspection");
+        fs.writeFileSync(path.join(barrier,"release-after-write"),"go");
+        const failure=await migratingResult;
+        assert.notEqual(failure.code,0,"foreign action was silently compensated");
+        assert.match(failure.stderr,/acq2b_migration_recovery_required:unexpected_action/);
+        assert.equal(readExactXml(),foreignXml,
+          "migration rollback overwrote a foreign action/configuration");
+        assert.deepEqual(fs.readFileSync(path.join(fixture,"scheduler-journal.json")),
+          journalForFaults,"adversarial rollback touched durable accounting");
+      }finally{
+        fs.writeFileSync(path.join(barrier,"release-after-write"),"go");
+        if(migrating.exitCode===null) migrating.kill();
+      }
+    } finally {
+      // Hosted runner only: restore exact new action before enabling/teardown.
+      const restore=setAction("headless");
+      assert.equal(restore.status,0,restore.stderr);
       const enabled=hostTask("Enable");
       assert.equal(enabled.status,0,enabled.stderr);
     }
-    assert.equal(run("Inspect").status,0,"re-enabled exact hosted test task failed inspection");
+    assert.equal(run("Inspect").status,0,"hosted task was not restored after recovery");
     await waitUntil(()=>{
-      const probe=spawnSync(powershell(),[
-        "-NoProfile","-NonInteractive","-Command",
-        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State"
-      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
+      const probe=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",
+        "(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle').State"],{
+        cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000});
       return probe.status===0 && probe.stdout.trim()!=="Running"
         && !fs.readdirSync(fixture).some(n=>n.startsWith("active-"));
     },30000);
