@@ -241,6 +241,30 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
 
   const lease = singleFlight.lease;
   try {
+    // Never use eligibility or budget state sampled before single-flight.
+    // A preceding invocation may have committed an auth/permission/backoff
+    // outcome in the same wall-clock second before yielding the lease.
+    try {
+      journal = readScheduledAcquisitionJournal({
+        journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes,
+      });
+    } catch (cause) {
+      releaseScheduledAcquisitionSingleFlight(lease);
+      return blockedWithGrant({
+        schedulerRunId, candidatePlanDigest, canonicalPlan, candidateUnits,
+        grant: validatedGrant,
+        reason: safeReason(cause?.code, "scheduled_acquisition_journal_unavailable"),
+        disposition: "recovery_required", wallNowUnix, wake: wakeEvidence,
+      });
+    }
+    if (journal.lastWallUnix > wallNowUnix) {
+      releaseScheduledAcquisitionSingleFlight(lease);
+      return blockedWithGrant({
+        schedulerRunId, candidatePlanDigest, canonicalPlan, candidateUnits,
+        grant: validatedGrant, reason: "scheduler_clock_uncertain",
+        disposition: "recovery_required", wallNowUnix, wake: wakeEvidence,
+      });
+    }
     if (journal.grantRef !== validatedGrant.grantRef) {
       const accountingRef = scheduledAcquisitionGrantAccountingRef(validatedGrant);
       if (journal.grantAccountingRef !== accountingRef) {
@@ -366,6 +390,9 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
         effectivePlanDigest,
         initialStateBinding: stateBinding,
         nowUnix: wallNowUnix,
+        // Atomic optimistic compare under the journal mutation lock. Even
+        // out-of-band unit changes after plan selection cannot bypass it.
+        expectedJournalDigest: sha256(journal),
       });
     } catch (cause) {
       const reason = safeReason(cause?.code, "scheduled_acquisition_journal_write_failed");
