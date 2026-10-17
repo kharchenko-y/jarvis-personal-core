@@ -482,13 +482,37 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     const journalFile=path.join(fixture,"scheduler-journal.json");
     const validBytes=fs.readFileSync(journalFile);
     const validJournal=JSON.parse(validBytes.toString("utf8"));
-    for(const [label,transform] of [
+    // Actual hosted Windows Task Scheduler XML, not merely Inspect status,
+    // is compared before/after EACH v2 nested-evidence refusal.
+    const readTaskXml=()=>{
+      const result=spawnSync(powershell(),["-NoProfile","-NonInteractive",
+        "-Command","Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\\\'"],{
+          cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000
+        });
+      assert.equal(result.status,0,result.stderr);
+      return result.stdout;
+    };
+    const fixedTaskXml=readTaskXml();
+    const artifactSnapshot=new Map(fs.readdirSync(fixture).map(name=>[
+      name,fs.readFileSync(path.join(fixture,name))
+    ]));
+    const nestedCases=[
+      ["empty-units",(j)=>{j.units={};}],
+      ["missing-unit-flag",(j)=>{delete j.units["calendar:grouped"].authenticationRequired;}],
+      ["wrong-unit-flag-type",(j)=>{j.units["calendar:grouped"].authorizationBlocked="false";}],
+      ["empty-unitAttempts",(j)=>{j.budgetWindow.unitAttempts={};}],
+      ["negative-unit-debit",(j)=>{j.budgetWindow.unitAttempts["calendar:grouped"]=-1;}],
+      ["incomplete-completed-run",(j)=>{j.runs.push({state:"completed",uncertain:false});}],
+      ["incomplete-noop-receipt",(j)=>{j.receipts.push({kind:"reconciliation",status:"no_op"});}],
+      ["invalid-receipt-digest",(j)=>{j.receipts[0].effectivePlanDigest="not-a-digest";}],
       ["legacy-v1",(j)=>{j.version="scheduled-acquisition-journal-v1";delete j.budgetWindow.lastChargeAtUnix;}],
       ["foreign-id",(j)=>{j.databaseIdentity="foreign.database";}],
       ["uncertain",(j)=>{j.runs.push({state:"completed",uncertain:true});}],
       ["unresolved",(j)=>{j.runs.push({state:"started",uncertain:false});}],
       ["unknown-budget",(j)=>{delete j.budgetWindow.lastChargeAtUnix;}],
-    ]){
+    ];
+    assert.ok(validJournal.receipts.length>0,"hosted baseline must include retained no-op receipts");
+    for(const [label,transform] of nestedCases){
       const changed=structuredClone(validJournal);
       transform(changed);
       const bytes=Buffer.from(JSON.stringify(changed)+"\n");
@@ -496,12 +520,32 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       try{
         const denied=run("Remove");
         assert.notEqual(denied.status,0,label+" journal unexpectedly authorized teardown");
-        if(label==="legacy-v1"){
-          assert.notEqual(run("Update").status,0,"legacy v1 accepted by mutating Update");
-          assert.notEqual(run("Install").status,0,"legacy v1 accepted by mutating Install");
+        if(["empty-units","empty-unitAttempts","incomplete-completed-run",
+            "incomplete-noop-receipt","legacy-v1"].includes(label)){
+          assert.notEqual(run("Update").status,0,label+" accepted by Update");
+          assert.notEqual(run("Install").status,0,label+" accepted by Install");
         }
         assert.deepEqual(fs.readFileSync(journalFile),bytes,label+" journal was overwritten");
-        assert.equal(run("Inspect").status,0,label+" modified task registration");
+        assert.equal(readTaskXml(),fixedTaskXml,label+" changed task XML");
+        assert.deepEqual(fs.readdirSync(fixture).sort(),
+          [...artifactSnapshot.keys()].sort(),label+" changed fixture inventory");
+        for(const [name,content] of artifactSnapshot){
+          if(name!=="scheduler-journal.json"){
+            assert.deepEqual(fs.readFileSync(path.join(fixture,name)),content,
+              label+" changed/deleted synthetic artifact "+name);
+          }
+        }
+        // Independently verify a foreign file is never consumed as collateral
+        // cleanup. Place it AFTER the malformed-only refusal to avoid masking
+        // the first check with the unknown-artifact guard.
+        const sentinel=path.join(fixture,"unknown-user-owned.txt");
+        fs.writeFileSync(sentinel,"retain-unknown-artifact");
+        try{
+          assert.notEqual(run("Remove").status,0,label+" removed unknown artifact");
+          assert.equal(fs.readFileSync(sentinel,"utf8"),"retain-unknown-artifact");
+          assert.deepEqual(fs.readFileSync(journalFile),bytes);
+          assert.equal(readTaskXml(),fixedTaskXml);
+        }finally{fs.unlinkSync(sentinel);}
       }finally{fs.writeFileSync(journalFile,validBytes);}
     }
     fs.writeFileSync(journalFile,"{invalid-json");
