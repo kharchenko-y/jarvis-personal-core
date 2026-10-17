@@ -11,6 +11,7 @@ import {
 } from "../src/academic/scheduled-acquisition-grant.js";
 import {
   acquireScheduledAcquisitionSingleFlight,
+  completeScheduledAcquisitionRun,
   initializeScheduledAcquisitionJournal,
   inspectScheduledAcquisitionBudget,
   markScheduledAcquisitionRunStarted,
