@@ -268,10 +268,47 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
             Assert-PlainFile $item.FullName 1048576
             try { $journal = Get-Content -LiteralPath $item.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
             catch { throw 'acq2b_journal_provenance_invalid' }
-            if ($journal.version -ne 'scheduled-acquisition-journal-v1' -or
-                $journal.installationId -ne 'acq2b.synthetic.local' -or
-                $journal.databaseIdentity -ne 'acq2b.disposable.synthetic') {
+            # A legacy v1 budget may have forgotten charges. NEVER accept it
+            # for mutating Remove/migration; only fresh v2 synthetic evidence
+            # is eligible for hosted fixture lifecycle teardown.
+            if ($journal.version -cne 'scheduled-acquisition-journal-v2' -or
+                $journal.installationId -cne 'acq2b.synthetic.local' -or
+                $journal.databaseIdentity -cne 'acq2b.disposable.synthetic' -or
+                $journal.policyIdentity -cne 'scheduled-acquisition-policy-v1') {
                 throw 'acq2b_journal_provenance_invalid'
+            }
+            $journalKeys = @($journal.PSObject.Properties.Name | Sort-Object)
+            $expectedJournalKeys = @('version','installationId','databaseIdentity','policyIdentity',
+                'grantRef','grantAccountingRef','createdAtUnix','updatedAtUnix','lastWallUnix',
+                'runtimeEpoch','budgetWindow','units','runs','receipts' | Sort-Object)
+            if (([string]::Join('|',$journalKeys)) -cne ([string]::Join('|',$expectedJournalKeys)) -or
+                $null -eq $journal.budgetWindow -or $null -eq $journal.runs -or $null -eq $journal.receipts) {
+                throw 'acq2b_journal_provenance_invalid'
+            }
+            $budgetKeys = @($journal.budgetWindow.PSObject.Properties.Name | Sort-Object)
+            $expectedBudgetKeys = @('startedAtUnix','lastChargeAtUnix','attempts','httpAttempts',
+                'oauthAttempts','runtimeMs','unitAttempts' | Sort-Object)
+            if (([string]::Join('|',$budgetKeys)) -cne ([string]::Join('|',$expectedBudgetKeys)) -or
+                $null -eq $journal.budgetWindow.unitAttempts -or
+                @($journal.runs).Count -gt 128 -or @($journal.receipts).Count -gt 32) {
+                throw 'acq2b_journal_provenance_invalid'
+            }
+            foreach ($key in @('attempts','httpAttempts','oauthAttempts','runtimeMs')) {
+                $amount = $journal.budgetWindow.$key
+                if ($null -eq $amount -or $amount -isnot [ValueType] -or
+                    [decimal]$amount -lt 0) {
+                    throw 'acq2b_journal_provenance_invalid'
+                }
+            }
+            if ($null -eq $journal.budgetWindow.lastChargeAtUnix -and
+                ($journal.budgetWindow.attempts -gt 0 -or $journal.budgetWindow.httpAttempts -gt 0 -or
+                 $journal.budgetWindow.oauthAttempts -gt 0 -or $journal.budgetWindow.runtimeMs -gt 0)) {
+                throw 'acq2b_journal_provenance_invalid'
+            }
+            foreach ($run in @($journal.runs)) {
+                if ($null -eq $run -or $run.state -cne 'completed' -or $run.uncertain -cne $false) {
+                    throw 'acq2b_journal_unresolved_or_uncertain'
+                }
             }
         } elseif ($item.Name -cmatch '^receipt-(acq2b-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$') {
             Assert-PlainFile $item.FullName 8192
