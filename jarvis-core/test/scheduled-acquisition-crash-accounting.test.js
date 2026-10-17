@@ -256,7 +256,7 @@ test("rolling budget boundary T-1/T/T+1 persists across restart and runtime epoc
     reserve(journalPath,grant,"second-boundary-run","epoch-restarted",NOW+60);
     const c=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
     assert.equal(c.budgetWindow.attempts,1);
-    assert.equal(c.runs.at(-1).runtimeEpoch,"epoch-restarted");
+    assert.equal(c.runs.find(run=>run.runId==="second-boundary-run").runtimeEpoch,"epoch-restarted");
   },grant);
 });
 
