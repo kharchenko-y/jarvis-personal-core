@@ -249,6 +249,162 @@ function Acquire-SyntheticTeardownGate {
     if (-not $acquired) { throw 'acq2b_lifecycle_mutex_ambiguous' }
     return $gate
 }
+
+# Closed nested v2 journal verification, before ANY fixture/task write.
+$C0Units = @('moodle:capabilities','moodle:courses','moodle:assignments','moodle:submissions',
+    'moodle:quizzes','moodle:activityCompletion','moodle:announcements',
+    'moodle:courseUpdates','calendar:grouped','gmail:health_receipts')
+$C0Outcomes = @('completed','transient_failure','rate_limited','authentication_required',
+    'permission_denied','malformed_result','replay_integrity_failure','recovery_required','unknown')
+function Assert-C0Object($obj,[string[]]$keys) {
+    if ($null -eq $obj -or $obj -isnot [pscustomobject]) { throw 'acq2b_journal_nested_shape_invalid' }
+    $names = @($obj.PSObject.Properties.Name)
+    if ($names.Count -ne $keys.Count) { throw 'acq2b_journal_nested_shape_invalid' }
+    foreach($key in $keys) { if ($names -cnotcontains $key) { throw 'acq2b_journal_nested_shape_invalid' } }
+}
+function Assert-C0Uint($v) {
+    if (($v -isnot [int] -and $v -isnot [long]) -or $v -lt 0 -or
+        $v -gt 9007199254740991) { throw 'acq2b_journal_nested_value_invalid' }
+}
+function Assert-C0MaybeUint($v) { if ($null -ne $v) { Assert-C0Uint $v } }
+function Assert-C0Pattern($v,[string]$pattern) {
+    if ($v -isnot [string] -or $v -cnotmatch $pattern) { throw 'acq2b_journal_nested_value_invalid' }
+}
+function Assert-C0MaybePattern($v,[string]$pattern) {
+    if ($null -ne $v) { Assert-C0Pattern $v $pattern }
+}
+function Assert-C0Counters($obj) {
+    Assert-C0Object $obj $C0Units
+    foreach($id in $C0Units) { Assert-C0Uint $obj.PSObject.Properties[$id].Value }
+}
+function Assert-C0Budget($obj) {
+    Assert-C0Object $obj @('attempts','httpAttempts','oauthAttempts','runtimeMs','unitAttempts')
+    foreach($field in @('attempts','httpAttempts','oauthAttempts','runtimeMs')) {
+        Assert-C0Uint $obj.$field
+    }
+    Assert-C0Counters $obj.unitAttempts
+}
+function Assert-C0Binding($obj) {
+    Assert-C0Object $obj @('replayDigest','durableFingerprint')
+    Assert-C0Pattern $obj.replayDigest '^[a-f0-9]{64}$'
+    Assert-C0Pattern $obj.durableFingerprint '^[a-f0-9]{64}$'
+}
+function Assert-C0NestedJournal($j) {
+    Assert-C0Pattern $j.grantRef '^sgrant\.[a-f0-9]{32}$'
+    if ($j.grantAccountingRef -cne $j.grantRef) {
+        Assert-C0Pattern $j.grantAccountingRef '^sacct\.[a-f0-9]{32}$'
+    }
+    Assert-C0Pattern $j.runtimeEpoch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
+    foreach($field in @('createdAtUnix','updatedAtUnix','lastWallUnix')) {
+        Assert-C0Uint $j.$field
+    }
+    if ($j.updatedAtUnix -lt $j.createdAtUnix -or $j.lastWallUnix -lt $j.updatedAtUnix) {
+        throw 'acq2b_journal_nested_value_invalid'
+    }
+    Assert-C0Uint $j.budgetWindow.startedAtUnix
+    Assert-C0MaybeUint $j.budgetWindow.lastChargeAtUnix
+    Assert-C0Counters $j.budgetWindow.unitAttempts
+    $charged = $false
+    foreach($field in @('attempts','httpAttempts','oauthAttempts','runtimeMs')) {
+        Assert-C0Uint $j.budgetWindow.$field
+        if ($j.budgetWindow.$field -gt 0) { $charged = $true }
+    }
+    foreach($id in $C0Units) {
+        if ($j.budgetWindow.unitAttempts.PSObject.Properties[$id].Value -gt 0) { $charged = $true }
+    }
+    if ($charged -ne ($null -ne $j.budgetWindow.lastChargeAtUnix) -or
+        $j.budgetWindow.startedAtUnix -gt $j.lastWallUnix -or
+        ($null -ne $j.budgetWindow.lastChargeAtUnix -and
+         ($j.budgetWindow.lastChargeAtUnix -lt $j.budgetWindow.startedAtUnix -or
+          $j.budgetWindow.lastChargeAtUnix -gt $j.lastWallUnix))) {
+        throw 'acq2b_journal_nested_value_invalid'
+    }
+    Assert-C0Object $j.units $C0Units
+    foreach($id in $C0Units) {
+        $u = $j.units.PSObject.Properties[$id].Value
+        Assert-C0Object $u @('failureStreak','nextAttemptNotBeforeUnix','rateLimitNotBeforeUnix',
+            'authenticationRequired','authorizationBlocked','recoveryRequired','lastOutcome',
+            'lastCompletedAtUnix','lastRecoveryRef')
+        Assert-C0Uint $u.failureStreak
+        foreach($field in @('nextAttemptNotBeforeUnix','rateLimitNotBeforeUnix','lastCompletedAtUnix')) {
+            Assert-C0MaybeUint $u.$field
+        }
+        foreach($field in @('authenticationRequired','authorizationBlocked','recoveryRequired')) {
+            if ($u.$field -isnot [bool]) { throw 'acq2b_journal_nested_value_invalid' }
+        }
+        if ($null -ne $u.lastOutcome -and $C0Outcomes -cnotcontains $u.lastOutcome) {
+            throw 'acq2b_journal_nested_value_invalid'
+        }
+        Assert-C0MaybePattern $u.lastRecoveryRef '^sha256:[a-f0-9]{64}$'
+    }
+    $runIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach($run in $j.runs) {
+        Assert-C0Object $run @('runId','runtimeEpoch','state','unitIds','candidatePlanDigest',
+            'effectivePlanDigest','initialStateBinding','reservedAtUnix','startedAtUnix',
+            'completedAtUnix','outcomeCategory','finalStateBinding','reservedBudget','artifactRefs','uncertain')
+        Assert-C0Pattern $run.runId '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
+        Assert-C0Pattern $run.runtimeEpoch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
+        if (-not $runIds.Add($run.runId)) { throw 'acq2b_journal_nested_value_invalid' }
+        if ($run.unitIds -isnot [array] -or $run.unitIds.Count -lt 1 -or
+            $run.unitIds.Count -gt $C0Units.Count) { throw 'acq2b_journal_nested_shape_invalid' }
+        $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach($id in $run.unitIds) {
+            if ($id -isnot [string] -or $C0Units -cnotcontains $id -or
+                -not $selected.Add($id)) { throw 'acq2b_journal_nested_value_invalid' }
+        }
+        Assert-C0Pattern $run.candidatePlanDigest '^[a-f0-9]{64}$'
+        Assert-C0Pattern $run.effectivePlanDigest '^[a-f0-9]{64}$'
+        Assert-C0Binding $run.initialStateBinding
+        Assert-C0Uint $run.reservedAtUnix
+        Assert-C0MaybeUint $run.startedAtUnix
+        Assert-C0MaybeUint $run.completedAtUnix
+        if ($run.state -cne 'completed' -or $run.uncertain -isnot [bool] -or $run.uncertain) {
+            throw 'acq2b_journal_unresolved_or_uncertain'
+        }
+        if ($null -eq $run.completedAtUnix -or $run.completedAtUnix -lt $run.reservedAtUnix -or
+            $run.completedAtUnix -gt $j.lastWallUnix -or
+            ($null -ne $run.startedAtUnix -and
+             ($run.startedAtUnix -lt $run.reservedAtUnix -or
+              $run.startedAtUnix -gt $run.completedAtUnix)) -or
+            $C0Outcomes -cnotcontains $run.outcomeCategory) {
+            throw 'acq2b_journal_nested_value_invalid'
+        }
+        if ($null -ne $run.finalStateBinding) { Assert-C0Binding $run.finalStateBinding }
+        Assert-C0Budget $run.reservedBudget
+        if ($run.reservedBudget.attempts -ne 1) { throw 'acq2b_journal_nested_value_invalid' }
+        foreach($id in $C0Units) {
+            $expected = if ($selected.Contains($id)) { 1 } else { 0 }
+            if ($run.reservedBudget.unitAttempts.PSObject.Properties[$id].Value -ne $expected) {
+                throw 'acq2b_journal_nested_value_invalid'
+            }
+        }
+        if ($run.artifactRefs -isnot [array] -or $run.artifactRefs.Count -gt 16) {
+            throw 'acq2b_journal_nested_shape_invalid'
+        }
+        $refs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach($value in $run.artifactRefs) {
+            Assert-C0Pattern $value '^sha256:[a-f0-9]{64}$'
+            if (-not $refs.Add($value)) { throw 'acq2b_journal_nested_value_invalid' }
+        }
+    }
+    foreach($receipt in $j.receipts) {
+        Assert-C0Object $receipt @('runId','kind','status','recordedAtUnix','reason',
+            'candidatePlanDigest','effectivePlanDigest','nextEligibleAtUnix')
+        Assert-C0Pattern $receipt.runId '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
+        if ($receipt.kind -cne 'reconciliation' -or $receipt.status -cne 'no_op') {
+            throw 'acq2b_journal_nested_value_invalid'
+        }
+        Assert-C0Uint $receipt.recordedAtUnix
+        if ($receipt.recordedAtUnix -gt $j.lastWallUnix) {
+            throw 'acq2b_journal_nested_value_invalid'
+        }
+        Assert-C0Pattern $receipt.reason '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
+        Assert-C0Pattern $receipt.candidatePlanDigest '^[a-f0-9]{64}$'
+        Assert-C0Pattern $receipt.effectivePlanDigest '^[a-f0-9]{64}$'
+        Assert-C0MaybeUint $receipt.nextEligibleAtUnix
+    }
+}
+
 function Get-ValidatedSyntheticArtifacts([string]$gate) {
     Assert-PlainDirectory $syntheticRoot
     $validated = [Collections.Generic.List[string]]::new()
@@ -311,6 +467,7 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
             if ($journal.runs -isnot [array] -or $journal.receipts -isnot [array]) {
                 throw 'acq2b_journal_provenance_invalid'
             }
+            Assert-C0NestedJournal $journal
             foreach ($run in $journal.runs) {
                 if ($null -eq $run -or $run.state -cne 'completed' -or
                     $run.uncertain -isnot [bool] -or [bool]$run.uncertain) {
