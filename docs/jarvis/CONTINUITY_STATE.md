@@ -1,5 +1,7 @@
 # Jarvis — Continuity State
 
+> **Current-status override, 2026-10-17:** This accumulated YAML snapshot is historical as of its own updated_at (2026-10-01). For the active ACQ-2C state, exact integration, postmerge Gate #861 failure, Issue #138 ownership and safety boundaries, consult [CURRENT_OPERATION_STATE.md](CURRENT_OPERATION_STATE.md) and [MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md). Do not treat old "current" provider freshness, branch SHAs, local runtime or CI values below as live facts. GitHub main must be re-fetched. No provider, task or migration authority is created by this note.
+
 ```yaml
 project: Jarvis
 updated_at: 2026-10-01
