@@ -496,6 +496,10 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       try{
         const denied=run("Remove");
         assert.notEqual(denied.status,0,label+" journal unexpectedly authorized teardown");
+        if(label==="legacy-v1"){
+          assert.notEqual(run("Update").status,0,"legacy v1 accepted by mutating Update");
+          assert.notEqual(run("Install").status,0,"legacy v1 accepted by mutating Install");
+        }
         assert.deepEqual(fs.readFileSync(journalFile),bytes,label+" journal was overwritten");
         assert.equal(run("Inspect").status,0,label+" modified task registration");
       }finally{fs.writeFileSync(journalFile,validBytes);}
