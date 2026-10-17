@@ -432,6 +432,29 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
     assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
     assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    // B3 must start in a proven OS-due-free window. Otherwise an unrelated
+    // periodic scheduled wake can make Inspect fail acq2b_task_running while
+    // the held manual worker is correctly being used for the B3 proof.
+    // Keep the task ENABLED and its exact trigger/action unchanged.
+    let b3Admitted=false;
+    const b3Deadline=Date.now()+360000; // at most one five-minute recurrence
+    while(Date.now()<b3Deadline){
+      const probe=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",
+        "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'; "+
+        "$i=$t | Get-ScheduledTaskInfo; "+
+        "[pscustomobject]@{state=[string]$t.State;nextUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress"
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000});
+      assert.equal(probe.status,0,"B3 OS timing preflight unavailable: "+probe.stderr);
+      const timing=JSON.parse(probe.stdout);
+      if(timing.state==="Ready" && timing.nextUnixMs-Date.now()>85000 &&
+          !fs.readdirSync(fixture).some(n=>n.startsWith("active-")||
+            n===".lifecycle-guard")){
+        b3Admitted=true;
+        break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.ok(b3Admitted,"B3 could not establish a bounded due-free enabled-task window");
     // B3 real-worker quiescence proof: keep a fixture owner live while
     // Remove checks its active marker, independently of short OS task timing.
     const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
@@ -480,79 +503,210 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     // after substituting legacy, foreign, malformed or uncertain journal data.
     // Each refusal must keep both task and original artifact byte-for-byte.
     const journalFile=path.join(fixture,"scheduler-journal.json");
-    const validBytes=fs.readFileSync(journalFile);
-    const validJournal=JSON.parse(validBytes.toString("utf8"));
-    // Actual hosted Windows Task Scheduler XML, not merely Inspect status,
-    // is compared before/after EACH v2 nested-evidence refusal.
+    // A live five-minute enabled OS task can legitimately rotate the 16
+    // bounded standalone receipts. Gate #861 shows one-for-one UUID receipt
+    // substitution in BOTH Windows lanes, but no PID attribution. Do not
+    // permit this possible separate worker to race journal corruption and do
+    // not treat an incidental Running/mutex refusal as validator coverage.
+    const taskCmd=(statement)=>spawnSync(powershell(),[
+      "-NoProfile","-NonInteractive","-Command",statement
+    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000});
+    const exactTaskPath="'\\'";
+    const readTaskTiming=()=>{
+      const r=taskCmd(
+        "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath "+exactTaskPath+
+        "; $i=$t | Get-ScheduledTaskInfo; "+
+        "[pscustomobject]@{state=[string]$t.State;nextUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds();"+
+        "lastUnixMs=([DateTimeOffset]$i.LastRunTime).ToUnixTimeMilliseconds();"+
+        "lastResult=[int]$i.LastTaskResult} | ConvertTo-Json -Compress"
+      );
+      assert.equal(r.status,0,"cannot attest exact synthetic task timing: "+r.stderr);
+      const value=JSON.parse(r.stdout);
+      assert.equal(typeof value.nextUnixMs,"number");
+      assert.ok(Number.isSafeInteger(value.nextUnixMs) && value.nextUnixMs>Date.now()-300000,
+        "Task Scheduler did not supply a credible next due time");
+      return value;
+    };
     const readTaskXml=()=>{
-      const result=spawnSync(powershell(),["-NoProfile","-NonInteractive",
-        "-Command","Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'"],{
-          cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000
-        });
+      const result=taskCmd("Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath "+exactTaskPath);
       assert.equal(result.status,0,result.stderr);
       return result.stdout;
     };
-    const fixedTaskXml=readTaskXml();
-    const artifactSnapshot=new Map(fs.readdirSync(fixture).map(name=>[
+    const receiptNames=()=>fs.readdirSync(fixture).filter(n=>/^receipt-acq2b-[0-9a-f-]{36}\.json$/.test(n)).sort();
+    const noLiveWorker=()=>!fs.readdirSync(fixture).some(n=>
+      n.startsWith("active-")||n===".lifecycle-guard"||
+      n.endsWith(".scheduler-lock")||n.endsWith(".write-lock"));
+    const pause=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
+    // A finite full recurrence-period admission window, NOT a generic
+    // timeout increase for subprocesses or an enabled-task bypass.
+    const quiescent=async()=>{
+      const stop=Date.now()+360000;
+      while(Date.now()<stop){
+        const t0=readTaskTiming();
+        if(t0.state==="Ready" && t0.nextUnixMs-Date.now()>45000 && noLiveWorker()){
+          const names=fs.readdirSync(fixture).sort();
+          const receiptProof=receiptNames().map(n=>[n,fs.readFileSync(path.join(fixture,n)).toString("base64")]);
+          const journalProof=fs.readFileSync(journalFile);
+          await pause(250);
+          const t1=readTaskTiming();
+          if(t1.state==="Ready" && t1.lastUnixMs===t0.lastUnixMs &&
+              t1.nextUnixMs-Date.now()>40000 && noLiveWorker() &&
+              t1.nextUnixMs===t0.nextUnixMs &&
+              JSON.stringify(names)===JSON.stringify(fs.readdirSync(fixture).sort()) &&
+              JSON.stringify(receiptProof)===JSON.stringify(
+                receiptNames().map(n=>[n,fs.readFileSync(path.join(fixture,n)).toString("base64")])
+              ) && fs.readFileSync(journalFile).equals(journalProof)){
+            return t1;
+          }
+        }
+        await pause(250);
+      }
+      assert.fail("acq2b_ci_quiescence_unavailable: exact enabled task could not establish a stable next-wake window");
+    };
+    const assertDenied=(r,code,label)=>{
+      assert.notEqual(r.status,null,label+" subprocess timed out: "+r.stderr);
+      assert.notEqual(r.status,0,label+" unexpectedly authorized mutation");
+      // The merged PowerShell 5.1 manager's Assert-C0Object accesses
+      // .PSObject.Properties.Name under StrictMode; an empty object has no
+      // Name member and yields an exact PropertyNotFoundStrict at line 261.
+      // This is a known fail-closed NESTED schema-validation path, not
+      // permission to count an arbitrary nonzero or scheduler/liveness error.
+      if(/^(empty-units|empty-unitAttempts) /.test(label)){
+        assert.match(r.stderr,/The property 'Name'\s+cannot be found on this object/);
+        assert.match(r.stderr,/FullyQualifiedErrorId\s*:\s*PropertyNotFoundStrict/);
+        if(/ Remove$/.test(label)){
+          // Direct -File invocation supplies exact nested-schema source line.
+          assert.match(r.stderr,/manage-synthetic-task\.ps1:261 char:5/);
+          assert.match(r.stderr,/\$names = @\(\$obj\.PSObject\.Properties\.Name\)/);
+        }else{
+          // Install/Update wrap the same StrictMode error through the script
+          // top level and preserve the error ID + exact script origin instead
+          // of the original line. Neither Task State nor mutex code matches.
+          assert.match(r.stderr,/\[manage-synthetic-task\.ps1\], RuntimeException/);
+          assert.match(r.stderr,/PropertyNotFoundStrict,manage-synthetic-task\.ps1/);
+        }
+      }else{
+        assert.match(r.stderr,new RegExp("\\b"+code+"\\b"),
+          label+" denied for unrelated reason: "+r.stderr);
+      }
+    };
+    const exactSnapshot=()=>new Map(fs.readdirSync(fixture).map(name=>[
       name,fs.readFileSync(path.join(fixture,name))
     ]));
+    const assertSnapshot=(baseline,label,journalOverride=null)=>{
+      assert.deepEqual(fs.readdirSync(fixture).sort(),[...baseline.keys()].sort(),
+        label+" changed fixture inventory");
+      for(const [name,bytes] of baseline){
+        assert.deepEqual(fs.readFileSync(path.join(fixture,name)),
+          name==="scheduler-journal.json" && journalOverride!==null?journalOverride:bytes,
+          label+" changed/deleted artifact "+name);
+      }
+    };
+    // Real Task Scheduler-controlled wake, not a simulated JS writer. Prove
+    // it can legitimately rotate a bounded receipt while the task remains
+    // enabled, before the adversarial journal window.
+    await quiescent();
+    const preWake=receiptNames();
+    assert.equal(preWake.length,ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    const forced=taskCmd("Start-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath "+exactTaskPath);
+    assert.equal(forced.status,0,"hosted synthetic scheduled wake could not start: "+forced.stderr);
+    await waitUntil(()=>receiptNames().some(name=>!preWake.includes(name)),30000);
+    const postWake=receiptNames();
+    assert.equal(postWake.length,ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    const additions=postWake.filter(name=>!preWake.includes(name));
+    const removals=preWake.filter(name=>!postWake.includes(name));
+    assert.equal(additions.length,1,"expected one independently attested scheduled receipt");
+    assert.equal(removals.length,1,"bounded receipt rotation removed unexpected evidence");
+    const newReceipt=JSON.parse(fs.readFileSync(path.join(fixture,additions[0]),"utf8"));
+    assert.equal(additions[0],"receipt-"+newReceipt.runId+".json");
+    assert.equal(newReceipt.version,"scheduled-acquisition-windows-worker-v1");
+    assert.equal(newReceipt.providerCalls,0);
+    assert.equal(newReceipt.oauthCalls,0);
+    assert.equal(newReceipt.productionWorldStateMutated,false);
+    await quiescent();
     const nestedCases=[
-      ["empty-units",(j)=>{j.units={};}],
-      ["missing-unit-flag",(j)=>{delete j.units["calendar:grouped"].authenticationRequired;}],
-      ["wrong-unit-flag-type",(j)=>{j.units["calendar:grouped"].authorizationBlocked="false";}],
-      ["empty-unitAttempts",(j)=>{j.budgetWindow.unitAttempts={};}],
-      ["negative-unit-debit",(j)=>{j.budgetWindow.unitAttempts["calendar:grouped"]=-1;}],
-      ["incomplete-completed-run",(j)=>{j.runs.push({state:"completed",uncertain:false});}],
-      ["incomplete-noop-receipt",(j)=>{j.receipts.push({kind:"reconciliation",status:"no_op"});}],
-      ["invalid-receipt-digest",(j)=>{j.receipts[0].effectivePlanDigest="not-a-digest";}],
-      ["legacy-v1",(j)=>{j.version="scheduled-acquisition-journal-v1";delete j.budgetWindow.lastChargeAtUnix;}],
-      ["foreign-id",(j)=>{j.databaseIdentity="foreign.database";}],
-      ["uncertain",(j)=>{j.runs.push({state:"completed",uncertain:true});}],
-      ["unresolved",(j)=>{j.runs.push({state:"started",uncertain:false});}],
-      ["unknown-budget",(j)=>{delete j.budgetWindow.lastChargeAtUnix;}],
+      ["empty-units","acq2b_journal_nested_shape_invalid",(j)=>{j.units={};}],
+      ["missing-unit-flag","acq2b_journal_nested_shape_invalid",(j)=>{delete j.units["calendar:grouped"].authenticationRequired;}],
+      ["wrong-unit-flag-type","acq2b_journal_nested_value_invalid",(j)=>{j.units["calendar:grouped"].authorizationBlocked="false";}],
+      ["empty-unitAttempts","acq2b_journal_nested_shape_invalid",(j)=>{j.budgetWindow.unitAttempts={};}],
+      ["negative-unit-debit","acq2b_journal_nested_value_invalid",(j)=>{j.budgetWindow.unitAttempts["calendar:grouped"]=-1;}],
+      ["incomplete-completed-run","acq2b_journal_nested_shape_invalid",(j)=>{j.runs.push({state:"completed",uncertain:false});}],
+      ["incomplete-noop-receipt","acq2b_journal_nested_shape_invalid",(j)=>{j.receipts.push({kind:"reconciliation",status:"no_op"});}],
+      ["invalid-receipt-digest","acq2b_journal_nested_value_invalid",(j)=>{j.receipts[0].effectivePlanDigest="not-a-digest";}],
+      ["legacy-v1","acq2b_journal_provenance_invalid",(j)=>{j.version="scheduled-acquisition-journal-v1";delete j.budgetWindow.lastChargeAtUnix;}],
+      ["foreign-id","acq2b_journal_provenance_invalid",(j)=>{j.databaseIdentity="foreign.database";}],
+      ["uncertain","acq2b_journal_nested_shape_invalid",(j)=>{j.runs.push({state:"completed",uncertain:true});}],
+      ["unresolved","acq2b_journal_nested_shape_invalid",(j)=>{j.runs.push({state:"started",uncertain:false});}],
+      ["unknown-budget","acq2b_journal_provenance_invalid",(j)=>{delete j.budgetWindow.lastChargeAtUnix;}],
     ];
-    assert.ok(validJournal.receipts.length>0,"hosted baseline must include retained no-op receipts");
-    for(const [label,transform] of nestedCases){
+    for(const [label,expectedCode,transform] of nestedCases){
+      const beforeTiming=await quiescent();
+      const baseline=exactSnapshot();
+      const good=baseline.get("scheduler-journal.json");
+      const validJournal=JSON.parse(good.toString("utf8"));
+      assert.ok(validJournal.receipts.length>0,"hosted baseline must include retained no-op receipts");
+      const xml=readTaskXml();
       const changed=structuredClone(validJournal);
       transform(changed);
       const bytes=Buffer.from(JSON.stringify(changed)+"\n");
       fs.writeFileSync(journalFile,bytes);
       try{
-        const denied=run("Remove");
-        assert.notEqual(denied.status,0,label+" journal unexpectedly authorized teardown");
+        assertDenied(run("Remove"),expectedCode,label+" Remove");
         if(["empty-units","empty-unitAttempts","incomplete-completed-run",
             "incomplete-noop-receipt","legacy-v1"].includes(label)){
-          assert.notEqual(run("Update").status,0,label+" accepted by Update");
-          assert.notEqual(run("Install").status,0,label+" accepted by Install");
+          assertDenied(run("Update"),expectedCode,label+" Update");
+          assertDenied(run("Install"),expectedCode,label+" Install");
         }
-        assert.deepEqual(fs.readFileSync(journalFile),bytes,label+" journal was overwritten");
-        assert.equal(readTaskXml(),fixedTaskXml,label+" changed task XML");
-        assert.deepEqual(fs.readdirSync(fixture).sort(),
-          [...artifactSnapshot.keys()].sort(),label+" changed fixture inventory");
-        for(const [name,content] of artifactSnapshot){
-          if(name!=="scheduler-journal.json"){
-            assert.deepEqual(fs.readFileSync(path.join(fixture,name)),content,
-              label+" changed/deleted synthetic artifact "+name);
-          }
+        assert.equal(readTaskXml(),xml,label+" changed exact scheduled task XML");
+        assertSnapshot(baseline,label,bytes);
+        const afterTiming=readTaskTiming();
+        assert.equal(afterTiming.lastUnixMs,beforeTiming.lastUnixMs,
+          label+" overlapped a real scheduled wake; cannot attribute the refusal");
+        assert.equal(afterTiming.state,"Ready",label+" left a running/disabled task");
+        assert.ok(afterTiming.nextUnixMs>Date.now(),
+          label+" ran into next due boundary; fail closed, do not overwrite uncertain journal");
+      } finally {
+        // Never overwrite evidence if any other writer changed this file.
+        if(!fs.readFileSync(journalFile).equals(bytes)){
+          assert.fail(label+" journal changed during negative probe; no implicit recovery");
         }
-        // Independently verify a foreign file is never consumed as collateral
-        // cleanup. Place it AFTER the malformed-only refusal to avoid masking
-        // the first check with the unknown-artifact guard.
-        const sentinel=path.join(fixture,"unknown-user-owned.txt");
-        fs.writeFileSync(sentinel,"retain-unknown-artifact");
-        try{
-          assert.notEqual(run("Remove").status,0,label+" removed unknown artifact");
-          assert.equal(fs.readFileSync(sentinel,"utf8"),"retain-unknown-artifact");
-          assert.deepEqual(fs.readFileSync(journalFile),bytes);
-          assert.equal(readTaskXml(),fixedTaskXml);
-        }finally{fs.unlinkSync(sentinel);}
-      }finally{fs.writeFileSync(journalFile,validBytes);}
+        fs.writeFileSync(journalFile,good);
+      }
     }
+    // Separate valid-journal adversarial sentinel: an incidental malformed
+    // journal cannot mask the exact unexpected-entry teardown refusal.
+    await quiescent();
+    const sentinelBaseline=exactSnapshot();
+    const sentinelXml=readTaskXml();
+    const sentinel=path.join(fixture,"unknown-user-owned.txt");
+    fs.writeFileSync(sentinel,"retain-unknown-artifact");
+    try{
+      assertDenied(run("Remove"),"acq2b_fixture_unexpected_entry","unknown file");
+      assert.equal(fs.readFileSync(sentinel,"utf8"),"retain-unknown-artifact");
+      assert.deepEqual(fs.readdirSync(fixture).filter(n=>n!=="unknown-user-owned.txt").sort(),
+        [...sentinelBaseline.keys()].sort(),"unknown sentinel changed original inventory");
+      for(const [name,bytes] of sentinelBaseline){
+        assert.deepEqual(fs.readFileSync(path.join(fixture,name)),bytes,
+          "unknown sentinel changed original evidence "+name);
+      }
+      assert.equal(readTaskXml(),sentinelXml);
+    }finally{fs.unlinkSync(sentinel);}
+    await quiescent();
+    const malformedBaseline=exactSnapshot();
+    const validBytes=malformedBaseline.get("scheduler-journal.json");
+    const malformedXml=readTaskXml();
     fs.writeFileSync(journalFile,"{invalid-json");
     try{
-      assert.notEqual(run("Remove").status,0,"malformed journal permitted teardown");
+      assertDenied(run("Remove"),"acq2b_journal_provenance_invalid","malformed JSON");
       assert.equal(fs.readFileSync(journalFile,"utf8"),"{invalid-json");
-    }finally{fs.writeFileSync(journalFile,validBytes);}
+      assert.equal(readTaskXml(),malformedXml);
+      assertSnapshot(malformedBaseline,"malformed JSON",Buffer.from("{invalid-json"));
+    }finally{
+      if(fs.readFileSync(journalFile,"utf8")!=="{invalid-json"){
+        assert.fail("malformed journal changed externally; preserving evidence");
+      }
+      fs.writeFileSync(journalFile,validBytes);
+    }
     // Hosted-only task mutation regression: must never modify production task.
     // The existing IgnoreNew/daily/liveness tests already ran on the new
     // actual WSH action before this explicitly controlled migration scenario.
