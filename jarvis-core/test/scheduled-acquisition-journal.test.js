@@ -128,7 +128,7 @@ function recoveryArgs({ journalPath, grant, recoveryKind, runIds = [], unitIds =
 test("journal is isolated, identity-bound and restart-readable", async (t) => {
   await withJournal(t, async ({ journalPath, grant }) => {
     const before = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
-    assert.equal(before.version, "scheduled-acquisition-journal-v1");
+    assert.equal(before.version, "scheduled-acquisition-journal-v2");
     assert.equal(before.grantRef, grant.grantRef);
     assert.equal(before.databaseIdentity, "db.production");
     assert.equal(before.budgetWindow.attempts, 0);
@@ -453,5 +453,132 @@ test("routine no-op receipt retention is deterministically bounded", async (t) =
     const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
     assert.equal(journal.receipts.length, grant.journalPolicy.maxNoopReceipts);
     assert.equal(journal.receipts.at(-1).runId, "noop-11");
+  });
+});
+
+test("v2 journal refuses byte-identical legacy v1 and lacks implicit recovery", async (t) => {
+  await withJournal(t, async ({ journalPath, grant }) => {
+    const legacy = JSON.parse(fs.readFileSync(journalPath,"utf8"));
+    legacy.version = "scheduled-acquisition-journal-v1";
+    delete legacy.budgetWindow.lastChargeAtUnix;
+    fs.writeFileSync(journalPath,JSON.stringify(legacy));
+    const bytes = fs.readFileSync(journalPath);
+    assert.throws(() => readScheduledAcquisitionJournal({
+      journalPath,maxBytes:grant.journalPolicy.maxBytes
+    }), error => error.code === "scheduled_acquisition_journal_corrupt");
+    assert.throws(() => initializeScheduledAcquisitionJournal({
+      journalPath,installationId:grant.installationId,databaseIdentity:grant.databaseIdentity,
+      policyIdentity:grant.policyIdentity,grantRef:grant.grantRef,nowUnix:NOW+1,
+      runtimeEpoch:"epoch-new",maxBytes:grant.journalPolicy.maxBytes
+    }));
+    assert.deepEqual(fs.readFileSync(journalPath),bytes,"legacy journal was rewritten");
+  });
+});
+
+test("conservative trailing accounting holds charges across anchored boundary and long execution", async(t)=>{
+  const grant=makeGrant({
+    unitBudgets:{[UNIT]:{attemptLimit:8,httpAttemptLimit:1,oauthAttemptLimit:1,runtimeMsLimit:1000}},
+    rollingBudget:{windowSeconds:60,attemptLimit:1,httpAttemptLimit:1,oauthAttemptLimit:1,runtimeMsLimit:1000},
+  });
+  await withJournal(t,async({journalPath})=>{
+    reserve(journalPath,grant,"long-run",NOW);
+    markScheduledAcquisitionRunStarted({journalPath,grant,runId:"long-run",runtimeEpoch:"epoch-1",nowUnix:NOW+59});
+    const pending=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(inspectScheduledAcquisitionBudget({journal:pending,grant,unitIds:[UNIT],nowUnix:NOW+120}).allowed,false,
+      "unresolved attempt was discharged by window rollover");
+    completeScheduledAcquisitionRun({journalPath,grant,runId:"long-run",
+      outcomeCategory:"completed",finalStateBinding:stateBinding(),nowUnix:NOW+121});
+    for(const at of [NOW+59,NOW+60,NOW+120,NOW+180]){
+      const j=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+      assert.equal(inspectScheduledAcquisitionBudget({journal:j,grant,unitIds:[UNIT],nowUnix:at}).allowed,false,
+        "charge vanished before terminal completion + full window");
+    }
+    const before=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(before.budgetWindow.lastChargeAtUnix,NOW+121);
+    assert.equal(inspectScheduledAcquisitionBudget({journal:before,grant,unitIds:[UNIT],nowUnix:NOW+181}).allowed,true);
+    assert.equal(readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes}).budgetWindow.attempts,1,
+      "read-only inspection mutated durable accounting");
+    reserve(journalPath,grant,"after-safe-window",NOW+181);
+    assert.equal(readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes}).budgetWindow.attempts,1);
+  },grant);
+});
+
+test("essential uncertain proof wins count capacity and overflow fails before durable debit",async(t)=>{
+  const grant=makeGrant({
+    unitBudgets:{[UNIT]:{attemptLimit:40,httpAttemptLimit:0,oauthAttemptLimit:0,runtimeMsLimit:1}},
+    rollingBudget:{windowSeconds:86400,attemptLimit:40,httpAttemptLimit:0,oauthAttemptLimit:0,runtimeMsLimit:100},
+    journalPolicy:{maxBytes:1048576,maxRuns:16,maxNoopReceipts:4}
+  });
+  await withJournal(t,async({journalPath})=>{
+    for(let i=0;i<15;i++){
+      const at=NOW+i*2;
+      reserve(journalPath,grant,"uncertain-"+i,at);
+      recordScheduledAcquisitionRecovery(recoveryArgs({
+        journalPath,grant,recoveryKind:"uncertain_run_reconciled",
+        runIds:["uncertain-"+i],nowUnix:at+1
+      }));
+    }
+    reserve(journalPath,grant,"ordinary",NOW+30);
+    completeScheduledAcquisitionRun({
+      journalPath,grant,runId:"ordinary",outcomeCategory:"completed",
+      finalStateBinding:stateBinding(),nowUnix:NOW+30
+    });
+    reserve(journalPath,grant,"sixteenth-protected",NOW+31);
+    let j=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(j.runs.length,16);
+    assert.equal(j.runs.filter(run=>run.uncertain).length,15);
+    assert.ok(!j.runs.some(run=>run.runId==="ordinary"),"ordinary retention displaced protected proof");
+    recordScheduledAcquisitionRecovery(recoveryArgs({
+      journalPath,grant,recoveryKind:"uncertain_run_reconciled",
+      runIds:["sixteenth-protected"],nowUnix:NOW+32
+    }));
+    const bytes=fs.readFileSync(journalPath);
+    assert.throws(()=>reserve(journalPath,grant,"denied-17",NOW+33),
+      error=>error.code==="scheduler_journal_capacity_exhausted");
+    assert.deepEqual(fs.readFileSync(journalPath),bytes);
+    j=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(j.runs.filter(run=>run.uncertain).length,16);
+    assert.equal(j.runs.some(run=>run.runId==="denied-17"),false);
+  },grant);
+});
+
+test("byte capacity fails atomically instead of deleting uncertain records",async(t)=>{
+  const grant=makeGrant({
+    unitBudgets:{[UNIT]:{attemptLimit:40,httpAttemptLimit:0,oauthAttemptLimit:0,runtimeMsLimit:1}},
+    rollingBudget:{windowSeconds:86400,attemptLimit:40,httpAttemptLimit:0,oauthAttemptLimit:0,runtimeMsLimit:100},
+    journalPolicy:{maxBytes:16384,maxRuns:32,maxNoopReceipts:1}
+  });
+  await withJournal(t,async({journalPath})=>{
+    let count=0,failed=false;
+    for(let i=0;i<30;i++){
+      const before=fs.readFileSync(journalPath);
+      try{reserve(journalPath,grant,"byte-"+i,NOW+i*2);}
+      catch(error){
+        assert.ok(["scheduler_journal_capacity_exhausted","scheduled_acquisition_journal_budget_exceeded"].includes(error.code));
+        assert.deepEqual(fs.readFileSync(journalPath),before);
+        failed=true;break;
+      }
+      recordScheduledAcquisitionRecovery(recoveryArgs({
+        journalPath,grant,recoveryKind:"uncertain_run_reconciled",
+        runIds:["byte-"+i],nowUnix:NOW+i*2+1
+      }));
+      count++;
+    }
+    assert.ok(failed && count>0,"bounded fixture never reached a storage ceiling");
+    const j=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(j.runs.length,count);
+    assert.ok(j.runs.every(run=>run.uncertain));
+  },grant);
+});
+
+test("atomic reservation validates unit block even without a caller revision digest",async(t)=>{
+  await withJournal(t,async({journalPath,grant})=>{
+    reserve(journalPath,grant,"auth-seed");
+    completeScheduledAcquisitionRun({journalPath,grant,runId:"auth-seed",
+      outcomeCategory:"authentication_required",finalStateBinding:stateBinding(),nowUnix:NOW});
+    const before=fs.readFileSync(journalPath);
+    assert.throws(()=>reserve(journalPath,grant,"stale-selected",NOW+1),
+      e=>e.code==="scheduler_unit_no_longer_eligible");
+    assert.deepEqual(fs.readFileSync(journalPath),before);
   });
 });
