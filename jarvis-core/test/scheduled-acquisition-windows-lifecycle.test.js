@@ -432,52 +432,130 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
     assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
     assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
-    // B3 must start in a proven OS-due-free window. Otherwise an unrelated
-    // periodic scheduled wake can make Inspect fail acq2b_task_running while
-    // the held manual worker is correctly being used for the B3 proof.
-    // Keep the task ENABLED and its exact trigger/action unchanged.
-    let b3Admitted=false;
-    const b3Deadline=Date.now()+360000; // at most one five-minute recurrence
-    while(Date.now()<b3Deadline){
-      const probe=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",
+    // B3 probes fixture liveness, not an incidental OS Task Scheduler Running
+    // refusal. A pre-spawn NextRunTime snapshot cannot reserve future task
+    // state: a delayed/catch-up hosted OS wake may still interleave with Remove.
+    // Keep the synthetic task enabled and require a fresh, phase-local attested
+    // Ready/unchanged-LastRunTime state *after* the 30s manual holder is live.
+    const b3TaskCmd=(statement)=>spawnSync(powershell(),[
+      "-NoProfile","-NonInteractive","-Command",statement
+    ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000});
+    const b3Timing=()=>{
+      const probe=b3TaskCmd(
         "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'; "+
         "$i=$t | Get-ScheduledTaskInfo; "+
-        "[pscustomobject]@{state=[string]$t.State;nextUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress"
-      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000});
-      assert.equal(probe.status,0,"B3 OS timing preflight unavailable: "+probe.stderr);
-      const timing=JSON.parse(probe.stdout);
-      if(timing.state==="Ready" && timing.nextUnixMs-Date.now()>85000 &&
-          !fs.readdirSync(fixture).some(n=>n.startsWith("active-")||
-            n===".lifecycle-guard")){
-        b3Admitted=true;
-        break;
+        "[pscustomobject]@{state=[string]$t.State;"+
+        "nextUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds();"+
+        "lastUnixMs=([DateTimeOffset]$i.LastRunTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress"
+      );
+      assert.equal(probe.status,0,"B3 exact-task timing unavailable: "+probe.stderr);
+      const value=JSON.parse(probe.stdout);
+      assert.ok(Number.isSafeInteger(value.nextUnixMs)&&Number.isSafeInteger(value.lastUnixMs),
+        "B3 Task Scheduler returned non-integer timing evidence");
+      return value;
+    };
+    const b3Xml=()=>{
+      const xml=b3TaskCmd("Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'");
+      assert.equal(xml.status,0,"B3 exact-task XML unavailable: "+xml.stderr);
+      return xml.stdout;
+    };
+    const b3NoLive=()=>!fs.readdirSync(fixture).some(n=>
+      n.startsWith("active-")||n===".lifecycle-guard"||
+      n.endsWith(".scheduler-lock")||n.endsWith(".write-lock"));
+    const b3Pause=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
+    const b3AwaitReady=async()=>{
+      const deadline=Date.now()+360000; // finite one-recurrence phase
+      while(Date.now()<deadline){
+        const before=b3Timing();
+        if(before.state==="Ready" && before.nextUnixMs-Date.now()>85000 && b3NoLive()){
+          await b3Pause(250);
+          const after=b3Timing();
+          if(after.state==="Ready" && after.nextUnixMs===before.nextUnixMs &&
+              after.lastUnixMs===before.lastUnixMs &&
+              after.nextUnixMs-Date.now()>80000 && b3NoLive()){
+            return after;
+          }
+        }
+        await b3Pause(250);
       }
-      await new Promise(resolve=>setTimeout(resolve,250));
-    }
-    assert.ok(b3Admitted,"B3 could not establish a bounded due-free enabled-task window");
-    // B3 real-worker quiescence proof: keep a fixture owner live while
-    // Remove checks its active marker, independently of short OS task timing.
+      assert.fail("acq2b_b3_ready_phase_unavailable: no stable enabled-task window");
+    };
     const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
-    const held=spawn(process.execPath,[
-      worker,"--fixture-root",fixture,"--mode","fresh","--hold-ms","30000",
-    ],{cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"]});
-    try {
-      await waitUntil(()=>fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
-      assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
-      const denied=run("Remove");
-      assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")),
-        "worker finished before the Remove decision was observed");
-      assert.notEqual(denied.status,0,"Remove unregistered an active synthetic worker");
-      assert.ok(denied.stderr.includes("acq2b_fixture_unexpected_entry"),denied.stderr);
-      const inspected=run("Inspect");
-      assert.equal(inspected.status,0,inspected.stderr);
-      const end=await new Promise((resolve,reject)=>{
-        if(held.exitCode!==null) return resolve(held.exitCode);
-        held.once("exit",resolve);held.once("error",reject);
+    let b3Verified=false;
+    const b3Blockers=[];
+    for(let attempt=1;attempt<=3&&!b3Verified;attempt++){
+      const before=await b3AwaitReady();
+      const originalXml=b3Xml();
+      // Keep the original real, 30-second held manual worker. It must be
+      // allowed to remove its active marker even when a B3 assertion fails.
+      const held=spawn(process.execPath,[
+        worker,"--fixture-root",fixture,"--mode","fresh","--hold-ms","30000",
+      ],{cwd:repoRoot,env:syntheticEnv,windowsHide:true,stdio:["ignore","pipe","pipe"]});
+      let heldStderr="";
+      held.stderr.on("data",data=>{heldStderr+=data.toString();});
+      held.stdout.on("data",()=>{});
+      const holderExit=new Promise((resolve,reject)=>{
+        held.once("error",reject);
+        held.once("exit",code=>resolve(code));
       });
-      assert.equal(end,0,"bounded held synthetic worker failed");
-    }finally{if(held.exitCode===null)held.kill();}
-    await waitUntil(()=>!fs.readdirSync(fixture).some(n=>n.startsWith("active-")),15000);
+      let b3Collision=null;
+      try {
+        await waitUntil(()=>fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")));
+        const current=b3Timing();
+        // A due-free preflight before spawning is NOT a fence. Refuse to
+        // mistake an already-observed OS wake for a B3 marker assertion.
+        if(current.state!=="Ready"||current.lastUnixMs!==before.lastUnixMs||
+            current.nextUnixMs!==before.nextUnixMs||
+            current.nextUnixMs-Date.now()<=45000){
+          b3Collision="phase_state_changed";
+        }else{
+          const denied=run("Remove");
+          assert.notEqual(denied.status,null,"B3 Remove subprocess timed out: "+denied.stderr);
+          assert.notEqual(denied.status,0,"Remove unregistered an active synthetic worker");
+          if(/acq2b_task_running/.test(denied.stderr)){
+            // The exact manager guard at line 759/763 attests Running at the
+            // Remove decision, but does not identify the originating PID.
+            // This is a typed, non-passing collision; NOT fixture-liveness proof.
+            assert.match(denied.stderr,/FullyQualifiedErrorId\s*:\s*acq2b_task_running/);
+            assert.match(denied.stderr,/manage-synthetic-task\.ps1:(759|763)/);
+            b3Collision="manager_attested_os_running";
+          }else{
+            assert.match(denied.stderr,/FullyQualifiedErrorId\s*:\s*acq2b_fixture_unexpected_entry/,
+              "B3 denied for unrelated reason: "+denied.stderr);
+            assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")),
+              "worker finished before the B3 refusal was observed");
+            b3Verified=true;
+          }
+        }
+        assert.equal(run("Inspect").status,0,"B3 refusal lost the synthetic registration");
+        assert.equal(b3Xml(),originalXml,"B3 refusal mutated the registered task XML");
+        assert.ok(fs.readdirSync(fixture).some(n=>n.startsWith("active-acq2b-")),
+          "B3 phase lost the held worker marker before its normal completion");
+      }finally{
+        // Critical for B4 independence: never kill an in-flight 30s holder
+        // merely because an assertion failed. A killed worker strands the
+        // fail-closed active-*.json marker and B4 then correctly refuses Install.
+        const drained=await Promise.race([holderExit,b3Pause(45000).then(()=>null)]);
+        if(drained===null){
+          held.kill();
+          assert.fail("acq2b_b3_held_worker_exit_timeout: preserving uncertain fixture");
+        }
+        assert.equal(drained,0,"B3 held synthetic worker failed: "+heldStderr);
+      }
+      assert.ok(b3NoLive(),"B3 holder left unexpected active/lock evidence");
+      if(b3Collision!==null){
+        b3Blockers.push(b3Collision);
+        // Only a fully identified, finite phase collision is retryable.
+        // No unrelated denial, disappearance, unknown artifact, or uncertainty
+        // is accepted as success. Every attempt keeps the real task enabled.
+        console.error("B3_BLOCKED_BY_OS_TASK_PHASE attempt="+attempt+" reason="+b3Collision);
+      }
+    }
+    assert.ok(b3Verified,
+      "acq2b_b3_phase_blocked: no causal fixture-liveness refusal; blockers="+b3Blockers.join(","));
+    // Confirm OS readiness again after the holder has completed; subsequent
+    // unknown-file tests must not inherit an unrelated Running refusal.
+    await b3AwaitReady();
     // Confirm that an unknown file is not deleted and blocks teardown.
     for(let n=0;n<80;n++){
       const state=spawnSync(powershell(),[
