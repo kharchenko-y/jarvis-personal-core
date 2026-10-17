@@ -305,8 +305,15 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
                  $journal.budgetWindow.oauthAttempts -gt 0 -or $journal.budgetWindow.runtimeMs -gt 0)) {
                 throw 'acq2b_journal_provenance_invalid'
             }
-            foreach ($run in @($journal.runs)) {
-                if ($null -eq $run -or $run.state -cne 'completed' -or $run.uncertain -cne $false) {
+            # PowerShell 5.1 may enumerate an empty JSON array via @(...)
+            # as one null element. Check the actual JSON collection instead;
+            # empty runs is a valid fresh/no-op synthetic fixture.
+            if ($journal.runs -isnot [array] -or $journal.receipts -isnot [array]) {
+                throw 'acq2b_journal_provenance_invalid'
+            }
+            foreach ($run in $journal.runs) {
+                if ($null -eq $run -or $run.state -cne 'completed' -or
+                    $run.uncertain -isnot [bool] -or [bool]$run.uncertain) {
                     throw 'acq2b_journal_unresolved_or_uncertain'
                 }
             }
