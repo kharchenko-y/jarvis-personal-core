@@ -638,7 +638,12 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     try{
       assertDenied(run("Remove"),"acq2b_fixture_unexpected_entry","unknown file");
       assert.equal(fs.readFileSync(sentinel,"utf8"),"retain-unknown-artifact");
-      assertSnapshot(sentinelBaseline,"unknown sentinel baseline");
+      assert.deepEqual(fs.readdirSync(fixture).filter(n=>n!=="unknown-user-owned.txt").sort(),
+        [...sentinelBaseline.keys()].sort(),"unknown sentinel changed original inventory");
+      for(const [name,bytes] of sentinelBaseline){
+        assert.deepEqual(fs.readFileSync(path.join(fixture,name)),bytes,
+          "unknown sentinel changed original evidence "+name);
+      }
       assert.equal(readTaskXml(),sentinelXml);
     }finally{fs.unlinkSync(sentinel);}
     await quiescent();
