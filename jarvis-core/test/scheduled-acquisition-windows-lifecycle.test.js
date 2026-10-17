@@ -432,6 +432,29 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     }
     assert.ok(fs.existsSync(path.join(fixture,"scheduler-journal.json")));
     assert.ok(fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).length<=ACQ2B_STANDALONE_RECEIPT_LIMIT);
+    // B3 must start in a proven OS-due-free window. Otherwise an unrelated
+    // periodic scheduled wake can make Inspect fail acq2b_task_running while
+    // the held manual worker is correctly being used for the B3 proof.
+    // Keep the task ENABLED and its exact trigger/action unchanged.
+    let b3Admitted=false;
+    const b3Deadline=Date.now()+360000; // at most one five-minute recurrence
+    while(Date.now()<b3Deadline){
+      const probe=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",
+        "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\\\'; "+
+        "$i=$t | Get-ScheduledTaskInfo; "+
+        "[pscustomobject]@{state=[string]$t.State;nextUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress"
+      ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000});
+      assert.equal(probe.status,0,"B3 OS timing preflight unavailable: "+probe.stderr);
+      const timing=JSON.parse(probe.stdout);
+      if(timing.state==="Ready" && timing.nextUnixMs-Date.now()>85000 &&
+          !fs.readdirSync(fixture).some(n=>n.startsWith("active-")||
+            n===".lifecycle-guard")){
+        b3Admitted=true;
+        break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.ok(b3Admitted,"B3 could not establish a bounded due-free enabled-task window");
     // B3 real-worker quiescence proof: keep a fixture owner live while
     // Remove checks its active marker, independently of short OS task timing.
     const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");
