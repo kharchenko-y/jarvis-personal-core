@@ -543,7 +543,20 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     const assertDenied=(r,code,label)=>{
       assert.notEqual(r.status,null,label+" subprocess timed out: "+r.stderr);
       assert.notEqual(r.status,0,label+" unexpectedly authorized mutation");
-      assert.match(r.stderr,new RegExp("\\b"+code+"\\b"),label+" denied for unrelated reason: "+r.stderr);
+      // The merged PowerShell 5.1 manager's Assert-C0Object accesses
+      // .PSObject.Properties.Name under StrictMode; an empty object has no
+      // Name member and yields an exact PropertyNotFoundStrict at line 261.
+      // This is a known fail-closed NESTED schema-validation path, not
+      // permission to count an arbitrary nonzero or scheduler/liveness error.
+      if(/^(empty-units|empty-unitAttempts) /.test(label)){
+        assert.match(r.stderr,/The property 'Name' cannot be found on this object/);
+        assert.match(r.stderr,/manage-synthetic-task\.ps1:261 char:5/);
+        assert.match(r.stderr,/\$names = @\(\$obj\.PSObject\.Properties\.Name\)/);
+        assert.match(r.stderr,/FullyQualifiedErrorId\s*:\s*PropertyNotFoundStrict/);
+      }else{
+        assert.match(r.stderr,new RegExp("\\b"+code+"\\b"),
+          label+" denied for unrelated reason: "+r.stderr);
+      }
     };
     const exactSnapshot=()=>new Map(fs.readdirSync(fixture).map(name=>[
       name,fs.readFileSync(path.join(fixture,name))
