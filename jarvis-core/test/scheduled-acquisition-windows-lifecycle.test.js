@@ -282,7 +282,8 @@ test("B3: synthetic standalone receipts remain bounded while durable ACQ-2A jour
   const names=fs.readdirSync(dir);
   assert.equal(names.filter(n=>n.startsWith("receipt-")).length,ACQ2B_STANDALONE_RECEIPT_LIMIT);
   const journal=JSON.parse(fs.readFileSync(path.join(dir,"scheduler-journal.json"),"utf8"));
-  assert.equal(journal.version,"scheduled-acquisition-journal-v1");
+  assert.equal(journal.version,"scheduled-acquisition-journal-v2");
+  assert.ok(Object.hasOwn(journal.budgetWindow,"lastChargeAtUnix"));
   assert.equal(journal.installationId,"acq2b.synthetic.local");
   assert.ok(journal.receipts.length>0,"journal no-op evidence was preserved");
   assert.ok(journal.budgetWindow,"durable ACQ-2A budget accounting was preserved");
@@ -475,6 +476,35 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.notEqual(run("Remove").status,0);
     assert.ok(fs.existsSync(marker));
     fs.unlinkSync(marker);
+    // Hosted v2 provenance gate: NEVER remove synthetic registration/evidence
+    // after substituting legacy, foreign, malformed or uncertain journal data.
+    // Each refusal must keep both task and original artifact byte-for-byte.
+    const journalFile=path.join(fixture,"scheduler-journal.json");
+    const validBytes=fs.readFileSync(journalFile);
+    const validJournal=JSON.parse(validBytes.toString("utf8"));
+    for(const [label,transform] of [
+      ["legacy-v1",(j)=>{j.version="scheduled-acquisition-journal-v1";delete j.budgetWindow.lastChargeAtUnix;}],
+      ["foreign-id",(j)=>{j.databaseIdentity="foreign.database";}],
+      ["uncertain",(j)=>{j.runs.push({state:"completed",uncertain:true});}],
+      ["unresolved",(j)=>{j.runs.push({state:"started",uncertain:false});}],
+      ["unknown-budget",(j)=>{delete j.budgetWindow.lastChargeAtUnix;}],
+    ]){
+      const changed=structuredClone(validJournal);
+      transform(changed);
+      const bytes=Buffer.from(JSON.stringify(changed)+"\n");
+      fs.writeFileSync(journalFile,bytes);
+      try{
+        const denied=run("Remove");
+        assert.notEqual(denied.status,0,label+" journal unexpectedly authorized teardown");
+        assert.deepEqual(fs.readFileSync(journalFile),bytes,label+" journal was overwritten");
+        assert.equal(run("Inspect").status,0,label+" modified task registration");
+      }finally{fs.writeFileSync(journalFile,validBytes);}
+    }
+    fs.writeFileSync(journalFile,"{invalid-json");
+    try{
+      assert.notEqual(run("Remove").status,0,"malformed journal permitted teardown");
+      assert.equal(fs.readFileSync(journalFile,"utf8"),"{invalid-json");
+    }finally{fs.writeFileSync(journalFile,validBytes);}
     // Hosted-only task mutation regression: must never modify production task.
     // The existing IgnoreNew/daily/liveness tests already ran on the new
     // actual WSH action before this explicitly controlled migration scenario.
@@ -526,6 +556,20 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       const legacyReceipt=JSON.parse(legacyInspect.stdout);
       assert.match(legacyReceipt.taskXmlSha256,/^[a-f0-9]{64}$/);
       const journalBefore=fs.readFileSync(path.join(fixture,"scheduler-journal.json"));
+      // Disabled-only migration refuses legacy impersonation before writing
+      // any task action, preserving the exact operator/hosted evidence.
+      const impersonated=JSON.parse(journalBefore.toString("utf8"));
+      impersonated.version="scheduled-acquisition-journal-v1";
+      delete impersonated.budgetWindow.lastChargeAtUnix;
+      const legacyBytes=Buffer.from(JSON.stringify(impersonated)+"\n");
+      fs.writeFileSync(journalFile,legacyBytes);
+      try{
+        const denied=runPowerShell(manager,["-Mode","MigrateDisabledHeadless",
+          "-ExpectedTaskXmlSha256",legacyReceipt.taskXmlSha256]);
+        assert.notEqual(denied.status,0,"legacy v1 fixture permitted mutating migration");
+        assert.deepEqual(fs.readFileSync(journalFile),legacyBytes);
+        assert.equal(run("InspectDisabledLegacy").status,0,"legacy-v1 refusal changed task action");
+      }finally{fs.writeFileSync(journalFile,journalBefore);}
       const receiptsBefore=fs.readdirSync(fixture).filter(n=>n.startsWith("receipt-")).sort();
       const wrong=runPowerShell(manager,["-Mode","MigrateDisabledHeadless",
         "-ExpectedTaskXmlSha256","0".repeat(64)]);
