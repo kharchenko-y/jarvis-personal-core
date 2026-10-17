@@ -568,6 +568,9 @@ switch ($Mode) {
             throw 'acq2b_retired_fixture_requires_review'
         }
         Assert-OrCreateInstallFixture
+        # A preexisting v1/foreign fixture cannot be given a new synthetic
+        # task action. Fresh empty roots and fully verified v2-only roots pass.
+        [void](Get-ValidatedSyntheticArtifacts $null)
         if ($null -eq $existing) {
             $definition = New-ClosedTask
             Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -Force:$false | Out-Null
@@ -579,6 +582,9 @@ switch ($Mode) {
     }
     'Update' {
         Assert-SafeTask $existing $expectedCurrentInterval
+        # Changing the scheduled action must never resurrect legacy v1
+        # accounting or proceed over unknown/active fixture evidence.
+        [void](Get-ValidatedSyntheticArtifacts $null)
         $definition = New-ClosedTask
         Set-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $definition.Actions -Trigger $definition.Triggers -Settings $definition.Settings -Principal $definition.Principal | Out-Null
         $status = 'updated'
