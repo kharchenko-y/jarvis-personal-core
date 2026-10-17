@@ -486,7 +486,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     // is compared before/after EACH v2 nested-evidence refusal.
     const readTaskXml=()=>{
       const result=spawnSync(powershell(),["-NoProfile","-NonInteractive",
-        "-Command","Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\\\'"],{
+        "-Command","Export-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'"],{
           cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000
         });
       assert.equal(result.status,0,result.stderr);
