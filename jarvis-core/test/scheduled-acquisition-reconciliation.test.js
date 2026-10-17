@@ -17,6 +17,7 @@ import {
 } from "../src/academic/scheduled-acquisition-reconciliation.js";
 import {
   completeScheduledAcquisitionRun,
+  reserveScheduledAcquisitionRun,
   readScheduledAcquisitionJournal,
   releaseScheduledAcquisitionSingleFlight,
 } from "../src/academic/scheduled-acquisition-journal.js";
@@ -518,5 +519,81 @@ test("provider-write model notification semantic-email and arbitrary-command hoo
         (error) => error.code === "scheduler_input_invalid",
       );
     }
+  });
+});
+
+test("same-second competing completion before B single-flight excludes newly blocked unit",async(t)=>{
+  const outcomes=["authentication_required","permission_denied","rate_limited",
+    "transient_failure","unknown"];
+  for(const category of outcomes){
+    await withScheduler(t,async({journalPath,grant})=>{
+      const first=reconcileScheduledAcquisitionTick(reconcileArgs({
+        journalPath,grant,plan:candidatePlan({calendar:true}),runId:"phase-A"
+      }));
+      assert.equal(first.status,"admitted",category);
+      const original=fs.writeFileSync;
+      let injected=false;
+      fs.writeFileSync=function(target,...rest){
+        if(!injected && String(target).endsWith(".scheduler-lock")){
+          injected=true;
+          completeScheduledAcquisitionRun({
+            journalPath,grant,runId:"phase-A",outcomeCategory:category,
+            retryNotBeforeUnix:category==="rate_limited"?NOW+3600:null,
+            finalStateBinding:stateBinding(),nowUnix:NOW
+          });
+          releaseScheduledAcquisitionSingleFlight(first.singleFlightLease);
+        }
+        return original.call(this,target,...rest);
+      };
+      let second;
+      try{second=reconcileScheduledAcquisitionTick(reconcileArgs({
+        journalPath,grant,plan:candidatePlan({calendar:true}),
+        runId:"phase-B",now:NOW,epoch:"epoch-2"
+      }));}finally{fs.writeFileSync=original;if(!injected)releaseIfAdmitted(first);}
+      assert.equal(injected,true,category);
+      assert.notEqual(second.status,"admitted",category);
+      assert.equal(second.invocationCapability,null,category);
+      assert.equal(second.providerCalls,0);
+      assert.equal(second.singleFlightLease,null);
+      const after=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+      assert.equal(after.runs.length,1);
+      assert.equal(after.runs.some(run=>run.runId==="phase-B"),false);
+      assert.equal(fs.existsSync(journalPath+".scheduler-lock"),false);
+      if(category==="authentication_required") assert.equal(after.units["calendar:grouped"].authenticationRequired,true);
+      if(category==="permission_denied") assert.equal(after.units["calendar:grouped"].authorizationBlocked,true);
+    });
+  }
+});
+
+test("atomic revision comparison refuses post-selection unit mutation without debit",async(t)=>{
+  await withScheduler(t,async({journalPath,grant})=>{
+    const original=fs.writeFileSync;
+    let injected=false;
+    fs.writeFileSync=function(target,...rest){
+      if(!injected && String(target).endsWith(".write-lock")){
+        injected=true;
+        const value=JSON.parse(fs.readFileSync(journalPath,"utf8"));
+        value.units["calendar:grouped"].authenticationRequired=true;
+        // Simulate a competing durable completion between plan selection and
+        // the journal mutation-lock acquisition. It deliberately keeps the
+        // current same-second wall clock, stressing optimistic state revision.
+        original.call(this,journalPath,JSON.stringify(value)+"\\n");
+      }
+      return original.call(this,target,...rest);
+    };
+    let result;
+    try{result=reconcileScheduledAcquisitionTick(reconcileArgs({
+      journalPath,grant,plan:candidatePlan({calendar:true}),runId:"CAS-loser"
+    }));}finally{fs.writeFileSync=original;}
+    assert.equal(injected,true);
+    assert.equal(result.status,"recovery_required");
+    assert.equal(result.reason,"scheduler_journal_changed");
+    assert.equal(result.invocationCapability,null);
+    assert.equal(result.singleFlightLease,null);
+    const j=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(j.runs.length,0);
+    assert.equal(j.budgetWindow.attempts,0);
+    assert.equal(fs.existsSync(journalPath+".scheduler-lock"),false);
+    assert.equal(fs.existsSync(journalPath+".write-lock"),false);
   });
 });
