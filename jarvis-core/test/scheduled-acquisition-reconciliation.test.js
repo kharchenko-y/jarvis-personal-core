@@ -577,7 +577,7 @@ test("atomic revision comparison refuses post-selection unit mutation without de
         // Simulate a competing durable completion between plan selection and
         // the journal mutation-lock acquisition. It deliberately keeps the
         // current same-second wall clock, stressing optimistic state revision.
-        original.call(this,journalPath,JSON.stringify(value)+"\\n");
+        original.call(this,journalPath,JSON.stringify(value)+"\n");
       }
       return original.call(this,target,...rest);
     };
