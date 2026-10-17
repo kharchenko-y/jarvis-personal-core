@@ -8,7 +8,7 @@ import {
   validateScheduledAcquisitionGrant,
 } from "./scheduled-acquisition-grant.js";
 
-export const SCHEDULED_ACQUISITION_JOURNAL_VERSION = "scheduled-acquisition-journal-v1";
+export const SCHEDULED_ACQUISITION_JOURNAL_VERSION = "scheduled-acquisition-journal-v2";
 export const SCHEDULED_ACQUISITION_BACKOFF_POLICY_VERSION = "scheduled-acquisition-backoff-v1";
 export const SCHEDULED_ACQUISITION_TRANSIENT_BACKOFF_SECONDS = Object.freeze([
   15 * 60,
@@ -56,6 +56,7 @@ const JOURNAL_KEYS = Object.freeze([
 ]);
 const BUDGET_WINDOW_KEYS = Object.freeze([
   "startedAtUnix",
+  "lastChargeAtUnix",
   "attempts",
   "httpAttempts",
   "oauthAttempts",
@@ -181,6 +182,7 @@ export function initializeScheduledAcquisitionJournal({
     runtimeEpoch,
     budgetWindow: {
       startedAtUnix: nowUnix,
+      lastChargeAtUnix: null,
       attempts: 0,
       httpAttempts: 0,
       oauthAttempts: 0,
@@ -408,8 +410,10 @@ export function reserveScheduledAcquisitionRun({
   effectivePlanDigest,
   initialStateBinding,
   nowUnix,
+  expectedJournalDigest = null,
 } = {}) {
   const validatedGrant = validateScheduledAcquisitionGrant(grant);
+  if (expectedJournalDigest !== null) requireDigest(expectedJournalDigest, "expectedJournalDigest");
   requireIdentifier(runId, "runId");
   requireIdentifier(runtimeEpoch, "runtimeEpoch");
   requireDigest(candidatePlanDigest, "candidatePlanDigest");
@@ -422,6 +426,14 @@ export function reserveScheduledAcquisitionRun({
   return mutateJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes }, (journal) => {
     assertJournalIdentity(journal, validatedGrant);
     assertWallClockMonotonic(journal, nowUnix);
+    if (expectedJournalDigest !== null && sha256(journal) !== expectedJournalDigest) {
+      throw journalError("Journal changed after selection", "scheduler_journal_changed");
+    }
+    for (const unitId of selected) {
+      if (inspectScheduledAcquisitionUnitState({ journal, unitId, nowUnix }).disposition !== "eligible") {
+        throw journalError("Selected unit is no longer eligible", "scheduler_unit_no_longer_eligible");
+      }
+    }
     if (journal.runs.some((run) => run.state === "reserved" || run.state === "started")) {
       throw journalError("Unresolved scheduler attempt blocks new dispatch", "scheduler_attempt_unresolved");
     }
@@ -434,6 +446,7 @@ export function reserveScheduledAcquisitionRun({
     next.budgetWindow.httpAttempts += required.httpAttempts;
     next.budgetWindow.oauthAttempts += required.oauthAttempts;
     next.budgetWindow.runtimeMs += required.runtimeMs;
+    next.budgetWindow.lastChargeAtUnix = nowUnix;
     for (const unitId of selected) next.budgetWindow.unitAttempts[unitId] += 1;
     next.runs.push({
       runId,
@@ -456,6 +469,7 @@ export function reserveScheduledAcquisitionRun({
     next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
     next.runtimeEpoch = runtimeEpoch;
     compactJournal(next, validatedGrant.journalPolicy);
+    assertTerminalHeadroom(next, validatedGrant.journalPolicy.maxBytes);
     return { journal: next, result: Object.freeze({ runId, reserved: true, reservedBudget: deepFreeze(clone(required)) }) };
   });
 }
@@ -475,6 +489,7 @@ export function markScheduledAcquisitionRunStarted({ journalPath, grant, runId, 
     }
     run.state = "started";
     run.startedAtUnix = nowUnix;
+    next.budgetWindow.lastChargeAtUnix = nowUnix;
     next.updatedAtUnix = nowUnix;
     next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
     return { journal: next, result: Object.freeze({ runId, started: true }) };
@@ -513,6 +528,7 @@ export function completeScheduledAcquisitionRun({
     run.finalStateBinding = finalBinding;
     run.artifactRefs = refs;
     run.uncertain = false;
+    next.budgetWindow.lastChargeAtUnix = nowUnix;
     for (const unitId of run.unitIds) {
       applyUnitOutcome(next.units[unitId], {
         unitId,
@@ -625,6 +641,7 @@ export function recordScheduledAcquisitionRecovery({
         run.artifactRefs = [recoveryRef];
         run.uncertain = true;
       }
+      next.budgetWindow.lastChargeAtUnix = nowUnix;
       for (const unitId of affectedUnits) next.units[unitId].recoveryRequired = false;
     } else if (recoveryKind === "world_state_recovered") {
       for (const unitId of selected) {
@@ -725,11 +742,17 @@ function requestedBudget(grant, selected) {
   });
 }
 
+// V2 conservative trailing-window bound: charge remains until one full
+// window after its latest possible consumption (including completion/recovery).
+// May under-admit but never over-admits relative to a true trailing window.
 function rollBudgetWindow(journal, grant, nowUnix) {
-  if (nowUnix < journal.budgetWindow.startedAtUnix + grant.rollingBudget.windowSeconds) return journal;
+  const last = journal.budgetWindow.lastChargeAtUnix;
+  if (last === null || nowUnix < last || nowUnix - last < grant.rollingBudget.windowSeconds
+    || journal.runs.some((run) => run.state !== "completed")) return journal;
   const next = clone(journal);
   next.budgetWindow = {
     startedAtUnix: nowUnix,
+    lastChargeAtUnix: null,
     attempts: 0,
     httpAttempts: 0,
     oauthAttempts: 0,
@@ -738,15 +761,39 @@ function rollBudgetWindow(journal, grant, nowUnix) {
   };
   return next;
 }
-
 function compactJournal(journal, policy) {
-  const unresolved = journal.runs.filter((run) => run.state !== "completed" || run.uncertain === true);
-  const completed = journal.runs.filter((run) => run.state === "completed" && run.uncertain === false);
-  const keepCompleted = completed.slice(-Math.max(0, policy.maxRuns - unresolved.length));
-  journal.runs = [...unresolved, ...keepCompleted].slice(-policy.maxRuns);
+  const protectedRuns = journal.runs.filter((run) => run.state !== "completed" || run.uncertain);
+  if (protectedRuns.length > policy.maxRuns) {
+    throw journalError("Essential run evidence count exceeded", "scheduler_journal_capacity_exhausted");
+  }
+  const ordinary = journal.runs.filter((run) => run.state === "completed" && !run.uncertain);
+  const slots = policy.maxRuns - protectedRuns.length;
+  journal.runs = [...protectedRuns, ...(slots === 0 ? [] : ordinary.slice(-slots))];
   journal.receipts = journal.receipts.slice(-policy.maxNoopReceipts);
 }
-
+function assertTerminalHeadroom(journal, maxBytes) {
+  const probe = clone(journal);
+  const run = [...probe.runs].reverse().find((item) => item.state === "reserved");
+  if (!run) throw journalError("Reservation lost", "scheduler_journal_capacity_exhausted");
+  run.state = "completed";
+  run.startedAtUnix = run.reservedAtUnix;
+  run.completedAtUnix = run.reservedAtUnix;
+  run.outcomeCategory = "recovery_required";
+  run.finalStateBinding = { replayDigest: "a".repeat(64), durableFingerprint: "b".repeat(64) };
+  run.artifactRefs = Array.from({ length: 16 }, (_, i) => "sha256:" + i.toString(16).padStart(64, "0"));
+  run.uncertain = true;
+  for (const unitId of run.unitIds) {
+    const unit = probe.units[unitId];
+    unit.nextAttemptNotBeforeUnix = Number.MAX_SAFE_INTEGER;
+    unit.rateLimitNotBeforeUnix = Number.MAX_SAFE_INTEGER;
+    unit.lastCompletedAtUnix = Number.MAX_SAFE_INTEGER;
+    unit.lastOutcome = "recovery_required";
+    unit.lastRecoveryRef = "sha256:" + "f".repeat(64);
+  }
+  if (Buffer.byteLength(JSON.stringify(probe, null, 2) + "\n", "utf8") > maxBytes) {
+    throw journalError("No terminal evidence headroom", "scheduler_journal_capacity_exhausted");
+  }
+}
 function mutateJournal({ journalPath, maxBytes }, mutator) {
   const target = normalizeAbsolutePath(journalPath);
   const lockPath = mutationLockPath(target);
@@ -812,10 +859,12 @@ function validateJournal(value, maxBytes) {
   requireUnix(value.lastWallUnix, "lastWallUnix");
   requireIdentifier(value.runtimeEpoch, "runtimeEpoch");
   validateBudgetWindow(value.budgetWindow);
+  if (value.budgetWindow.lastChargeAtUnix !== null && value.budgetWindow.lastChargeAtUnix > value.lastWallUnix) throw journalError("Future charge timestamp", "scheduled_acquisition_journal_corrupt");
   validateUnits(value.units);
   if (!Array.isArray(value.runs) || !Array.isArray(value.receipts)) throw journalError("Scheduler journal run/receipt state is invalid", "scheduled_acquisition_journal_corrupt");
   for (const run of value.runs) validateRun(run);
   for (const receipt of value.receipts) validateReceipt(receipt);
+  if (new Set(value.runs.map((run) => run.runId)).size !== value.runs.length || value.runs.length > 4_096 || value.receipts.length > 1_024) throw journalError("Unbounded or duplicate evidence", "scheduled_acquisition_journal_corrupt");
   const encoded = Buffer.byteLength(JSON.stringify(value), "utf8");
   if (encoded > maxBytes) throw journalError("Scheduler journal exceeds its storage budget", "scheduled_acquisition_journal_budget_exceeded");
   return deepFreeze(clone(value));
@@ -824,9 +873,15 @@ function validateJournal(value, maxBytes) {
 function validateBudgetWindow(value) {
   if (!isPlainObject(value) || !hasExactKeys(value, BUDGET_WINDOW_KEYS)) throw journalError("Scheduler budget window is corrupt", "scheduled_acquisition_journal_corrupt");
   requireUnix(value.startedAtUnix, "startedAtUnix");
+  if (value.lastChargeAtUnix !== null) {
+    requireUnix(value.lastChargeAtUnix, "lastChargeAtUnix");
+    if (value.lastChargeAtUnix < value.startedAtUnix) throw journalError("Charge precedes window", "scheduled_acquisition_journal_corrupt");
+  }
   for (const key of ["attempts", "httpAttempts", "oauthAttempts", "runtimeMs"]) requireNonNegative(value[key], key);
   if (!isPlainObject(value.unitAttempts) || !hasExactKeys(value.unitAttempts, SCHEDULED_ACQUISITION_UNIT_ORDER)) throw journalError("Per-unit attempt accounting is corrupt", "scheduled_acquisition_journal_corrupt");
   for (const count of Object.values(value.unitAttempts)) requireNonNegative(count, "unitAttempts");
+  const charged = value.attempts > 0 || value.httpAttempts > 0 || value.oauthAttempts > 0 || value.runtimeMs > 0 || Object.values(value.unitAttempts).some((n) => n > 0);
+  if (charged !== (value.lastChargeAtUnix !== null)) throw journalError("Charge and counter mismatch", "scheduled_acquisition_journal_corrupt");
 }
 
 function validateUnits(value) {
