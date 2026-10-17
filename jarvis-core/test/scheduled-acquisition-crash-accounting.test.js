@@ -226,3 +226,58 @@ test("rolling attempt HTTP OAuth and runtime budgets each fail closed independen
     }, grant);
   }
 });
+
+test("rolling budget boundary T-1/T/T+1 persists across restart and runtime epoch",async(t)=>{
+  const grant=makeGrant({
+    unitBudget:{attemptLimit:8,httpAttemptLimit:1,oauthAttemptLimit:1,runtimeMsLimit:1000},
+    rollingBudget:{windowSeconds:60,attemptLimit:1,httpAttemptLimit:1,oauthAttemptLimit:1,runtimeMsLimit:1000}
+  });
+  await withJournal(t,async({journalPath})=>{
+    reserve(journalPath,grant,"boundary-run");
+    markScheduledAcquisitionRunStarted({journalPath,grant,runId:"boundary-run",
+      runtimeEpoch:"epoch-1",nowUnix:NOW});
+    completeScheduledAcquisitionRun({journalPath,grant,runId:"boundary-run",
+      outcomeCategory:"completed",finalStateBinding:stateBinding(),nowUnix:NOW});
+    const a=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    for(const at of [NOW+59]){
+      assert.equal(inspectScheduledAcquisitionBudget({journal:a,grant,unitIds:[UNIT],nowUnix:at}).allowed,false);
+    }
+    initializeScheduledAcquisitionJournal({
+      journalPath,installationId:grant.installationId,databaseIdentity:grant.databaseIdentity,
+      policyIdentity:grant.policyIdentity,grantRef:grant.grantRef,
+      nowUnix:NOW+60,runtimeEpoch:"epoch-restarted",
+      maxBytes:grant.journalPolicy.maxBytes
+    });
+    const b=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(b.budgetWindow.attempts,1,"restart erased conservative charge");
+    assert.equal(inspectScheduledAcquisitionBudget({journal:b,grant,unitIds:[UNIT],nowUnix:NOW+60}).allowed,true);
+    assert.equal(inspectScheduledAcquisitionBudget({journal:b,grant,unitIds:[UNIT],nowUnix:NOW+61}).allowed,true);
+    reserve(journalPath,grant,"second-boundary-run","epoch-restarted",NOW+60);
+    const c=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(c.budgetWindow.attempts,1);
+    assert.equal(c.runs.at(-1).runtimeEpoch,"epoch-restarted");
+  },grant);
+});
+
+test("uncertain recovery extends conservative budget protection after nominal window",async(t)=>{
+  const grant=makeGrant({
+    unitBudget:{attemptLimit:8,httpAttemptLimit:0,oauthAttemptLimit:0,runtimeMsLimit:1},
+    rollingBudget:{windowSeconds:60,attemptLimit:1,httpAttemptLimit:0,oauthAttemptLimit:0,runtimeMsLimit:1}
+  });
+  await withJournal(t,async({journalPath})=>{
+    reserve(journalPath,grant,"unknown-run");
+    markScheduledAcquisitionRunStarted({journalPath,grant,runId:"unknown-run",
+      runtimeEpoch:"epoch-1",nowUnix:NOW+59});
+    recordScheduledAcquisitionRecovery({
+      journalPath,grant,recoveryKind:"uncertain_run_reconciled",
+      recoveryEvidenceDigest:"e".repeat(64),operatorStateDigest:"f".repeat(64),
+      runIds:["unknown-run"],unitIds:[UNIT],nowUnix:NOW+120
+    });
+    const j=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
+    assert.equal(j.runs[0].uncertain,true);
+    assert.equal(j.budgetWindow.lastChargeAtUnix,NOW+120);
+    assert.equal(inspectScheduledAcquisitionBudget({journal:j,grant,unitIds:[UNIT],nowUnix:NOW+179}).allowed,false);
+    assert.equal(inspectScheduledAcquisitionBudget({journal:j,grant,unitIds:[UNIT],nowUnix:NOW+180}).allowed,true);
+    assert.equal(readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes}).runs[0].uncertain,true);
+  },grant);
+});
