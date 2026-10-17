@@ -440,7 +440,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     const b3Deadline=Date.now()+360000; // at most one five-minute recurrence
     while(Date.now()<b3Deadline){
       const probe=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",
-        "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\\\'; "+
+        "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'; "+
         "$i=$t | Get-ScheduledTaskInfo; "+
         "[pscustomobject]@{state=[string]$t.State;nextUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress"
       ],{cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:20000});
