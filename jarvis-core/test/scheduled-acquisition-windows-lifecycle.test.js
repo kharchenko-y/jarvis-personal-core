@@ -549,10 +549,19 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       // This is a known fail-closed NESTED schema-validation path, not
       // permission to count an arbitrary nonzero or scheduler/liveness error.
       if(/^(empty-units|empty-unitAttempts) /.test(label)){
-        assert.match(r.stderr,/The property 'Name' cannot be found on this object/);
-        assert.match(r.stderr,/manage-synthetic-task\.ps1:261 char:5/);
-        assert.match(r.stderr,/\$names = @\(\$obj\.PSObject\.Properties\.Name\)/);
+        assert.match(r.stderr,/The property 'Name'\s+cannot be found on this object/);
         assert.match(r.stderr,/FullyQualifiedErrorId\s*:\s*PropertyNotFoundStrict/);
+        if(/ Remove$/.test(label)){
+          // Direct -File invocation supplies exact nested-schema source line.
+          assert.match(r.stderr,/manage-synthetic-task\.ps1:261 char:5/);
+          assert.match(r.stderr,/\$names = @\(\$obj\.PSObject\.Properties\.Name\)/);
+        }else{
+          // Install/Update wrap the same StrictMode error through the script
+          // top level and preserve the error ID + exact script origin instead
+          // of the original line. Neither Task State nor mutex code matches.
+          assert.match(r.stderr,/\[manage-synthetic-task\.ps1\], RuntimeException/);
+          assert.match(r.stderr,/PropertyNotFoundStrict,manage-synthetic-task\.ps1/);
+        }
       }else{
         assert.match(r.stderr,new RegExp("\\b"+code+"\\b"),
           label+" denied for unrelated reason: "+r.stderr);
