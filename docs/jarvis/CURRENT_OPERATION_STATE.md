@@ -1,73 +1,59 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-10-17** (Main HQ / GitHub continuity reconciliation)
+Updated: **2026-10-21** — Main HQ continuity reconciliation (read-only GitHub evidence).
 
-This is the highest-precedence compact operational handoff. **Always LIVE-SYNC GitHub main, issues, branches and CI before acting.** This is a point-in-time snapshot, not a recurring provider grant. Full dated evidence and exact source links:
+**Source-of-truth rule:** Independently LIVE-SYNC current protected main, latest issue/PR comments and exact-head CI before every new action. This document is a dated handoff, not permanent authority. Historical [2026-10-17 checkpoint](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md) remains historical evidence and must not be read as today's state.
 
-[Main HQ ACQ-2 continuity checkpoint](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md).
+## Canonical repository and verified milestones
 
-Historical ACQ-1 and Academic Refresh details remain available in CURRENT_HANDOFF.md, CONTINUITY_STATE.md and immutable proofs. Older October 3 claims that ACQ-2A implementation had not yet begun are superseded.
+- Repository: **MarilynMonroe11/jarvis-personal-core**.
+- Protected **main@55ffcf1840b9b18fcd4d60cd5ed7382790076136** at 2026-10-21 live GitHub check. Always re-fetch before acting.
+- ACQ-2C-0: F2/F3/F4 journal accounting fixes merged via PR #137; synthetic Windows correction PR #139 merged, then B3 phase/race fix PR #143 merged.
+- PR #143 merge commit is the current main above (parents: 82ba01c7b1000d8a8fd8ade12f3a22a3b3a6ac92 and reviewed head 8f5feca13bc4a678777210c397a84a6403ce38db).
+- Postmerge **Gate #870**, https://github.com/MarilynMonroe11/jarvis-personal-core/actions/runs/39034648605, **4/4 SUCCESS** on exact main SHA. Previous postmerge Gates #861/#868 genuinely failed and remain useful historical CI-R1 evidence, not current blocked gates.
+- C0 Issues **#136, #138, #141 CLOSED**, as verified by GitHub. C0 completion does NOT authorize live provider reads.
+- ACQ-2C parent **#135 OPEN**; architecture design **#142 OPEN**; CI-R1 broader Windows reliability **#132 OPEN**; operator-local Windows sleep/reboot/guarded teardown **#129 OPEN**.
 
-## Canonical repository / integration
+## Active integration queue — 2026-10-21
 
-- Repository: MarilynMonroe11/jarvis-personal-core; protected main.
-- **Confirmed main at this checkpoint: 22b97301dbece63973c84e905217333f713c3c9c**. Do not reuse this SHA without new live-sync.
-- PR #137 / ACQ-2C-0 merged at that commit with exact reviewed PR head 687bba9352f7d165122fb02b18e718db8af631e3.
-- C0 F2/F3/F4 fixes now in main: current journal admission reread/CAS, conservative trailing budget and protected uncertain evidence; ACQ-2B synthetic strict v2 journal handling.
-- **Gate #860**: premerge 4/4 PASS, run 39014311152.
-- **Gate #861**: postmerge **2/4 FAIL**, run 39016718278. Both Ubuntu lanes PASS; both Windows lanes fail synthetic hosted lifecycle test #1080 on fixture receipt inventory difference. Separate B4 #1081 PASS. This is an unresolved postmerge gate, NOT a completed C0 release.
-- **Issue #136 remains OPEN**, and corrective Reliability Lab scope is authorized in **Issue #138**. User has forwarded the #138 task to the lab; check GitHub for actual branch/PR. Do not declare closure without exact new PR review plus accepted postmerge CI.
+**ACQ-2C-1a / pure outcome and clock contracts:**
+- Main-HQ-approved bounded implementation Issue #144, four new files only:
+  - jarvis-core/src/academic/scheduled-acquisition-unit-outcome-contract.js
+  - jarvis-core/test/scheduled-acquisition-unit-outcome-contract.test.js
+  - jarvis-core/src/academic/scheduled-acquisition-clock-contract.js
+  - jarvis-core/test/scheduled-acquisition-clock-contract.test.js
+- DEV LAB 6 presented **Draft PR #145**, branch feature/acq2c1a-pure-outcome-clock-contracts-v1, submitted HEAD **5350aeb8ef5ecc1d59aab1c5a0831513c4eb9c58**, base current main.
+- Exact-head **Gate #873**, https://github.com/MarilynMonroe11/jarvis-personal-core/actions/runs/39615935932, **4/4 SUCCESS**, 1428 counted checks per lane. One green gate does not settle a semantic review blocker.
+- **Main HQ 6 requested changes**: https://github.com/MarilynMonroe11/jarvis-personal-core/pull/145#issuecomment-6319337465. (P1) Unknown provider contact/publication may be classified as ordinary failed/stopped, bypassing recovery; (P2) one independently known zero HTTP/OAuth counter plus the other null is falsely rejected as unknown. Fix within original four files, new exact SHA and new four-lane verification required. **PR #145 currently Draft and NOT merge-authorized.** Check newest comments and HEAD before independent re-review.
+- Pure contract outputs are *untrusted, non-authoritative declarations* even if they contain words "attested" or "verified"; they do not grant publication, budget refunds or proof.
+- Next C1b/C1c design and journal-v3 versus sidecar decision remains UNAUTHORIZED for code until separate ratification under #142. No silent v1/v2 migration or permission escalation.
 
-## Active ownership and collision constraints
+**Documentation continuity:** docs-only PR #140 remains OPEN/DRAFT, with Main HQ ownership and exactly five docs files. This document is being reconciled in PR #140; historical date-specific checkpoint stays a dated historical artifact. Old PR #48 overlaps CURRENT_HANDOFF.md and must not be opportunistically merged. After docs corrections, exact-head checks and independent review required before merge.
 
-- **Main HQ / primary-development:** authority for architecture, code scope, reviewed integration, canonical docs, merges, operational gates.
-- **Reliability Lab:** Issue #138, proposed branch fix/acq2c0-postmerge-windows-receipt-race-v1. Initially owns **only** jarvis-core/test/scheduled-acquisition-windows-lifecycle.test.js; diagnose receipt-inventory drift and fix hosted negative verification without weakening Task Scheduler/teardown invariants. Do not change manager/worker/scripts/workflow without new Main-HQ addendum.
-- **Codex Astra / security-review:** finished cross-cutting ACQ-2C audit in Issue #135 comment #6215934798; implementation package proposals beyond C0 remain unauthorised.
-- **Issue #132 / CI-R1:** open, independent earlier Windows timing/retirement-residue investigation. Do not dispatch concurrent changes to the same Windows lifecycle test without coordination.
-- **Issue #129 / ACQ-2B local proof:** remains open. Synthetic task on user's Windows was last reported Disabled/False; no fresh inspection after that point.
-- Feature Lab and other workstreams are not granted provider/task authority by an ownership entry.
+## Existing stable ACQ functionality / unresolved deployment work
 
-## ACQ program milestones
+- **ACQ-1 supervised acquisition** was provider-backed live-proven in the bounded 2026-10-01 two-cycle proof. This does not grant repeated read authority.
+- **Academic Refresh MCP v2** is a read-only view of admitted World State and does not itself contact providers. Staleness/partial coverage must remain explicit; no stale "not submitted" warnings as live facts.
+- **ACQ-2A** offline scheduling/admission and **ACQ-2B** provider-free synthetic Windows lifecycle integrated.
+- Local ACQ-2B awake/unlocked and locked-but-awake synthetic evidence previously passed; genuine S3 sleep/resume, reboot/logon and safe disabled legacy-fixture teardown are not accepted (#129). Hosted Windows 4/4 CI is not local-device proof.
+- **ACQ-2C production recurring provider acquisition is NOT implemented/activated/authorized.** C1a is pure interfaces, not real Moodle, Calendar or Gmail transport. The remaining envisioned sequence is C1a corrections/review -> C1b/C1c design/integration gates -> C2 bounded provider transport and OAuth accounting -> C3 identity readiness -> C4 closed ACQ-1 production bridge -> C5 truthful operator status -> W1/R1 Windows containment/reliability -> C6 disabled-first production task plus independently operator-authorized finite live proof -> C7 release evidence and runbooks.
+- Morning brief/model/notification/semantic Gmail and provider writes remain separate ungranted capabilities.
 
-**ACQ-1 — COMPLETE.** Authorized provider-backed two-cycle proof on 2026-10-01: canonical due Moodle and Calendar read in first cycle, second all-fresh no-op, zero later provider attempts, verified replay and no recovery residue. This evidence does not authorize recurring acquisition. Proof: docs/jarvis/proofs/ACQ1_FINAL_TWO_CYCLE_LIVE_PROOF_2026-10-01.md. Do NOT rerun ACQ-1 to recreate context.
+## Ownership and invariants
 
-**Academic Refresh v2 — READ SIDE ALREADY PROVEN.** Local MCP/secure tunnel historically works as read-only access to admitted production state; does not perform fresh provider reads, and may legitimately show expired/stale data. Gmail remains health-only; source coverage remains partial, no global absence claims.
+- **Main HQ (primary-development)** alone approves architecture/scope, PR review, CI merge decisions, canonical docs and operator safety gates. DEV LAB 6 / reliability-lab works only inside authorized owned paths, no independent merge.
+- Default safe/offline: JARVIS_OPERATION_MODE=halt; JARVIS_ALLOW_NETWORK=false. No credentials/OAuth, actual local provider calls, semantic Gmail, external writes, model or notification authority, nor direct production World State modification in code-review activities.
+- Protected production task **Jarvis Academic Refresh MCP** must NEVER be stopped, disabled, repointed, changed or deleted.
+- Distinct local synthetic task **Jarvis ACQ2B Synthetic Lifecycle** last user-reported Disabled/False; this is an OLD point-in-time observation, not current telemetry. No operator-local task work is approved by GitHub code/docs issue.
+- Existing journal-v1 is untrusted for scheduling and remains fail-closed; journal-v2 is the C0 synthetic operational format. Do not auto-migrate, truncate uncertain evidence, accept lost budgets, or treat signed-looking external data as actual attestation.
+- Local source account identity and current OAuth readiness remain unverified for autonomous Jarvis. Connected ChatGPT Gmail/Calendar apps use different permissions and cannot attest local scheduler provider access.
+- **UNKNOWN != EMPTY; STALE != FRESH; PARTIAL != COMPLETE; CI green != live proof; selected != provider dispatched; provider response != verified published; clock claim != trusted monotonic attestation; scheduled tick != recurring read grant.**
 
-**ACQ-2 architecture — RATIFIED.** Fixed local reconciliation tick, independent freshness vs read-attempt eligibility, finite recurring grant, one-time state/plan-bound invocation, scheduler single-flight, separate operational journal, zero coordinator retries, monotonic runtime deadlines and durable UTC receipts. Contract: ACQ2_SCHEDULED_ACQUISITION_CONTRACT_V1.md.
+## Durable pointers
 
-**ACQ-2A — integrated offline scheduler and admission foundation.** A local tick alone does not contact providers.
-
-**ACQ-2B — integrated synthetic Windows path.** Actual headless awake/unlocked and locked-but-awake operator proofs passed previously. Attempted Sleep/Resume instead entered Away Mode; S3, reboot/logon and safe disabled legacy-v1 teardown are not closed (#129). Hosted CI is not local operator-laptop evidence.
-
-**ACQ-2C-0 — MERGED BUT NOT POSTMERGE-VERIFIED.** Exact seven-file code scope merged via PR #137; #138 correction in progress; #136 cannot close yet.
-
-**ACQ-2C live recurring provider acquisition — NOT YET AUTHORIZED OR IMPLEMENTED.** No real automatic Moodle/Calendar/Gmail scheduled read claim. The existing ACQ-2B worker is synthetic, not a production executor.
-
-## Next integration sequence
-
-1. Review Issue #138 forensic outcome and corrected PR; require fail-closed negative cases, exact-head four-lane CI, Main-HQ controlled merge, then genuine postmerge green CI. Close #136 only after this.
-2. Next code package proposal: **C1 outcome and clock contracts** (Astra F5/F9). First ratify per-unit result/failed/not-attempted contract and monotonic vs UTC semantics; exact file ownership separately authorized.
-3. Follow-up C2 request/OAuth transport budgets and Retry-After; C3 local source/credential identity attestations; C4 closed ACQ-1 one-cycle production bridge; C5 truthful read-only acquisition status; W1/R1 Windows containment/reliability; C6 separate disabled-first production task and finite live proof; C7 release runbook.
-4. Do not auto-create all proposed branches or grant future packages. Do not merge unfinished historic PRs (#40/#41/#43/#46/#48) into acquisition without separate decisions.
-
-## Operator product objective
-
-First genuinely usable Jarvis release must **locally and autonomously refresh verified academic World State**, only from authorized Moodle, Google Calendar and Gmail health/query scopes. User must see per-source last actual provider contact, source freshness/health/coverage, errors and uncertainty. Naturally due read, all-fresh zero-call no-op, expired/revoked/pause zero-access, bounded recovery, identity and process containment must be proven.
-
-A ChatGPT-only scheduled study brief does not satisfy the accepted product scope. No premature "ready" or fabricated fresh-absence claim.
-
-## Exact safety posture
-
-- Offline/default: JARVIS_OPERATION_MODE=halt; JARVIS_ALLOW_NETWORK=false.
-- Protected task **Jarvis Academic Refresh MCP**: independent read-only transport; **never touch, stop, disable or repoint**.
-- Synthetic task **Jarvis ACQ2B Synthetic Lifecycle**: operator's last confirmed state Disabled/False; do not assume current state, and **do not manipulate it** under docs/CI authorization.
-- Existing v1 scheduler journals are legacy untrusted accounting; fail closed, no auto-migration/erase/teardown. Version v2 is only for new safely initialized journals.
-- Current local Calendar OAuth / provider identity readiness is unproven; historical September failure was followed by successful 2026-10-01 Calendar reads. ChatGPT-connected Calendar/Gmail integrations do not attest local Jarvis credential status.
-- Never access real providers, secrets, World State or Windows tasks for this documentation/CI package. Provider-write, external-write, semantic email, model execution and notifications are **not authorized**.
-- Production World State SQLite is never to be direct-edited. Preserve all existing World State ownership/publication recovery boundaries.
-
-## Critical invariants
-
-**Read broadly, correlate deeply, write narrowly, never hide uncertainty.**
-
-UNKNOWN != EMPTY; STALE != FRESH; PARTIAL != COMPLETE; provider failure != verified no change; calendar import != fresh source; receipt != provider fact; CI PASS != live deployment proof; scheduler wake != provider-read grant; a review/comment/doc/branch != operator authorization; user-local hardware remains separate from GitHub-hosted CI.
+- [Main-HQ historical continuity, 2026-10-17](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md)
+- [Workstream owners](WORKSTREAM_COORDINATION.md)
+- [ACQ-2C Astra architecture review](https://github.com/MarilynMonroe11/jarvis-personal-core/issues/135#issuecomment-6215934798)
+- [C1a implementation authority #144](https://github.com/MarilynMonroe11/jarvis-personal-core/issues/144)
+- [C1a review blocker PR #145](https://github.com/MarilynMonroe11/jarvis-personal-core/pull/145#issuecomment-6319337465)
+- [C0 closed postmerge Gate #870](https://github.com/MarilynMonroe11/jarvis-personal-core/actions/runs/39034648605)
