@@ -118,6 +118,21 @@ test("partial Moodle and grouped Calendar are independent units without fabricat
   assert.equal(value.authoritative, false);
 });
 
+test("per-unit initial state may evolve across a partial published successor", () => {
+  const units = [completed("moodle:capabilities"), failure("moodle:courses", {
+    initialStateBinding: B, providerContact: "zero_attested",
+    httpAttempts: 0, oauthAttempts: 0, errorCode: "transient_failure",
+  }), notExecuted("calendar:grouped", { initialStateBinding: B })];
+  const result = validate(run(units, {
+    cycleStatus: "stopped", finalStateBinding: null,
+  }));
+  assert.deepEqual(result.units[1].initialStateBinding, B);
+  assert.deepEqual(result.units[2].initialStateBinding, B);
+  assert.deepEqual(result.initialStateBinding, A);
+  assert.equal(result.authoritative, false);
+  // Only a future trusted producer can authenticate the A -> B chain.
+});
+
 test("failed before HTTP with explicitly claimed zero still remains untrusted", () => {
   const f = failure("calendar:grouped", {
     providerContact: "zero_attested", httpAttempts: 0, oauthAttempts: 0,
@@ -204,7 +219,7 @@ test("closed shape and identity / digest / binding validation fail closed", () =
     { ...base, accounts: { ...base.accounts, gmail: "a@b" } },
     { ...base, initialStateBinding: { ...A, injected: true } },
     { ...base, units: [{ ...base.units[0], unexpected: "secret" }] },
-    { ...base, units: [{ ...base.units[0], initialStateBinding: B }] },
+    { ...base, units: [{ ...base.units[0], initialStateBinding: { ...A, replayDigest: "invalid" } }] },
   ]) bad(obj);
 });
 
