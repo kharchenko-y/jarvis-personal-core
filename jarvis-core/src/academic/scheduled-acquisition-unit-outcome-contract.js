@@ -115,7 +115,7 @@ function selectedIds(value) {
   }
   return SCHEDULED_ACQUISITION_UNIT_ORDER.filter(u => seen.has(u));
 }
-function normalizedUnit(value, initial) {
+function normalizedUnit(value) {
   exact(value, UNIT_KEYS);
   if (typeof value.unitId !== "string" || !UNITS.has(value.unitId)) invalid();
   const disposition = member(value.disposition, DISPOSITIONS);
@@ -127,10 +127,12 @@ function normalizedUnit(value, initial) {
   const httpAttempts = countOrNull(value.httpAttempts);
   const oauthAttempts = countOrNull(value.oauthAttempts);
   const evidenceRefs = refs(value.evidenceRefs);
+  // Each unit may start after a preceding unit published a new generation.
+  // Pure normalization cannot attest a successor chain or require every
+  // per-unit initial binding to equal the cycle's original state.
   const initialStateBinding = binding(value.initialStateBinding);
   const finalStateBinding = maybeBinding(value.finalStateBinding);
 
-  if (!sameBinding(initialStateBinding, initial)) invalid();
   // Claims of zero must be explicit AND backed by independently obtained
   // counters in a later producer. Here even matching zero claims remain untrusted.
   if (providerContact === "zero_attested" &&
@@ -210,7 +212,7 @@ export function validateUntrustedScheduledAcquisitionUnitOutcomes(input) {
   if (!Array.isArray(input.units) || input.units.length !== selectedUnits.length) invalid();
   const byUnit = new Map();
   for (const candidate of input.units) {
-    const u = normalizedUnit(candidate, initialStateBinding);
+    const u = normalizedUnit(candidate);
     if (byUnit.has(u.unitId) || !selectedUnits.includes(u.unitId)) invalid();
     byUnit.set(u.unitId, u);
   }
