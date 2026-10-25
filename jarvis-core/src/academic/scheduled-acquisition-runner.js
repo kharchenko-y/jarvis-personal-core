@@ -1,4 +1,5 @@
 import { canonicalJson } from "../canonical.js";
+import { performance } from "node:perf_hooks";
 import {
   consumeScheduledAcquisitionInvocationCapability,
 } from "./scheduled-acquisition-admission.js";
@@ -28,6 +29,7 @@ const INPUT_KEYS = Object.freeze([
   "monotonicNowMs",
   "executeSyntheticCycle",
   "completionNowUnix",
+  "completionMonotonicNowMs",
   "completionRuntimeEpoch",
 ]);
 const OUTCOME_KEYS = Object.freeze([
@@ -118,6 +120,7 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
     executeSyntheticCycle,
     // Independently sampled only AFTER executeSyntheticCycle resolves.
     completionNowUnix = () => Math.floor(Date.now() / 1_000),
+    completionMonotonicNowMs = () => performance.now(),
     completionRuntimeEpoch = () => reconciliation.invocationCapability.runtimeEpoch,
   } = input;
 
@@ -125,7 +128,9 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
     || !reconciliation.invocationCapability || !reconciliation.singleFlightLease) {
     throw runnerError("One-cycle runner requires an admitted reconciliation", "scheduler_runner_not_admitted");
   }
-  if (typeof completionNowUnix !== "function" || typeof completionRuntimeEpoch !== "function") {
+  if (typeof completionNowUnix !== "function"
+    || typeof completionMonotonicNowMs !== "function"
+    || typeof completionRuntimeEpoch !== "function") {
     throw runnerError("Fresh completion clock injectors are invalid", "scheduler_clock_uncertain");
   }
   if (typeof executeSyntheticCycle !== "function") {
@@ -207,8 +212,19 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
   try {
     observedCompletionUnix = completionNowUnix();
     requireUnix(observedCompletionUnix, "completionNowUnix");
-    if (observedCompletionUnix < wallNowUnix
+    const endMono = completionMonotonicNowMs();
+    requireMonotonic(endMono, "completionMonotonicNowMs");
+    const monoElapsed = endMono - monotonicNowMs;
+    const wallElapsed = (observedCompletionUnix - wallNowUnix) * 1_000;
+    if (!Number.isFinite(monoElapsed) || monoElapsed < 0
+      || !Number.isSafeInteger(Math.trunc(monoElapsed))
+      || !Number.isSafeInteger(wallElapsed)
+      // Unix is sampled in whole seconds, allowing a bounded 2s
+      // quantization budget; an actual +/- one-hour wall jump fails.
+      || Math.abs(wallElapsed - monoElapsed) > 2_000
+      || monoElapsed > Math.min(86_400_000, grant.rollingBudget.runtimeMsLimit)
       || completionRuntimeEpoch() !== reconciliation.invocationCapability.runtimeEpoch
+      || observedCompletionUnix < wallNowUnix
       || observedCompletionUnix >= grant.expiresAtUnix) {
       throw runnerError("Completion clock/epoch/expiry is uncertain", "scheduler_clock_uncertain");
     }
