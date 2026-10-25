@@ -563,6 +563,48 @@ test("F9 owned generation success separates fresh persisted UTC from process mon
   });
 });
 
+test("F9 owned generation ready barrier persists distinct fresh UTC under owner-generation race", async (t) => {
+  const fixture = createFixture(t, "advance-ready-utc-residue");
+  const owner = await own(fixture, 584);
+  const next = prepareOwnedSuccessor(fixture, owner, "advance-ready-utc");
+  const ownerPath = fixture.dbPath + ".acq-access/owner.json";
+  const barrierPath = fixture.dbPath + ".acq-access/publication.json";
+  const wall = [1_800_000_300_000, 1_800_000_304_000];
+  let calls = 0;
+  await assert.rejects(advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next,
+    maxWaitMs: 0, monotonicNowMs: () => 3.25,
+    nowMs: () => {
+      const index = calls++;
+      if (index === 1) {
+        // The ready timestamp is sampled *after* replay verification.
+        // An independently modified owner generation must prevent advancing,
+        // preserving purpose-bound ready residue for verification/recovery.
+        const record = JSON.parse(fs.readFileSync(ownerPath, "utf8"));
+        record.generation += 1;
+        fs.writeFileSync(ownerPath, JSON.stringify(record) + "\n");
+      }
+      return wall[index];
+    },
+  }), { code: "recovery_required" });
+  assert.equal(calls, 2);
+  const barrier = JSON.parse(fs.readFileSync(barrierPath, "utf8"));
+  assert.equal(barrier.state, "ready");
+  assert.equal(barrier.purpose, "owned_generation_advance");
+  assert.equal(barrier.createdAtUnix, wall[0] / 1_000);
+  assert.equal(barrier.readyAtUnix, wall[1] / 1_000);
+  assert.equal(barrier.verifiedReplayDigest, next);
+  assert.notEqual(barrier.readyAtUnix, 3.25);
+  const state = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(state.owner.ownerId, owner.ownerId);
+  assert.equal(state.owner.generation, 1);
+  assert.equal(state.owner.expectedReplayDigest, fixture.digest,
+    "owner digest cannot be auto-advanced on an unverified owner generation");
+  assert.equal(state.publication.state, "ready",
+    "foreign owner-generation race must retain recovery evidence");
+});
+
 test("owned generation advance rejects stale base and guessed successor without inventing authority", async (t) => {
   const fixture = createFixture(t, "owned-generation-reject");
   const owner = await own(fixture, 575);
