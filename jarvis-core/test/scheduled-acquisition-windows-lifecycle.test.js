@@ -282,7 +282,7 @@ test("B3: synthetic standalone receipts remain bounded while durable ACQ-2A jour
   const names=fs.readdirSync(dir);
   assert.equal(names.filter(n=>n.startsWith("receipt-")).length,ACQ2B_STANDALONE_RECEIPT_LIMIT);
   const journal=JSON.parse(fs.readFileSync(path.join(dir,"scheduler-journal.json"),"utf8"));
-  assert.equal(journal.version,"scheduled-acquisition-journal-v2");
+  assert.equal(journal.version,"scheduled-acquisition-journal-v3");
   assert.ok(Object.hasOwn(journal.budgetWindow,"lastChargeAtUnix"));
   assert.equal(journal.installationId,"acq2b.synthetic.local");
   assert.ok(journal.receipts.length>0,"journal no-op evidence was preserved");
@@ -577,7 +577,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     assert.notEqual(run("Remove").status,0);
     assert.ok(fs.existsSync(marker));
     fs.unlinkSync(marker);
-    // Hosted v2 provenance gate: NEVER remove synthetic registration/evidence
+    // Hosted v3 provenance gate: NEVER remove synthetic registration/evidence
     // after substituting legacy, foreign, malformed or uncertain journal data.
     // Each refusal must keep both task and original artifact byte-for-byte.
     const journalFile=path.join(fixture,"scheduler-journal.json");
@@ -712,6 +712,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       ["incomplete-noop-receipt","acq2b_journal_nested_shape_invalid",(j)=>{j.receipts.push({kind:"reconciliation",status:"no_op"});}],
       ["invalid-receipt-digest","acq2b_journal_nested_value_invalid",(j)=>{j.receipts[0].effectivePlanDigest="not-a-digest";}],
       ["legacy-v1","acq2b_journal_provenance_invalid",(j)=>{j.version="scheduled-acquisition-journal-v1";delete j.budgetWindow.lastChargeAtUnix;}],
+      ["legacy-v2","acq2b_journal_provenance_invalid",(j)=>{j.version="scheduled-acquisition-journal-v2";}],
       ["foreign-id","acq2b_journal_provenance_invalid",(j)=>{j.databaseIdentity="foreign.database";}],
       ["uncertain","acq2b_journal_nested_shape_invalid",(j)=>{j.runs.push({state:"completed",uncertain:true});}],
       ["unresolved","acq2b_journal_nested_shape_invalid",(j)=>{j.runs.push({state:"started",uncertain:false});}],
@@ -731,7 +732,7 @@ test("Windows synthetic task install inspect idempotent update remove never affe
       try{
         assertDenied(run("Remove"),expectedCode,label+" Remove");
         if(["empty-units","empty-unitAttempts","incomplete-completed-run",
-            "incomplete-noop-receipt","legacy-v1"].includes(label)){
+            "incomplete-noop-receipt","legacy-v1","legacy-v2"].includes(label)){
           assertDenied(run("Update"),expectedCode,label+" Update");
           assertDenied(run("Install"),expectedCode,label+" Install");
         }
