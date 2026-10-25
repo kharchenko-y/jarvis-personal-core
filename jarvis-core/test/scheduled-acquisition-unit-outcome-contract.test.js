@@ -146,26 +146,135 @@ test("failed before HTTP with explicitly claimed zero still remains untrusted", 
   bad(run([{ ...f, httpAttempts: 1 }], { cycleStatus: "stopped" }));
 });
 
-test("unknown counters remain unknown, do not imply zero or budget refund", () => {
-  const value = validate(run([failure("calendar:grouped", {
-    providerContact: "unknown", httpAttempts: null, oauthAttempts: null,
-  })], { cycleStatus: "stopped", finalStateBinding: null }));
-  assert.equal(value.units[0].httpAttempts, null);
-  assert.equal(value.units[0].providerContact, "unknown");
-  assert.equal(Object.hasOwn(value, "reservedBudget"), false);
-  bad(run([failure("calendar:grouped", {
-    providerContact: "unknown", httpAttempts: 1, oauthAttempts: null,
-  })], { cycleStatus: "stopped" }));
+test("P2: unknown contact preserves independently nullable HTTP/OAuth counters", () => {
+  // A partial known-zero observation never becomes a fabricated second zero.
+  // The still-unknown contact/publication on a dispatched unit requires recovery.
+  for (const [httpAttempts, oauthAttempts] of [
+    [0, null], [null, 0], [null, null], [0, 0],
+  ]) {
+    const unit = failure("calendar:grouped", {
+      disposition: "uncertain", providerContact: "unknown", publication: "unknown",
+      errorCode: "provider_contact_uncertain", retryNotBeforeUnix: null,
+      httpAttempts, oauthAttempts,
+    });
+    const value = validate(run([unit], {
+      cycleStatus: "recovery_required", finalStateBinding: null,
+    }));
+    assert.equal(value.units[0].httpAttempts, httpAttempts);
+    assert.equal(value.units[0].oauthAttempts, oauthAttempts);
+    assert.equal(value.units[0].disposition, "uncertain");
+    assert.equal(value.trust, "untrusted");
+    assert.equal(value.authoritative, false);
+    assert.equal(Object.hasOwn(value, "reservedBudget"), false);
+  }
 });
 
-test("response without verified publication is failure, not completed", () => {
-  const f = failure("calendar:grouped", {
-    errorCode: "publication_uncertain", publication: "unknown", finalStateBinding: null,
+test("P2: never-dispatched unit retains independent zero/null measurements without inventing an attempt", () => {
+  for (const [httpAttempts, oauthAttempts] of [[0, null], [null, 0]]) {
+    const later = notExecuted("gmail:health_receipts", { httpAttempts, oauthAttempts });
+    const result = validate(run([failure("calendar:grouped"), later], {
+      cycleStatus: "stopped", finalStateBinding: null,
+    }));
+    assert.equal(result.units[1].disposition, "selected_not_executed");
+    assert.equal(result.units[1].dispatch, "not_dispatched");
+    assert.equal(result.units[1].providerContact, "unknown");
+    assert.equal(result.units[1].httpAttempts, httpAttempts);
+    assert.equal(result.units[1].oauthAttempts, oauthAttempts);
+    assert.equal(result.units[1].errorCode, null);
+  }
+});
+
+test("P2: a positive independently reported HTTP or OAuth count rejects unknown contact", () => {
+  for (const [httpAttempts, oauthAttempts] of [
+    [1, null], [null, 1], [1, 0], [0, 1],
+  ]) {
+    const uncertain = failure("calendar:grouped", {
+      disposition: "uncertain", providerContact: "unknown",
+      publication: "unknown", errorCode: "provider_contact_uncertain",
+      retryNotBeforeUnix: null, httpAttempts, oauthAttempts,
+    });
+    // Even a recovery-required cycle cannot override contradictory counters.
+    bad(run([uncertain], { cycleStatus: "recovery_required", finalStateBinding: null }));
+    bad(run([notExecuted("gmail:health_receipts", {
+      httpAttempts, oauthAttempts,
+    })], { cycleStatus: "recovery_required", finalStateBinding: null }));
+  }
+});
+
+test("P1: a safely failed response must explicitly claim non-publication and known contact", () => {
+  const safe = failure("calendar:grouped", {
+    errorCode: "transient_failure", publication: "not_published_attested",
   });
-  assert.equal(validate(run([f], { cycleStatus: "stopped" })).units[0].disposition, "failed");
+  const value = validate(run([safe], { cycleStatus: "stopped", finalStateBinding: null }));
+  assert.equal(value.units[0].disposition, "failed");
+  assert.equal(value.units[0].publication, "not_published_attested");
+  assert.equal(value.authoritative, false); // caller claim is never a proof
+
+  // A provider response cannot be promoted into verified publication.
   bad(run([completed("calendar:grouped", { publication: "unknown" })]));
   bad(run([completed("calendar:grouped", { evidenceRefs: [] })]));
   bad(run([completed("calendar:grouped", { finalStateBinding: A })]));
+});
+
+test("P1: unknown dispatched contact or publication cannot be laundered into safe stopped", () => {
+  for (const overrides of [
+    { publication: "unknown", errorCode: "publication_uncertain" },
+    { providerContact: "unknown", httpAttempts: null, oauthAttempts: null,
+      errorCode: "provider_contact_uncertain" },
+    { dispatch: "unknown", providerContact: "unknown", httpAttempts: null,
+      oauthAttempts: null, errorCode: "provider_contact_uncertain" },
+    { publication: "not_published_attested", errorCode: "publication_uncertain" },
+    { publication: "not_published_attested", errorCode: "provider_contact_uncertain" },
+    { publication: "not_published_attested", errorCode: "recovery_required" },
+    { publication: "not_published_attested", errorCode: "clock_uncertain" },
+  ]) {
+    const purportedSafe = failure("calendar:grouped", overrides);
+    bad(run([purportedSafe], { cycleStatus: "stopped", finalStateBinding: null }));
+    bad(run([purportedSafe], { cycleStatus: "recovery_required", finalStateBinding: null }));
+  }
+});
+
+test("P1: ambiguous dispatched contact or publication is uncertain and requires cycle recovery", () => {
+  for (const overrides of [
+    { publication: "unknown", errorCode: "publication_uncertain" },
+    { providerContact: "unknown", httpAttempts: null, oauthAttempts: null,
+      publication: "not_published_attested", errorCode: "provider_contact_uncertain" },
+    { dispatch: "unknown", providerContact: "unknown", httpAttempts: null,
+      oauthAttempts: null, publication: "unknown", errorCode: "provider_contact_uncertain" },
+  ]) {
+    const unresolved = failure("calendar:grouped", {
+      disposition: "uncertain", retryNotBeforeUnix: null, ...overrides,
+    });
+    const value = validate(run([unresolved], {
+      cycleStatus: "recovery_required", finalStateBinding: null,
+    }));
+    assert.equal(value.units[0].disposition, "uncertain");
+    assert.equal(value.units[0].retryNotBeforeUnix, null);
+    assert.equal(value.cycleStatus, "recovery_required");
+    assert.equal(value.authoritative, false);
+    bad(run([unresolved], { cycleStatus: "stopped", finalStateBinding: null }));
+    // No automatic retry-after is accepted while recovery state is unresolved.
+    bad(run([{ ...unresolved, retryNotBeforeUnix: 1_800_000_500 }], {
+      cycleStatus: "recovery_required", finalStateBinding: null,
+    }));
+  }
+});
+
+test("P1: a prior completed unit survives later ambiguous publication without unsafe stop", () => {
+  const units = [
+    completed("moodle:capabilities"),
+    failure("calendar:grouped", {
+      disposition: "uncertain", publication: "unknown", errorCode: "publication_uncertain",
+      retryNotBeforeUnix: null,
+    }),
+    notExecuted("gmail:health_receipts"),
+  ];
+  const value = validate(run(units, { cycleStatus: "recovery_required", finalStateBinding: null }));
+  assert.deepEqual(value.units.map(u => u.disposition),
+    ["completed", "uncertain", "selected_not_executed"]);
+  assert.equal(value.units[0].publication, "verified_published");
+  assert.equal(value.units[2].errorCode, null);
+  bad(run(units, { cycleStatus: "stopped", finalStateBinding: null }));
 });
 
 test("publication before journal confirmation may remain uncertain while earlier unit succeeds", () => {
@@ -173,7 +282,7 @@ test("publication before journal confirmation may remain uncertain while earlier
     failure("calendar:grouped", {
       disposition: "uncertain", publication: "unknown",
       errorCode: "publication_uncertain", providerContact: "unknown",
-      httpAttempts: null, oauthAttempts: null,
+      retryNotBeforeUnix: null, httpAttempts: null, oauthAttempts: null,
     })];
   const out = validate(run(units, { cycleStatus: "recovery_required", finalStateBinding: null }));
   assert.deepEqual(out.units.map(u => u.disposition),
