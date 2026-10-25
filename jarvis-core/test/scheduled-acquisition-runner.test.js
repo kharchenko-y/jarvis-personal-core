@@ -324,6 +324,19 @@ test("candidate/effective/state/account substitutions invalidate capability befo
       );
       releaseScheduledAcquisitionSingleFlight(admission.singleFlightLease);
       recoverReservedRun({ journalPath, recurringGrant, runId, evidenceDigit: String(index + 1) });
+      const protectedJournal = readScheduledAcquisitionJournal({
+        journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes,
+      });
+      assert.equal(protectedJournal.units[UNIT].recoveryRequired, true);
+      recordScheduledAcquisitionRecovery({
+        journalPath, grant: recurringGrant, recoveryKind: "world_state_recovered",
+        recoveryEvidenceDigest: "e".repeat(64),
+        operatorStateDigest: "f".repeat(64),
+        runIds: [], unitIds: [UNIT], nowUnix: NOW,
+      });
+      assert.equal(readScheduledAcquisitionJournal({
+        journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes,
+      }).units[UNIT].recoveryRequired, false);
     }
   });
 });
