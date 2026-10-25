@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { performance } from "node:perf_hooks";
 
 export const WORLD_STATE_OWNERSHIP_VERSION = "world-state-ownership-v1";
 export const WORLD_STATE_OWNER_PROOF_VERSION = "world-state-owner-proof-v1";
@@ -198,12 +199,13 @@ export async function establishWorldStatePublicationBarrier({
   ownerProof,
   maxWaitMs = WORLD_STATE_PUBLICATION_MAX_WAIT_MS,
   nowMs = Date.now,
+  monotonicNowMs = () => performance.now(),
   wait = defaultWait,
 } = {}) {
   if (!Number.isInteger(maxWaitMs) || maxWaitMs < 0 || maxWaitMs > WORLD_STATE_PUBLICATION_MAX_WAIT_MS) {
     throw new WorldStateOwnershipError("Publication quiescence wait is out of bounds", "invalid_publication_wait");
   }
-  if (typeof nowMs !== "function" || typeof wait !== "function") {
+  if (typeof nowMs !== "function" || typeof monotonicNowMs !== "function" || typeof wait !== "function") {
     throw new WorldStateOwnershipError("Publication clock/wait contract is invalid", "invalid_publication_wait");
   }
 
@@ -224,7 +226,7 @@ export async function establishWorldStatePublicationBarrier({
     ownerGeneration: owner.generation,
     expectedReplayDigest: owner.expectedReplayDigest,
     state: "acquiring",
-    createdAtUnix: Math.floor(Number(nowMs()) / 1_000),
+    createdAtUnix: Math.floor(finiteNow(nowMs) / 1_000),
   };
   try {
     writeExclusiveJson(paths.barrierPath, acquiring);
@@ -233,22 +235,11 @@ export async function establishWorldStatePublicationBarrier({
     throw new WorldStateOwnershipError("Could not establish publication barrier", "publication_barrier_failed", cause);
   }
 
-  const startedAt = finiteNow(nowMs);
-  while (true) {
-    const leases = readLeases(paths);
-    if (leases.length === 0) break;
-    const elapsed = Math.max(0, finiteNow(nowMs) - startedAt);
-    if (elapsed >= maxWaitMs) {
-      removeExactBarrier(paths.barrierPath, barrierId);
-      cleanupAccessArea(paths);
-      throw new WorldStateOwnershipError(
-        "Production handles did not quiesce within the bounded publication window",
-        "publication_quiescence_unavailable",
-      );
-    }
-    const remaining = maxWaitMs - elapsed;
-    await wait(Math.min(25, Math.max(1, remaining)));
-  }
+  await awaitOwnedQuiescence({
+    paths, target, ownerProof, barrierId, purpose: PUBLICATION_BARRIER_PURPOSE,
+    maxWaitMs, monotonicNowMs, wait,
+    timeoutMessage: "Production handles did not quiesce within the bounded publication window",
+  });
 
   const activeLocks = countActiveIngestionLocks(target.canonicalPath);
   if (activeLocks !== 0) {
@@ -344,6 +335,7 @@ export async function advanceWorldStateOwnedGeneration({
   nextReplayDigest,
   maxWaitMs = WORLD_STATE_PUBLICATION_MAX_WAIT_MS,
   nowMs = Date.now,
+  monotonicNowMs = () => performance.now(),
   wait = defaultWait,
 } = {}) {
   requireDigest(previousReplayDigest, "previousReplayDigest");
@@ -360,7 +352,7 @@ export async function advanceWorldStateOwnedGeneration({
       "invalid_publication_wait",
     );
   }
-  if (typeof nowMs !== "function" || typeof wait !== "function") {
+  if (typeof nowMs !== "function" || typeof monotonicNowMs !== "function" || typeof wait !== "function") {
     throw new WorldStateOwnershipError(
       "Owned generation clock/wait contract is invalid",
       "invalid_publication_wait",
@@ -388,7 +380,7 @@ export async function advanceWorldStateOwnedGeneration({
     expectedReplayDigest: owner.expectedReplayDigest,
     targetReplayDigest: nextReplayDigest,
     state: "acquiring",
-    createdAtUnix: Math.floor(Number(nowMs()) / 1_000),
+    createdAtUnix: Math.floor(finiteNow(nowMs) / 1_000),
   };
   try {
     writeExclusiveJson(paths.barrierPath, acquiring);
@@ -401,22 +393,11 @@ export async function advanceWorldStateOwnedGeneration({
     );
   }
 
-  const startedAt = finiteNow(nowMs);
-  while (true) {
-    const leases = readLeases(paths);
-    if (leases.length === 0) break;
-    const elapsed = Math.max(0, finiteNow(nowMs) - startedAt);
-    if (elapsed >= maxWaitMs) {
-      removeExactBarrier(paths.barrierPath, barrierId);
-      cleanupAccessArea(paths);
-      throw new WorldStateOwnershipError(
-        "Production handles did not quiesce within the bounded owned-generation window",
-        "publication_quiescence_unavailable",
-      );
-    }
-    const remaining = maxWaitMs - elapsed;
-    await wait(Math.min(25, Math.max(1, remaining)));
-  }
+  await awaitOwnedQuiescence({
+    paths, target, ownerProof, barrierId, purpose: OWNED_GENERATION_ADVANCE_BARRIER_PURPOSE,
+    maxWaitMs, monotonicNowMs, wait,
+    timeoutMessage: "Production handles did not quiesce within the bounded owned-generation window",
+  });
 
   if (countActiveIngestionLocks(target.canonicalPath) !== 0) {
     throw recoveryRequired("Ingestion lock state is not safe for owned generation advancement");
@@ -1018,9 +999,91 @@ function requireUnix(value, field) {
   }
 }
 
+// Only the process monotonic clock measures quiescence elapsed time. The
+// separately injected nowMs is reserved for durable UTC evidence.
+function finiteMonotonicNow(monotonicNowMs, previous = null) {
+  const value = monotonicNowMs();
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0
+    || !Number.isSafeInteger(Math.trunc(value))
+    || (previous !== null && value < previous)) {
+    throw new WorldStateOwnershipError(
+      "Publication monotonic clock is invalid or reversed",
+      "invalid_publication_wait",
+    );
+  }
+  return value;
+}
+
+async function awaitOwnedQuiescence({
+  paths, target, ownerProof, barrierId, purpose, maxWaitMs,
+  monotonicNowMs, wait, timeoutMessage,
+}) {
+  let observed = null;
+  try {
+    // A fresh sample starts the *elapsed* domain only after the barrier
+    // exists. Never serialize this monotonic reading in durable UTC fields.
+    const startedAt = finiteMonotonicNow(monotonicNowMs);
+    observed = startedAt;
+    let waitedForReader = false;
+    while (true) {
+      const current = finiteMonotonicNow(monotonicNowMs, observed);
+      const elapsed = current - startedAt;
+      if (!Number.isFinite(elapsed) || elapsed < 0
+        || !Number.isSafeInteger(Math.trunc(elapsed))) {
+        throw new WorldStateOwnershipError("Publication elapsed clock is invalid", "invalid_publication_wait");
+      }
+
+      // Once a reader was observed, timeout equality wins even if it
+      // released concurrently: elapsed deadline is never silently extended.
+      if (waitedForReader && elapsed >= maxWaitMs) {
+        throw new WorldStateOwnershipError(timeoutMessage, "publication_quiescence_unavailable");
+      }
+      const leases = readLeases(paths);
+      if (leases.length === 0) return;
+      if (elapsed >= maxWaitMs) {
+        throw new WorldStateOwnershipError(timeoutMessage, "publication_quiescence_unavailable");
+      }
+
+      const remaining = maxWaitMs - elapsed;
+      const pause = Math.min(25, Math.max(1, remaining));
+      await wait(pause);
+      const afterWait = finiteMonotonicNow(monotonicNowMs, current);
+      if (afterWait <= current) {
+        // A fake clock that does not advance must not spin without bound.
+        // Genuine performance.now() advances across a nonzero async wait.
+        throw new WorldStateOwnershipError(
+          "Publication monotonic clock made no progress during the wait",
+          "invalid_publication_wait",
+        );
+      }
+      observed = afterWait;
+      waitedForReader = true;
+    }
+  } catch (error) {
+    if (!(error instanceof WorldStateOwnershipError)
+      || !["invalid_publication_wait", "publication_quiescence_unavailable"].includes(error.code)) {
+      // Malformed leases, foreign changes or other evidence ambiguity are
+      // intentionally kept as recovery residue.
+      throw error;
+    }
+    try {
+      // Clear only the exact acquiring barrier of the same owner, generation,
+      // replay digest, purpose and ID. On ANY mismatch preserve residue.
+      const currentOwner = requireExactOwner(paths, target, ownerProof);
+      requireBarrier(paths, target, currentOwner, barrierId, "acquiring", purpose);
+      removeExactBarrier(paths.barrierPath, barrierId);
+      cleanupAccessArea(paths);
+    } catch (cause) {
+      throw recoveryRequired("Publication clock/refusal barrier could not be safely cleared", cause);
+    }
+    throw error;
+  }
+}
+
 function finiteNow(nowMs) {
-  const value = Number(nowMs());
-  if (!Number.isFinite(value) || value < 0) {
+  const value = nowMs();
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0
+    || !Number.isSafeInteger(Math.floor(value / 1_000))) {
     throw new WorldStateOwnershipError("Publication clock is invalid", "invalid_publication_wait");
   }
   return value;
