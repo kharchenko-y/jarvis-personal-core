@@ -632,7 +632,9 @@ export function completeScheduledAcquisitionRun({
 function syntheticOfflineUnitOutcomes(run, category) {
   // The synthetic executor can observe a local code result, NOT a source read.
   // No selected unit is "completed"/"verified_published" as a result.
-  const blocked = !["completed", "recovery_required", "unknown"].includes(category);
+  // "completed" here describes only the offline synthetic executor, not a
+  // completed *provider* unit; record an explicit pre-dispatch diagnostic.
+  const blocked = !["recovery_required", "unknown"].includes(category);
   const uncertain = ["recovery_required", "unknown"].includes(category);
   return run.unitIds.map((unitId, index) => ({
     unitId,
