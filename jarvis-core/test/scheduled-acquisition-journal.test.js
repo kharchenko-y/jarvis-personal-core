@@ -9,6 +9,7 @@ import {
   createScheduledAcquisitionGrant,
   scheduledAcquisitionUnitDescriptor,
   SCHEDULED_ACQUISITION_POLICY_VERSION,
+  SCHEDULED_ACQUISITION_UNIT_ORDER,
 } from "../src/academic/scheduled-acquisition-grant.js";
 import {
   acquireScheduledAcquisitionSingleFlight,
@@ -145,6 +146,172 @@ test("journal is isolated, identity-bound and restart-readable", async (t) => {
     });
     assert.equal(after.budgetWindow.attempts, 0);
     assert.equal(after.runtimeEpoch, "epoch-1");
+  });
+});
+
+test("v3 multi-unit claims are canonical and never trusted publication/auth authority", async (t) => {
+  const selected = ["moodle:capabilities", "calendar:grouped", "gmail:health_receipts"];
+  const grant = makeGrant({ admittedUnits: selected });
+  await withJournal(t, async ({ journalPath }) => {
+    reserve(journalPath, grant, "mixed-v3", NOW, [...selected].reverse());
+    const B = { replayDigest: "e".repeat(64), durableFingerprint: "f".repeat(64) };
+    const common = {
+      retryNotBeforeUnix: null, evidenceRefs: [],
+      httpAttempts: null, oauthAttempts: null,
+      initialStateBinding: stateBinding(), finalStateBinding: null,
+    };
+    const outcomes = [
+      {
+        ...common, unitId: "moodle:capabilities", disposition: "completed",
+        dispatch: "dispatched", providerContact: "attempted",
+        publication: "verified_published", errorCode: null,
+        httpAttempts: 1, oauthAttempts: 0,
+        evidenceRefs: ["sha256:" + "1".repeat(64)], finalStateBinding: B,
+      },
+      {
+        ...common, unitId: "calendar:grouped", disposition: "failed",
+        dispatch: "dispatched", providerContact: "attempted",
+        publication: "not_published_attested", errorCode: "authentication_required",
+        httpAttempts: 1, oauthAttempts: null, initialStateBinding: B,
+      },
+      {
+        ...common, unitId: "gmail:health_receipts", disposition: "selected_not_executed",
+        dispatch: "not_dispatched", providerContact: "unknown",
+        publication: "unknown", errorCode: null, httpAttempts: 0,
+        oauthAttempts: null, initialStateBinding: B,
+      },
+    ];
+    const result = completeScheduledAcquisitionRun({
+      journalPath, grant, runId: "mixed-v3", outcomeCategory: "unknown",
+      finalStateBinding: null, nowUnix: NOW + 120,
+      unitOutcomes: [outcomes[2], outcomes[0], outcomes[1]],
+      cycleStatus: "stopped",
+    });
+    assert.equal(result.outcomeProvenance, "untrusted_claim");
+    assert.equal(result.recoveryRequired, true,
+      "untrusted completed publication must not mint provider freshness");
+    const journal = readScheduledAcquisitionJournal({
+      journalPath, maxBytes: grant.journalPolicy.maxBytes,
+    });
+    const run = journal.runs[0];
+    assert.equal(run.uncertain, true);
+    assert.deepEqual(run.unitOutcomes.map(x => x.unitId), selected);
+    assert.deepEqual(run.unitOutcomes.map(x => x.disposition),
+      ["completed", "failed", "selected_not_executed"]);
+    assert.equal(run.unitOutcomes[0].publication, "verified_published");
+    assert.equal(run.unitOutcomes[2].httpAttempts, 0);
+    assert.equal(run.unitOutcomes[2].oauthAttempts, null);
+    assert.equal(run.completedAtUnix, NOW + 120);
+    for (const id of selected) {
+      assert.equal(journal.units[id].recoveryRequired, true);
+      assert.equal(journal.units[id].authenticationRequired, false);
+      assert.equal(journal.units[id].nextAttemptNotBeforeUnix, null);
+      assert.equal(journal.budgetWindow.unitAttempts[id], 1);
+    }
+    assert.equal(journal.budgetWindow.attempts, 3);
+    assert.equal(journal.budgetWindow.httpAttempts, 6);
+    assert.equal(journal.budgetWindow.oauthAttempts, 3);
+    assert.equal(journal.budgetWindow.lastChargeAtUnix, NOW + 120);
+  }, grant);
+});
+
+test("v3 independent nullable contact counts require explicit recovery, positive counts contradict unknown", async (t) => {
+  for (const [httpAttempts, oauthAttempts] of [[0, null], [null, 0], [null, null]]) {
+    await withJournal(t, async ({ journalPath, grant }) => {
+      reserve(journalPath, grant, "clock-uncertain");
+      const unit = {
+        unitId: UNIT, disposition: "uncertain", dispatch: "unknown",
+        providerContact: "unknown", publication: "unknown",
+        errorCode: "provider_contact_uncertain", retryNotBeforeUnix: null,
+        httpAttempts, oauthAttempts, evidenceRefs: [],
+        initialStateBinding: stateBinding(), finalStateBinding: null,
+      };
+      completeScheduledAcquisitionRun({
+        journalPath, grant, runId: "clock-uncertain",
+        outcomeCategory: "recovery_required", finalStateBinding: null,
+        nowUnix: NOW + 1, unitOutcomes: [unit], cycleStatus: "recovery_required",
+      });
+      const journal = readScheduledAcquisitionJournal({
+        journalPath, maxBytes: grant.journalPolicy.maxBytes,
+      });
+      assert.equal(journal.runs[0].unitOutcomes[0].httpAttempts, httpAttempts);
+      assert.equal(journal.runs[0].unitOutcomes[0].oauthAttempts, oauthAttempts);
+      assert.equal(journal.runs[0].unitOutcomes[0].retryNotBeforeUnix, null);
+      assert.equal(journal.units[UNIT].recoveryRequired, true);
+      assert.equal(journal.budgetWindow.httpAttempts, 2);
+      assert.equal(journal.budgetWindow.oauthAttempts, 1);
+    });
+  }
+  await withJournal(t, async ({ journalPath, grant }) => {
+    reserve(journalPath, grant, "invalid-unknown");
+    const before = fs.readFileSync(journalPath);
+    const unit = {
+      unitId: UNIT, disposition: "uncertain", dispatch: "unknown",
+      providerContact: "unknown", publication: "unknown",
+      errorCode: "provider_contact_uncertain", retryNotBeforeUnix: null,
+      httpAttempts: 1, oauthAttempts: null, evidenceRefs: [],
+      initialStateBinding: stateBinding(), finalStateBinding: null,
+    };
+    assert.throws(() => completeScheduledAcquisitionRun({
+      journalPath, grant, runId: "invalid-unknown",
+      outcomeCategory: "recovery_required", finalStateBinding: null,
+      nowUnix: NOW + 1, unitOutcomes: [unit], cycleStatus: "recovery_required",
+    }), { code: "scheduled_acquisition_unit_outcome_invalid" });
+    assert.deepEqual(fs.readFileSync(journalPath), before);
+    assert.equal(inspectScheduledAcquisitionMutationLock({ journalPath }), null);
+  });
+});
+
+test("v3 terminal evidence headroom fails BEFORE a ten-unit reservation charge", async (t) => {
+  const grant = makeGrant({
+    admittedUnits: [...SCHEDULED_ACQUISITION_UNIT_ORDER],
+    journalPolicy: { maxBytes: 16_384, maxRuns: 32, maxNoopReceipts: 4 },
+  });
+  await withJournal(t, async ({ journalPath }) => {
+    const before = fs.readFileSync(journalPath);
+    assert.throws(
+      () => reserve(journalPath, grant, "full-capacity", NOW,
+        [...SCHEDULED_ACQUISITION_UNIT_ORDER]),
+      { code: "scheduler_journal_capacity_exhausted" },
+    );
+    assert.deepEqual(fs.readFileSync(journalPath), before);
+    assert.equal(inspectScheduledAcquisitionMutationLock({ journalPath }), null);
+    const journal = readScheduledAcquisitionJournal({
+      journalPath, maxBytes: grant.journalPolicy.maxBytes,
+    });
+    assert.equal(journal.budgetWindow.attempts, 0);
+    assert.equal(journal.runs.length, 0);
+  }, grant);
+});
+
+test("v3 forged successful publication remains an untrusted diagnostic and cannot clear recovery", async (t) => {
+  await withJournal(t, async ({ journalPath, grant }) => {
+    reserve(journalPath, grant, "claimed-success");
+    completeScheduledAcquisitionRun({
+      journalPath, grant, runId: "claimed-success",
+      outcomeCategory: "completed", finalStateBinding: {
+        replayDigest: "e".repeat(64), durableFingerprint: "f".repeat(64),
+      },
+      nowUnix: NOW + 1, cycleStatus: "completed",
+      unitOutcomes: [{
+        unitId: UNIT, disposition: "completed", dispatch: "dispatched",
+        providerContact: "attempted", publication: "verified_published",
+        errorCode: null, retryNotBeforeUnix: null, httpAttempts: 1,
+        oauthAttempts: 0, evidenceRefs: ["sha256:" + "1".repeat(64)],
+        initialStateBinding: stateBinding(),
+        finalStateBinding: { replayDigest: "e".repeat(64), durableFingerprint: "f".repeat(64) },
+      }],
+    });
+    const j = readScheduledAcquisitionJournal({
+      journalPath, maxBytes: grant.journalPolicy.maxBytes,
+    });
+    assert.equal(j.runs[0].outcomeProvenance, "untrusted_claim");
+    assert.equal(j.runs[0].uncertain, true);
+    assert.equal(j.units[UNIT].recoveryRequired, true);
+    assert.equal(j.units[UNIT].lastOutcome, "recovery_required");
+    assert.equal(j.units[UNIT].authenticationRequired, false);
+    assert.equal(j.units[UNIT].nextAttemptNotBeforeUnix, null);
+    assert.equal(j.budgetWindow.attempts, 1);
   });
 });
 
