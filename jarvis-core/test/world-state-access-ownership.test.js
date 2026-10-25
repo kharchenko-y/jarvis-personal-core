@@ -407,6 +407,204 @@ test("owner-authorized in-place mutation can advance only through a purpose-boun
   assert.equal(inspectWorldStateAccess(fixture.dbPath).owner, null);
 });
 
+test("F9 owned generation advance waits on monotonic time across both one-hour UTC jumps", async (t) => {
+  for (const direction of [-1, 1]) {
+    const fixture = createFixture(t, "advance-wall-" + direction);
+    const owner = await own(fixture, 580);
+    const next = prepareOwnedSuccessor(fixture, owner, "advance-wall-" + direction);
+    const reader = openReadOnlyStore(fixture.dbPath);
+    const barrierPath = fixture.dbPath + ".acq-access/publication.json";
+    let wall = 1_800_000_000_000;
+    let monotonic = 8_000;
+    let waits = 0;
+    await assert.rejects(advanceWorldStateOwnedGeneration({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      previousReplayDigest: fixture.digest, nextReplayDigest: next,
+      maxWaitMs: 75, nowMs: () => wall,
+      monotonicNowMs: () => monotonic,
+      wait: async (duration) => {
+        waits += 1;
+        const barrier = JSON.parse(fs.readFileSync(barrierPath, "utf8"));
+        assert.equal(barrier.state, "acquiring");
+        assert.equal(barrier.purpose, "owned_generation_advance");
+        assert.equal(barrier.targetReplayDigest, next);
+        assert.equal(barrier.createdAtUnix, 1_800_000_000);
+        if (waits === 1) wall += direction * 3_600_000;
+        monotonic += duration;
+      },
+    }), { code: "publication_quiescence_unavailable" });
+    assert.equal(waits, 3);
+    assert.equal(monotonic, 8_075);
+    const state = inspectWorldStateAccess(fixture.dbPath);
+    assert.equal(state.publication, null);
+    assert.equal(state.owner.generation, 0);
+    assert.equal(state.owner.expectedReplayDigest, fixture.digest);
+    assert.deepEqual(state.leases.map(x => x.kind), ["read"]);
+    assert.equal(reader.getStatus().integrity, "ok");
+    reader.close();
+    // The valid successor remains unpromoted until exact owner proof and
+    // a later separately verified generation-advance operation.
+    const promoted = await advanceWorldStateOwnedGeneration({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      previousReplayDigest: fixture.digest, nextReplayDigest: next,
+      maxWaitMs: 0,
+    });
+    assert.equal(promoted.generation, 1);
+    await releaseWorldStateOwnership({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      finalReplayDigest: next, maxWaitMs: 0,
+    });
+  }
+});
+
+test("F9 owned generation rejects reversed, NaN, Infinity or negative monotonic clock", async (t) => {
+  for (const [label, observations] of [
+    ["reverse", [500, 499]],
+    ["nan", [500, NaN]],
+    ["infinite", [500, Infinity]],
+    ["negative", [500, -3]],
+  ]) {
+    const fixture = createFixture(t, "advance-clock-" + label);
+    const owner = await own(fixture, 581);
+    const next = prepareOwnedSuccessor(fixture, owner, "advance-clock-" + label);
+    let tick = 0;
+    await assert.rejects(advanceWorldStateOwnedGeneration({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      previousReplayDigest: fixture.digest, nextReplayDigest: next,
+      maxWaitMs: 75, nowMs: () => 1_800_000_000_000,
+      monotonicNowMs: () => observations[Math.min(tick++, observations.length - 1)],
+      wait: async () => { throw new Error("no wait expected"); },
+    }), { code: "invalid_publication_wait" });
+    const state = inspectWorldStateAccess(fixture.dbPath);
+    assert.equal(state.publication, null);
+    assert.equal(state.owner.generation, 0);
+    assert.equal(state.owner.expectedReplayDigest, fixture.digest);
+    const result = await advanceWorldStateOwnedGeneration({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      previousReplayDigest: fixture.digest, nextReplayDigest: next, maxWaitMs: 0,
+    });
+    assert.equal(result.generation, 1);
+    await releaseWorldStateOwnership({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      finalReplayDigest: next, maxWaitMs: 0,
+    });
+  }
+});
+
+test("F9 owned generation enforces equality after reader release and rejects stalled fake clocks", async (t) => {
+  const fixture = createFixture(t, "advance-equality");
+  const owner = await own(fixture, 582);
+  const next = prepareOwnedSuccessor(fixture, owner, "advance-equality");
+  const reader = openReadOnlyStore(fixture.dbPath);
+  let monotonic = 900;
+  let waits = 0;
+  await assert.rejects(advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next,
+    maxWaitMs: 25, monotonicNowMs: () => monotonic,
+    nowMs: () => 1_800_000_000_000,
+    wait: async ms => { waits++; monotonic += ms; reader.close(); },
+  }), { code: "publication_quiescence_unavailable" });
+  assert.equal(monotonic, 925);
+  assert.equal(waits, 1);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+
+  await assert.rejects(advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next,
+    monotonicNowMs: 1, maxWaitMs: 50,
+  }), { code: "invalid_publication_wait" });
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+
+  const reader2 = openReadOnlyStore(fixture.dbPath);
+  let stalledWaits = 0;
+  await assert.rejects(advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next,
+    monotonicNowMs: () => 999, nowMs: () => 1_800_000_000_000,
+    maxWaitMs: 50, wait: async () => { stalledWaits++; },
+  }), { code: "invalid_publication_wait" });
+  assert.equal(stalledWaits, 1);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  assert.equal(reader2.getStatus().integrity, "ok");
+  reader2.close();
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.expectedReplayDigest, fixture.digest);
+  const result = await advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next, maxWaitMs: 0,
+  });
+  assert.equal(result.generation, 1);
+  await releaseWorldStateOwnership({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    finalReplayDigest: next, maxWaitMs: 0,
+  });
+});
+
+test("F9 owned generation success separates fresh persisted UTC from process monotonic", async (t) => {
+  const fixture = createFixture(t, "advance-utc");
+  const owner = await own(fixture, 583);
+  const next = prepareOwnedSuccessor(fixture, owner, "advance-utc");
+  const wall = [1_800_000_200_000, 1_800_000_205_000];
+  let calls = 0;
+  const advanced = await advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next,
+    maxWaitMs: 0, nowMs: () => wall[calls++],
+    monotonicNowMs: () => 12,
+    wait: async () => { throw new Error("no reader should cause a wait"); },
+  });
+  assert.equal(calls, 2);
+  assert.equal(advanced.generation, 1);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.expectedReplayDigest, next);
+  await releaseWorldStateOwnership({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    finalReplayDigest: next, maxWaitMs: 0,
+  });
+});
+
+test("F9 owned generation ready barrier persists distinct fresh UTC under owner-generation race", async (t) => {
+  const fixture = createFixture(t, "advance-ready-utc-residue");
+  const owner = await own(fixture, 584);
+  const next = prepareOwnedSuccessor(fixture, owner, "advance-ready-utc");
+  const ownerPath = fixture.dbPath + ".acq-access/owner.json";
+  const barrierPath = fixture.dbPath + ".acq-access/publication.json";
+  const wall = [1_800_000_300_000, 1_800_000_304_000];
+  let calls = 0;
+  await assert.rejects(advanceWorldStateOwnedGeneration({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    previousReplayDigest: fixture.digest, nextReplayDigest: next,
+    maxWaitMs: 0, monotonicNowMs: () => 3.25,
+    nowMs: () => {
+      const index = calls++;
+      if (index === 1) {
+        // The ready timestamp is sampled *after* replay verification.
+        // An independently modified owner generation must prevent advancing,
+        // preserving purpose-bound ready residue for verification/recovery.
+        const record = JSON.parse(fs.readFileSync(ownerPath, "utf8"));
+        record.generation += 1;
+        fs.writeFileSync(ownerPath, JSON.stringify(record) + "\n");
+      }
+      return wall[index];
+    },
+  }), { code: "recovery_required" });
+  assert.equal(calls, 2);
+  const barrier = JSON.parse(fs.readFileSync(barrierPath, "utf8"));
+  assert.equal(barrier.state, "ready");
+  assert.equal(barrier.purpose, "owned_generation_advance");
+  assert.equal(barrier.createdAtUnix, wall[0] / 1_000);
+  assert.equal(barrier.readyAtUnix, wall[1] / 1_000);
+  assert.equal(barrier.verifiedReplayDigest, next);
+  assert.notEqual(barrier.readyAtUnix, 3.25);
+  const state = inspectWorldStateAccess(fixture.dbPath);
+  assert.equal(state.owner.ownerId, owner.ownerId);
+  assert.equal(state.owner.generation, 1);
+  assert.equal(state.owner.expectedReplayDigest, fixture.digest,
+    "owner digest cannot be auto-advanced on an unverified owner generation");
+  assert.equal(state.publication.state, "ready",
+    "foreign owner-generation race must retain recovery evidence");
+});
+
 test("owned generation advance rejects stale base and guessed successor without inventing authority", async (t) => {
   const fixture = createFixture(t, "owned-generation-reject");
   const owner = await own(fixture, 575);
@@ -701,6 +899,30 @@ async function waitForChildToken(child, token) {
   } finally {
     clearTimeout(deadline);
   }
+}
+
+function prepareOwnedSuccessor(fixture, owner, runId) {
+  const observedAt = new Date(1_800_000_000_000).toISOString();
+  const store = openStore(fixture.dbPath, { ownerProof: owner.ownerProof });
+  try {
+    store.startRun({
+      id: runId, triggerName: "acq1a-f9-monotonic-fixture",
+      sourceType: "vu_moodle", sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses", operationMode: "read_only", startedAt: observedAt,
+    });
+    store.commitCompleteScope({
+      runId, sourceType: "vu_moodle", sourceAccount: "emokymai.vu.lt",
+      scope: "active_courses", observedAt,
+      cursor: { verifiedSyntheticSuccessor: true }, events: [],
+    });
+    store.finishRun({ id: runId, status: "verified", finishedAt: observedAt });
+  } finally {
+    store.close();
+  }
+  const replay = verifyReplay(fixture.dbPath);
+  assert.equal(replay.matched, true);
+  assert.notEqual(replay.actualDigest, fixture.digest);
+  return replay.actualDigest;
 }
 
 async function releaseOwned(fixture, owner) {
