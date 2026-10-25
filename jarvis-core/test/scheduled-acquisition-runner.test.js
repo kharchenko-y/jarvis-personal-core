@@ -170,6 +170,9 @@ function runnerArgs({ journalPath, recurringGrant, reconciliation, now = NOW, ex
     policyIdentity: SCHEDULED_ACQUISITION_POLICY_VERSION,
     wallNowUnix: now,
     monotonicNowMs: 10_001,
+    // Injected completion clock is sampled inside runner only after await.
+    completionNowUnix: () => now,
+    completionRuntimeEpoch: () => reconciliation.invocationCapability.runtimeEpoch,
     executeSyntheticCycle: executor,
   };
 }
@@ -325,7 +328,7 @@ test("candidate/effective/state/account substitutions invalidate capability befo
   });
 });
 
-test("synthetic transient failure records durable backoff and never retries inside the cycle", async (t) => {
+test("synthetic transient failure remains pre-dispatch diagnostic with no unproven backoff", async (t) => {
   await withFixture(t, async ({ journalPath, recurringGrant }) => {
     const admission = reconcile({ journalPath, recurringGrant });
     let calls = 0;
@@ -343,11 +346,15 @@ test("synthetic transient failure records durable backoff and never retries insi
     assert.equal(result.outcomeCategory, "transient_failure");
     assert.equal(result.coordinatorRetries, 0);
     const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes });
-    assert.ok(journal.units[UNIT].nextAttemptNotBeforeUnix > NOW);
+    assert.equal(journal.units[UNIT].nextAttemptNotBeforeUnix, null);
+    assert.equal(journal.runs.at(-1).outcomeProvenance, "synthetic_offline");
+    assert.equal(journal.runs.at(-1).unitOutcomes[0].disposition, "blocked_pre_dispatch");
+    assert.equal(journal.runs.at(-1).unitOutcomes[0].providerContact, "unknown");
+    assert.equal(journal.budgetWindow.httpAttempts, 2, "charged reservation is not refunded");
   });
 });
 
-test("rate-limit lower bound is persisted and blocks the next due tick", async (t) => {
+test("untrusted synthetic rate-limit does not create provider backoff or a verified rate limit", async (t) => {
   await withFixture(t, async ({ journalPath, recurringGrant }) => {
     const admission = reconcile({ journalPath, recurringGrant });
     const retryAt = NOW + 7200;
@@ -359,13 +366,15 @@ test("rate-limit lower bound is persisted and blocks the next due tick", async (
     }));
     const next = reconcile({ journalPath, recurringGrant, runId: "run-next", now: NOW + 3600, epoch: "epoch-2" });
     const calendar = next.effectivePlan.units.find((entry) => entry.unitId === UNIT);
-    assert.equal(calendar.disposition, "deferred");
-    assert.equal(calendar.nextEligibleAtUnix, retryAt);
-    assert.equal(next.invocationCapability, null);
+    assert.equal(calendar.disposition, "selected",
+      "synthetic failure cannot fabricate a provider rate-limit park");
+    assert.equal(calendar.nextEligibleAtUnix, null);
+    assert.ok(next.invocationCapability, "budget remains charged but provider park is not minted");
+    releaseScheduledAcquisitionSingleFlight(next.singleFlightLease);
   });
 });
 
-test("authentication-required and recovery-required outcomes park future admission", async (t) => {
+test("synthetic auth claim cannot park provider; ambiguous recovery blocks future admission", async (t) => {
   for (const category of ["authentication_required", "recovery_required", "unknown"]) {
     await withFixture(t, async ({ journalPath, recurringGrant }) => {
       const admission = reconcile({ journalPath, recurringGrant });
@@ -377,10 +386,16 @@ test("authentication-required and recovery-required outcomes park future admissi
       }));
       assert.equal(result.executorCalls, 1);
       const next = reconcile({ journalPath, recurringGrant, runId: `next-${category}`, now: NOW + 60, epoch: "epoch-2" });
-      assert.equal(next.invocationCapability, null);
       const disposition = next.effectivePlan.units.find((entry) => entry.unitId === UNIT).disposition;
-      assert.ok(["authentication_required", "recovery_required"].includes(disposition));
-      if (disposition === "recovery_required") assert.equal(next.status, "recovery_required");
+      if (category === "authentication_required") {
+        assert.notEqual(disposition, "authentication_required");
+        assert.ok(next.invocationCapability);
+        releaseScheduledAcquisitionSingleFlight(next.singleFlightLease);
+      } else {
+        assert.equal(next.invocationCapability, null);
+        assert.equal(disposition, "recovery_required");
+        assert.equal(next.status, "recovery_required");
+      }
     });
   }
 });
@@ -452,10 +467,10 @@ test("explicit recovered state records uncertain attempt and requires fresh plan
       epoch: "epoch-2",
       priorLiveness: { state: "recovered", runId: "crash-run" },
     });
-    assert.equal(next.status, "admitted");
+    assert.equal(next.status, "recovery_required");
     const journal = readScheduledAcquisitionJournal({ journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes });
     assert.equal(journal.runs.some((run) => run.uncertain === true), true);
-    releaseScheduledAcquisitionSingleFlight(next.singleFlightLease);
+    assert.equal(next.singleFlightLease, null);
   });
 });
 
