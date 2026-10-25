@@ -27,6 +27,8 @@ const INPUT_KEYS = Object.freeze([
   "wallNowUnix",
   "monotonicNowMs",
   "executeSyntheticCycle",
+  "completionNowUnix",
+  "completionRuntimeEpoch",
 ]);
 const OUTCOME_KEYS = Object.freeze([
   "status",
@@ -43,6 +45,7 @@ const OUTCOME_KEYS = Object.freeze([
   "notificationAttempted",
   "semanticEmailAttempted",
 ]);
+const OUTCOME_WITH_UNIT_KEYS = Object.freeze([...OUTCOME_KEYS, "unitOutcomes", "cycleStatus"]);
 const SUCCESSOR_PROOF_KEYS = Object.freeze([
   "version",
   "schedulerRunId",
@@ -113,11 +116,17 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
     wallNowUnix,
     monotonicNowMs,
     executeSyntheticCycle,
+    // Independently sampled only AFTER executeSyntheticCycle resolves.
+    completionNowUnix = () => Math.floor(Date.now() / 1_000),
+    completionRuntimeEpoch = () => reconciliation.invocationCapability.runtimeEpoch,
   } = input;
 
   if (!reconciliation || reconciliation.status !== "admitted"
     || !reconciliation.invocationCapability || !reconciliation.singleFlightLease) {
     throw runnerError("One-cycle runner requires an admitted reconciliation", "scheduler_runner_not_admitted");
+  }
+  if (typeof completionNowUnix !== "function" || typeof completionRuntimeEpoch !== "function") {
+    throw runnerError("Fresh completion clock injectors are invalid", "scheduler_clock_uncertain");
   }
   if (typeof executeSyntheticCycle !== "function") {
     throw runnerError("ACQ-2A requires an injected provider-free synthetic executor", "scheduler_runner_executor_invalid");
@@ -191,19 +200,43 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
     outcome = syntheticFailure("malformed_result", initialBinding);
   }
 
+  // Unlike the admission timestamp, completion is observed after awaited
+  // execution. Clock reversal, epoch disagreement or grant expiry leave a
+  // STARTED, conservatively charged run as recovery evidence, not success.
+  let observedCompletionUnix;
+  try {
+    observedCompletionUnix = completionNowUnix();
+    requireUnix(observedCompletionUnix, "completionNowUnix");
+    if (observedCompletionUnix < wallNowUnix
+      || completionRuntimeEpoch() !== reconciliation.invocationCapability.runtimeEpoch
+      || observedCompletionUnix >= grant.expiresAtUnix) {
+      throw runnerError("Completion clock/epoch/expiry is uncertain", "scheduler_clock_uncertain");
+    }
+    if (outcome.retryNotBeforeUnix !== null && outcome.retryNotBeforeUnix < observedCompletionUnix) {
+      throw runnerError("Retry-after cannot precede freshly observed completion", "scheduler_clock_uncertain");
+    }
+  } catch {
+    return recoveryEnvelope({
+      runId, reason: "scheduler_clock_uncertain", executorCalls, leaseReleased: false,
+    });
+  }
+
   const outcomeCategory = outcome.status === "completed" ? "completed"
     : outcome.status === "recovery_required" ? "recovery_required"
       : outcome.failureCategory;
 
+  let terminal;
   try {
-    completeScheduledAcquisitionRun({
+    terminal = completeScheduledAcquisitionRun({
       journalPath,
       grant,
       runId,
       outcomeCategory,
       finalStateBinding: outcome.finalStateBinding,
-      nowUnix: wallNowUnix,
+      nowUnix: observedCompletionUnix,
       retryNotBeforeUnix: outcome.retryNotBeforeUnix,
+      unitOutcomes: outcome.unitOutcomes,
+      cycleStatus: outcome.cycleStatus,
       artifactRefs: outcome.artifactRefs,
     });
   } catch (cause) {
@@ -221,10 +254,14 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
   return Object.freeze({
     version: SCHEDULED_ACQUISITION_RUNNER_VERSION,
     schedulerRunId: runId,
-    status: outcome.status === "completed" ? "completed"
-      : outcome.status === "recovery_required" ? "recovery_required" : "stopped",
-    reason: outcome.status === "completed" ? null : outcomeCategory,
+    status: terminal.recoveryRequired ? "recovery_required"
+      : outcome.status === "completed" ? "completed"
+        : outcome.status === "recovery_required" ? "recovery_required" : "stopped",
+    reason: terminal.recoveryRequired ? "recovery_required"
+      : outcome.status === "completed" ? null : outcomeCategory,
     outcomeCategory,
+    outcomeProvenance: terminal.outcomeProvenance,
+    completionNowUnix: observedCompletionUnix,
     finalStateBinding: outcome.finalStateBinding,
     executorCalls,
     coordinatorRetries: 0,
@@ -240,7 +277,10 @@ export async function runScheduledAcquisitionOneCycle(input = {}) {
 }
 
 function normalizeSyntheticOutcome(value, context) {
-  if (!isPlainObject(value) || !hasExactKeys(value, OUTCOME_KEYS)) throw runnerError("Synthetic one-cycle result has an invalid closed shape");
+  if (!isPlainObject(value) || !(hasExactKeys(value, OUTCOME_KEYS)
+    || hasExactKeys(value, OUTCOME_WITH_UNIT_KEYS))) {
+    throw runnerError("Synthetic one-cycle result has an invalid closed shape");
+  }
   if (!["completed", "failed", "recovery_required"].includes(value.status)) throw runnerError("Synthetic one-cycle status is invalid");
   if (value.status === "completed" && value.failureCategory !== null) throw runnerError("Completed synthetic result cannot carry a failure category");
   if (value.status === "failed" && !outcomeCategorySet.has(value.failureCategory)) throw runnerError("Synthetic failure category is outside the closed domain");
@@ -272,6 +312,10 @@ function normalizeSyntheticOutcome(value, context) {
     finalStateBinding: finalStateBinding ?? context.initialStateBinding,
     retryNotBeforeUnix: value.retryNotBeforeUnix,
     artifactRefs: Object.freeze([...value.artifactRefs]),
+    // This remains UNTRUSTED caller data; the journal is responsible for
+    // closed validation, conservative charging, and recovery-only semantics.
+    unitOutcomes: Object.hasOwn(value, "unitOutcomes") ? value.unitOutcomes : null,
+    cycleStatus: Object.hasOwn(value, "cycleStatus") ? value.cycleStatus : null,
   });
 }
 
