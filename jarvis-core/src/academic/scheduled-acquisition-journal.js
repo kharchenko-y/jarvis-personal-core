@@ -4,11 +4,15 @@ import { randomUUID } from "node:crypto";
 
 import { canonicalJson, sha256 } from "../canonical.js";
 import {
+  validateUntrustedScheduledAcquisitionUnitOutcomes,
+  SCHEDULED_ACQUISITION_UNIT_OUTCOME_CONTRACT_VERSION,
+} from "./scheduled-acquisition-unit-outcome-contract.js";
+import {
   SCHEDULED_ACQUISITION_UNIT_ORDER,
   validateScheduledAcquisitionGrant,
 } from "./scheduled-acquisition-grant.js";
 
-export const SCHEDULED_ACQUISITION_JOURNAL_VERSION = "scheduled-acquisition-journal-v2";
+export const SCHEDULED_ACQUISITION_JOURNAL_VERSION = "scheduled-acquisition-journal-v3";
 export const SCHEDULED_ACQUISITION_BACKOFF_POLICY_VERSION = "scheduled-acquisition-backoff-v1";
 export const SCHEDULED_ACQUISITION_TRANSIENT_BACKOFF_SECONDS = Object.freeze([
   15 * 60,
@@ -90,8 +94,20 @@ const RUN_KEYS = Object.freeze([
   "reservedBudget",
   "artifactRefs",
   "uncertain",
+  "unitOutcomes",
+  "outcomeProvenance",
 ]);
 const STATE_BINDING_KEYS = Object.freeze(["replayDigest", "durableFingerprint"]);
+const PER_UNIT_OUTCOME_KEYS = Object.freeze([
+  "unitId", "disposition", "dispatch", "providerContact", "publication", "errorCode",
+  "retryNotBeforeUnix", "httpAttempts", "oauthAttempts", "evidenceRefs",
+  "initialStateBinding", "finalStateBinding",
+]);
+const OUTCOME_PROVENANCE = new Set(["synthetic_offline", "untrusted_claim", "recovery_recorded"]);
+const CLAIM_RECOVERY_ERRORS = new Set([
+  "provider_contact_uncertain", "publication_uncertain", "clock_uncertain",
+  "recovery_required", "unknown",
+]);
 const RESERVED_BUDGET_KEYS = Object.freeze(["attempts", "httpAttempts", "oauthAttempts", "runtimeMs", "unitAttempts"]);
 const RECEIPT_KEYS = Object.freeze([
   "runId",
@@ -464,6 +480,8 @@ export function reserveScheduledAcquisitionRun({
       reservedBudget: required,
       artifactRefs: [],
       uncertain: false,
+      unitOutcomes: [],
+      outcomeProvenance: null,
     });
     next.updatedAtUnix = nowUnix;
     next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
@@ -496,6 +514,12 @@ export function markScheduledAcquisitionRunStarted({ journalPath, grant, runId, 
   });
 }
 
+/**
+ * C1b-J records closed but UNTRUSTED per-unit diagnostics atomically alongside
+ * the single conservative budget ledger. No source-bound provider/World State
+ * producer exists in this package, therefore even "verified_published" claims
+ * NEVER call applyUnitOutcome or grant freshness/auth/zero-request authority.
+ */
 export function completeScheduledAcquisitionRun({
   journalPath,
   grant,
@@ -505,6 +529,8 @@ export function completeScheduledAcquisitionRun({
   nowUnix,
   retryNotBeforeUnix = null,
   artifactRefs = [],
+  unitOutcomes = null,
+  cycleStatus = null,
 } = {}) {
   const validatedGrant = validateScheduledAcquisitionGrant(grant);
   requireIdentifier(runId, "runId");
@@ -513,36 +539,126 @@ export function completeScheduledAcquisitionRun({
   requireUnix(nowUnix, "nowUnix");
   if (retryNotBeforeUnix !== null) requireUnix(retryNotBeforeUnix, "retryNotBeforeUnix");
   const refs = normalizeArtifactRefs(artifactRefs);
+  if (unitOutcomes !== null && !Array.isArray(unitOutcomes)) {
+    throw journalError("Per-unit outcomes must be an exact bounded array", "scheduled_acquisition_unit_outcome_invalid");
+  }
+  if (cycleStatus !== null && !["completed", "stopped", "recovery_required"].includes(cycleStatus)) {
+    throw journalError("Cycle status is invalid", "scheduled_acquisition_unit_outcome_invalid");
+  }
 
   return mutateJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes }, (journal) => {
     assertJournalIdentity(journal, validatedGrant);
     assertWallClockMonotonic(journal, nowUnix);
     const next = clone(journal);
     const run = requireRun(next, runId);
-    if (!new Set(["reserved", "started"]).has(run.state)) {
+    if (!["reserved", "started"].includes(run.state)) {
       throw journalError("Scheduler run cannot transition to completed", "scheduler_run_state_invalid");
     }
+    if (nowUnix < run.reservedAtUnix || (run.startedAtUnix !== null && nowUnix < run.startedAtUnix)) {
+      throw journalError("Completion precedes reservation/start", "scheduler_clock_uncertain");
+    }
+    const synthetic = unitOutcomes === null;
+    const inputUnits = synthetic
+      ? syntheticOfflineUnitOutcomes(run, outcomeCategory)
+      : unitOutcomes;
+    const status = cycleStatus ?? (synthetic
+      ? (["unknown", "recovery_required"].includes(outcomeCategory) ? "recovery_required" : "stopped")
+      : (inputUnits.some((unit) => unit.disposition === "uncertain")
+        ? "recovery_required" : "stopped"));
+    if (synthetic && cycleStatus !== null && cycleStatus !== status) {
+      throw journalError("Synthetic cycle status cannot assert a verified provider cycle", "scheduled_acquisition_unit_outcome_invalid");
+    }
+    let diagnostic;
+    try {
+      diagnostic = validateUntrustedScheduledAcquisitionUnitOutcomes({
+        version: SCHEDULED_ACQUISITION_UNIT_OUTCOME_CONTRACT_VERSION,
+        runId: run.runId, runtimeEpoch: run.runtimeEpoch,
+        installationId: validatedGrant.installationId,
+        databaseIdentity: validatedGrant.databaseIdentity,
+        grantRef: validatedGrant.grantRef, accounts: validatedGrant.accounts,
+        codeIdentity: validatedGrant.codeIdentity,
+        configIdentity: validatedGrant.configIdentity,
+        policyIdentity: validatedGrant.policyIdentity,
+        candidatePlanDigest: run.candidatePlanDigest,
+        effectivePlanDigest: run.effectivePlanDigest,
+        initialStateBinding: run.initialStateBinding,
+        finalStateBinding: status === "completed" ? finalBinding : null,
+        cycleStatus: status,
+        selectedUnits: run.unitIds,
+        units: inputUnits,
+      });
+    } catch {
+      throw journalError("Untrusted per-unit claims failed closed validation", "scheduled_acquisition_unit_outcome_invalid");
+    }
+
     run.state = "completed";
     run.completedAtUnix = nowUnix;
+    // Synthetic status remains a diagnostic, NEVER a trusted provider success.
     run.outcomeCategory = outcomeCategory;
     run.finalStateBinding = finalBinding;
     run.artifactRefs = refs;
-    run.uncertain = false;
+    run.unitOutcomes = clone(diagnostic.units);
+    run.outcomeProvenance = synthetic ? "synthetic_offline" : "untrusted_claim";
+    run.uncertain = status === "recovery_required" || !synthetic;
     next.budgetWindow.lastChargeAtUnix = nowUnix;
-    for (const unitId of run.unitIds) {
-      applyUnitOutcome(next.units[unitId], {
-        unitId,
-        grantRef: validatedGrant.grantRef,
-        outcomeCategory,
-        nowUnix,
-        retryNotBeforeUnix,
-      });
+
+    // An untrusted assertion of real dispatch/contact/publication cannot
+    // update the provider's lastOutcome, its auth park, retry schedule or
+    // budget. Preserve an explicit recovery block instead.
+    if (run.uncertain) {
+      // Cycle-level uncertainty blocks ALL reserved/selected units from a
+      // later dispatch until explicit reviewed recovery. It must NOT stamp
+      // a never-dispatched unit with a fabricated failed/completed timestamp.
+      for (const unit of diagnostic.units) {
+        const state = next.units[unit.unitId];
+        state.recoveryRequired = true;
+        if (unit.disposition !== "selected_not_executed"
+          && unit.disposition !== "blocked_pre_dispatch") {
+          state.lastOutcome = "recovery_required";
+          state.lastCompletedAtUnix = nowUnix;
+        }
+      }
     }
     next.updatedAtUnix = nowUnix;
     next.lastWallUnix = Math.max(next.lastWallUnix, nowUnix);
     compactJournal(next, validatedGrant.journalPolicy);
-    return { journal: next, result: Object.freeze({ runId, completed: true, outcomeCategory }) };
+    return {
+      journal: next,
+      result: Object.freeze({
+        runId, completed: true, outcomeCategory,
+        outcomeProvenance: run.outcomeProvenance,
+        recoveryRequired: run.uncertain,
+      }),
+    };
   });
+}
+
+function syntheticOfflineUnitOutcomes(run, category) {
+  // The synthetic executor can observe a local code result, NOT a source read.
+  // No selected unit is "completed"/"verified_published" as a result.
+  // "completed" here describes only the offline synthetic executor, not a
+  // completed *provider* unit; record an explicit pre-dispatch diagnostic.
+  const blocked = !["recovery_required", "unknown"].includes(category);
+  const uncertain = ["recovery_required", "unknown"].includes(category);
+  return run.unitIds.map((unitId, index) => ({
+    unitId,
+    disposition: index === 0 && uncertain ? "uncertain"
+      : index === 0 && blocked ? "blocked_pre_dispatch" : "selected_not_executed",
+    dispatch: index === 0 && uncertain ? "unknown" : "not_dispatched",
+    providerContact: "unknown",
+    publication: "unknown",
+    errorCode: index === 0 && uncertain ? "recovery_required"
+      : index === 0 && blocked
+        ? (["transient_failure", "rate_limited", "authentication_required",
+          "permission_denied", "malformed_result", "replay_integrity_failure"].includes(category)
+          ? category : "blocked_dependency") : null,
+    retryNotBeforeUnix: null,
+    httpAttempts: null,
+    oauthAttempts: null,
+    evidenceRefs: [],
+    initialStateBinding: run.initialStateBinding,
+    finalStateBinding: null,
+  }));
 }
 
 export function recordScheduledAcquisitionNoopReceipt({
@@ -639,10 +755,17 @@ export function recordScheduledAcquisitionRecovery({
         run.outcomeCategory = "unknown";
         run.finalStateBinding = null;
         run.artifactRefs = [recoveryRef];
+        run.unitOutcomes = syntheticOfflineUnitOutcomes(run, "recovery_required").map((unit) => ({
+          ...unit, evidenceRefs: [recoveryRef],
+        }));
+        run.outcomeProvenance = "recovery_recorded";
         run.uncertain = true;
       }
       next.budgetWindow.lastChargeAtUnix = nowUnix;
-      for (const unitId of affectedUnits) next.units[unitId].recoveryRequired = false;
+      for (const unitId of affectedUnits) {
+        next.units[unitId].recoveryRequired = true;
+        next.units[unitId].lastOutcome = "recovery_required";
+      }
     } else if (recoveryKind === "world_state_recovered") {
       for (const unitId of selected) {
         if (next.units[unitId].recoveryRequired !== true) {
@@ -742,7 +865,7 @@ function requestedBudget(grant, selected) {
   });
 }
 
-// V2 conservative trailing-window bound: charge remains until one full
+// V3 conservative trailing-window bound: charge remains until one full
 // window after its latest possible consumption (including completion/recovery).
 // May under-admit but never over-admits relative to a true trailing window.
 function rollBudgetWindow(journal, grant, nowUnix) {
@@ -778,10 +901,27 @@ function assertTerminalHeadroom(journal, maxBytes) {
   run.state = "completed";
   run.startedAtUnix = run.reservedAtUnix;
   run.completedAtUnix = run.reservedAtUnix;
-  run.outcomeCategory = "recovery_required";
+  run.outcomeCategory = "replay_integrity_failure";
   run.finalStateBinding = { replayDigest: "a".repeat(64), durableFingerprint: "b".repeat(64) };
   run.artifactRefs = Array.from({ length: 16 }, (_, i) => "sha256:" + i.toString(16).padStart(64, "0"));
   run.uncertain = true;
+  run.outcomeProvenance = "recovery_recorded";
+  // Deliberately over-approximate each terminal per-unit field independent
+  // of valid cross-field combinations: an untrusted diagnostic cannot exceed
+  // this byte envelope AFTER the reservation has already charged budgets.
+  run.unitOutcomes = run.unitIds.map((unitId) => ({
+    unitId,
+    disposition: "selected_not_executed",
+    dispatch: "not_dispatched",
+    providerContact: "zero_attested",
+    publication: "not_published_attested",
+    errorCode: "provider_contact_uncertain",
+    retryNotBeforeUnix: Number.MAX_SAFE_INTEGER,
+    httpAttempts: 1_000_000, oauthAttempts: 1_000_000,
+    evidenceRefs: Array.from({ length: 16 }, (_, i) => "sha256:" + i.toString(16).padStart(64, "0")),
+    initialStateBinding: run.initialStateBinding,
+    finalStateBinding: { replayDigest: "a".repeat(64), durableFingerprint: "b".repeat(64) },
+  }));
   for (const unitId of run.unitIds) {
     const unit = probe.units[unitId];
     unit.nextAttemptNotBeforeUnix = Number.MAX_SAFE_INTEGER;
@@ -917,6 +1057,106 @@ function validateRun(run) {
   validateReservedBudget(run.reservedBudget);
   normalizeArtifactRefs(run.artifactRefs);
   if (typeof run.uncertain !== "boolean") throw journalError("Scheduler run uncertainty state is corrupt", "scheduled_acquisition_journal_corrupt");
+  if (run.outcomeProvenance !== null && !OUTCOME_PROVENANCE.has(run.outcomeProvenance)) {
+    throw journalError("Untrusted outcome provenance is invalid", "scheduled_acquisition_journal_corrupt");
+  }
+  if (!Array.isArray(run.unitOutcomes)
+    || (run.state !== "completed" && (run.unitOutcomes.length !== 0 || run.outcomeProvenance !== null))
+    || (run.state === "completed" && (run.unitOutcomes.length !== run.unitIds.length
+      || run.outcomeProvenance === null))) {
+    throw journalError("Missing or mismatched per-unit terminal evidence", "scheduled_acquisition_journal_corrupt");
+  }
+  if (run.state === "completed") {
+    const ids = normalizeUnitIds(run.unitOutcomes.map((unit) => unit.unitId));
+    if (canonicalJson(ids) !== canonicalJson(run.unitIds)) {
+      throw journalError("Per-unit evidence does not match selected reservation", "scheduled_acquisition_journal_corrupt");
+    }
+    for (let i = 0; i < run.unitOutcomes.length; i++) {
+      const unit = run.unitOutcomes[i];
+      if (!isPlainObject(unit) || !hasExactKeys(unit, PER_UNIT_OUTCOME_KEYS)
+        || unit.unitId !== run.unitIds[i]) {
+        throw journalError("Per-unit terminal contract is invalid", "scheduled_acquisition_journal_corrupt");
+      }
+      if (!["selected_not_executed","blocked_pre_dispatch","failed","completed","uncertain"].includes(unit.disposition)
+        || !["not_dispatched","dispatched","unknown"].includes(unit.dispatch)
+        || !["zero_attested","attempted","unknown"].includes(unit.providerContact)
+        || !["not_published_attested","verified_published","unknown"].includes(unit.publication)) {
+        throw journalError("Per-unit dimensions are out of domain", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.errorCode !== null && ![
+        "transient_failure", "rate_limited", "authentication_required", "permission_denied",
+        "malformed_result", "replay_integrity_failure", "recovery_required", "unknown",
+        "prior_unit_failed", "blocked_dependency", "grant_expired", "grant_revoked",
+        "grant_paused", "clock_uncertain", "provider_contact_uncertain", "publication_uncertain",
+      ].includes(unit.errorCode)) throw journalError("Invalid closed error code", "scheduled_acquisition_journal_corrupt");
+      if (unit.retryNotBeforeUnix !== null) requireUnix(unit.retryNotBeforeUnix, "retryNotBeforeUnix");
+      for (const counter of [unit.httpAttempts, unit.oauthAttempts]) {
+        if (counter !== null && (!Number.isSafeInteger(counter) || counter < 0 || counter > 1_000_000)) {
+          throw journalError("Per-unit attempt count invalid", "scheduled_acquisition_journal_corrupt");
+        }
+      }
+      normalizeStateBinding(unit.initialStateBinding);
+      if (unit.finalStateBinding !== null) normalizeStateBinding(unit.finalStateBinding);
+      normalizeArtifactRefs(unit.evidenceRefs);
+      if (unit.providerContact === "zero_attested"
+        && (unit.httpAttempts !== 0 || unit.oauthAttempts !== 0)) {
+        throw journalError("Per-unit claimed zero lacks both counters", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.providerContact === "unknown"
+        && ((unit.httpAttempts !== null && unit.httpAttempts > 0)
+          || (unit.oauthAttempts !== null && unit.oauthAttempts > 0))) {
+        throw journalError("Unknown contact contradicts positive count", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.dispatch === "not_dispatched" && (unit.providerContact === "attempted"
+        || unit.httpAttempts > 0 || unit.oauthAttempts > 0)) {
+        throw journalError("Never-dispatched unit claims an attempted call", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.disposition === "selected_not_executed" && (
+        unit.dispatch !== "not_dispatched" || unit.errorCode !== null
+        || unit.retryNotBeforeUnix !== null || unit.finalStateBinding !== null)) {
+        throw journalError("Selected-but-unattempted record is invalid", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.disposition === "completed" && (
+        unit.dispatch !== "dispatched" || unit.providerContact !== "attempted"
+        || unit.publication !== "verified_published" || unit.finalStateBinding === null
+        || unit.errorCode !== null || unit.retryNotBeforeUnix !== null
+        || unit.evidenceRefs.length === 0
+        || canonicalJson(unit.initialStateBinding) === canonicalJson(unit.finalStateBinding)
+      )) throw journalError("Published unit claim is inconsistent", "scheduled_acquisition_journal_corrupt");
+      if (unit.disposition === "failed" && (
+        unit.dispatch !== "dispatched" || unit.providerContact === "unknown"
+        || unit.publication !== "not_published_attested" || unit.errorCode === null
+        || CLAIM_RECOVERY_ERRORS.has(unit.errorCode) || unit.finalStateBinding !== null
+      )) throw journalError("Failed unit claim lacks safe classification", "scheduled_acquisition_journal_corrupt");
+      if (unit.disposition === "uncertain" && (
+        unit.errorCode === null || unit.retryNotBeforeUnix !== null
+        || unit.publication === "verified_published" || unit.finalStateBinding !== null
+      )) throw journalError("Uncertain unit claims a safe result", "scheduled_acquisition_journal_corrupt");
+      if (unit.disposition === "blocked_pre_dispatch" && (
+        unit.dispatch !== "not_dispatched" || unit.providerContact === "attempted"
+        || unit.errorCode === null || unit.finalStateBinding !== null
+      )) throw journalError("Blocked pre-dispatch unit is inconsistent", "scheduled_acquisition_journal_corrupt");
+      if (unit.publication === "verified_published" && unit.disposition !== "completed") {
+        throw journalError("Untrusted publication claimed by wrong disposition", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.providerContact === "attempted" && unit.httpAttempts === 0 && unit.oauthAttempts === 0) {
+        throw journalError("Attempted contact has two exact zero counters", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.dispatch !== "not_dispatched" && (unit.providerContact === "unknown"
+        || unit.publication === "unknown") && unit.disposition !== "uncertain") {
+        throw journalError("Unknown dispatched contact/publication cannot be safely stopped", "scheduled_acquisition_journal_corrupt");
+      }
+      if (run.outcomeProvenance === "synthetic_offline" && (
+        unit.disposition === "completed" || unit.disposition === "failed"
+        || unit.providerContact !== "unknown" || unit.publication !== "unknown"
+        || unit.httpAttempts !== null || unit.oauthAttempts !== null)) {
+        throw journalError("Synthetic unit fabricates provider authority", "scheduled_acquisition_journal_corrupt");
+      }
+    }
+    if (run.outcomeProvenance !== "synthetic_offline" && run.uncertain !== true) {
+      throw journalError("Untrusted producer cannot clear recovery state", "scheduled_acquisition_journal_corrupt");
+    }
+  }
 }
 
 function validateReservedBudget(value) {

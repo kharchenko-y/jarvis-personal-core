@@ -522,45 +522,62 @@ test("provider-write model notification semantic-email and arbitrary-command hoo
   });
 });
 
-test("same-second competing completion before B single-flight excludes newly blocked unit",async(t)=>{
-  const outcomes=["authentication_required","permission_denied","rate_limited",
-    "transient_failure","unknown"];
-  for(const category of outcomes){
-    await withScheduler(t,async({journalPath,grant})=>{
-      const first=reconcileScheduledAcquisitionTick(reconcileArgs({
-        journalPath,grant,plan:candidatePlan({calendar:true}),runId:"phase-A"
+test("same-second completion cannot forge an auth park, but unresolved uncertainty blocks B", async (t) => {
+  for (const category of ["authentication_required", "permission_denied",
+    "rate_limited", "transient_failure", "unknown"]) {
+    await withScheduler(t, async ({ journalPath, grant }) => {
+      const first = reconcileScheduledAcquisitionTick(reconcileArgs({
+        journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "phase-A",
       }));
-      assert.equal(first.status,"admitted",category);
-      const original=fs.writeFileSync;
-      let injected=false;
-      fs.writeFileSync=function(target,...rest){
-        if(!injected && String(target).endsWith(".scheduler-lock")){
-          injected=true;
+      assert.equal(first.status, "admitted", category);
+      const original = fs.writeFileSync;
+      let injected = false;
+      fs.writeFileSync = function (target, ...rest) {
+        if (!injected && String(target).endsWith(".scheduler-lock")) {
+          injected = true;
           completeScheduledAcquisitionRun({
-            journalPath,grant,runId:"phase-A",outcomeCategory:category,
-            retryNotBeforeUnix:category==="rate_limited"?NOW+3600:null,
-            finalStateBinding:stateBinding(),nowUnix:NOW
+            journalPath, grant, runId: "phase-A", outcomeCategory: category,
+            retryNotBeforeUnix: category === "rate_limited" ? NOW + 3600 : null,
+            finalStateBinding: stateBinding(), nowUnix: NOW,
           });
           releaseScheduledAcquisitionSingleFlight(first.singleFlightLease);
         }
-        return original.call(this,target,...rest);
+        return original.call(this, target, ...rest);
       };
       let second;
-      try{second=reconcileScheduledAcquisitionTick(reconcileArgs({
-        journalPath,grant,plan:candidatePlan({calendar:true}),
-        runId:"phase-B",now:NOW,epoch:"epoch-2"
-      }));}finally{fs.writeFileSync=original;if(!injected)releaseIfAdmitted(first);}
-      assert.equal(injected,true,category);
-      assert.notEqual(second.status,"admitted",category);
-      assert.equal(second.invocationCapability,null,category);
-      assert.equal(second.providerCalls,0);
-      assert.equal(second.singleFlightLease,null);
-      const after=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes});
-      assert.equal(after.runs.length,1);
-      assert.equal(after.runs.some(run=>run.runId==="phase-B"),false);
-      assert.equal(fs.existsSync(journalPath+".scheduler-lock"),false);
-      if(category==="authentication_required") assert.equal(after.units["calendar:grouped"].authenticationRequired,true);
-      if(category==="permission_denied") assert.equal(after.units["calendar:grouped"].authorizationBlocked,true);
+      try {
+        second = reconcileScheduledAcquisitionTick(reconcileArgs({
+          journalPath, grant, plan: candidatePlan({ calendar: true }),
+          runId: "phase-B", now: NOW, epoch: "epoch-2",
+        }));
+      } finally {
+        fs.writeFileSync = original;
+        if (!injected) releaseIfAdmitted(first);
+      }
+      assert.equal(injected, true, category);
+      const after = readScheduledAcquisitionJournal({
+        journalPath, maxBytes: grant.journalPolicy.maxBytes,
+      });
+      assert.equal(after.runs.find(run => run.runId === "phase-A").outcomeProvenance,
+        "synthetic_offline");
+      assert.equal(after.units["calendar:grouped"].authenticationRequired, false);
+      assert.equal(after.units["calendar:grouped"].authorizationBlocked, false);
+      assert.equal(after.units["calendar:grouped"].rateLimitNotBeforeUnix, null);
+      if (category === "unknown") {
+        assert.equal(second.status, "recovery_required");
+        assert.equal(second.invocationCapability, null);
+        assert.equal(second.singleFlightLease, null);
+        assert.equal(after.runs.length, 1);
+        assert.equal(after.units["calendar:grouped"].recoveryRequired, true);
+      } else {
+        assert.equal(second.status, "admitted",
+          "a mere synthetic label may not manufacture source park authority");
+        assert.equal(after.runs.length, 2);
+        assert.equal(after.runs.find(run => run.runId === "phase-B").state, "reserved");
+        assert.equal(after.budgetWindow.unitAttempts["calendar:grouped"], 2);
+        releaseIfAdmitted(second);
+      }
+      assert.equal(fs.existsSync(journalPath + ".scheduler-lock"), false);
     });
   }
 });

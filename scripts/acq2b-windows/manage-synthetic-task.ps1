@@ -250,7 +250,7 @@ function Acquire-SyntheticTeardownGate {
     return $gate
 }
 
-# Closed nested v2 journal verification, before ANY fixture/task write.
+# Closed nested v3 journal verification, before ANY fixture/task write.
 $C0Units = @('moodle:capabilities','moodle:courses','moodle:assignments','moodle:submissions',
     'moodle:quizzes','moodle:activityCompletion','moodle:announcements',
     'moodle:courseUpdates','calendar:grouped','gmail:health_receipts')
@@ -341,7 +341,8 @@ function Assert-C0NestedJournal($j) {
     foreach($run in $j.runs) {
         Assert-C0Object $run @('runId','runtimeEpoch','state','unitIds','candidatePlanDigest',
             'effectivePlanDigest','initialStateBinding','reservedAtUnix','startedAtUnix',
-            'completedAtUnix','outcomeCategory','finalStateBinding','reservedBudget','artifactRefs','uncertain')
+            'completedAtUnix','outcomeCategory','finalStateBinding','reservedBudget','artifactRefs','uncertain',
+            'unitOutcomes','outcomeProvenance')
         Assert-C0Pattern $run.runId '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
         Assert-C0Pattern $run.runtimeEpoch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$'
         if (-not $runIds.Add($run.runId)) { throw 'acq2b_journal_nested_value_invalid' }
@@ -376,6 +377,46 @@ function Assert-C0NestedJournal($j) {
             $expected = if ($selected.Contains($id)) { 1 } else { 0 }
             if ($run.reservedBudget.unitAttempts.PSObject.Properties[$id].Value -ne $expected) {
                 throw 'acq2b_journal_nested_value_invalid'
+            }
+        }
+        # v3 does not accept synthetic claims as provider evidence.
+        if ($run.unitOutcomes -isnot [array] -or $run.unitOutcomes.Count -ne $run.unitIds.Count -or
+            $run.outcomeProvenance -cne 'synthetic_offline') { throw 'acq2b_journal_nested_shape_invalid' }
+        $expected = @($C0Units | Where-Object { $selected.Contains($_) })
+        if ([string]::Join('|', @($run.unitIds)) -cne [string]::Join('|', $expected)) {
+            throw 'acq2b_journal_nested_value_invalid'
+        }
+        for ($index=0; $index -lt $run.unitOutcomes.Count; $index++) {
+            $u = $run.unitOutcomes[$index]
+            Assert-C0Object $u @('unitId','disposition','dispatch','providerContact','publication',
+                'errorCode','retryNotBeforeUnix','httpAttempts','oauthAttempts','evidenceRefs',
+                'initialStateBinding','finalStateBinding')
+            if ($u.unitId -cne $run.unitIds[$index] -or
+                @('selected_not_executed','blocked_pre_dispatch') -cnotcontains $u.disposition -or
+                $u.dispatch -cne 'not_dispatched' -or $u.providerContact -cne 'unknown' -or
+                $u.publication -cne 'unknown' -or $null -ne $u.retryNotBeforeUnix -or
+                $null -ne $u.httpAttempts -or $null -ne $u.oauthAttempts -or
+                $null -ne $u.finalStateBinding) { throw 'acq2b_journal_nested_value_invalid' }
+            Assert-C0Binding $u.initialStateBinding
+            if ($u.initialStateBinding.replayDigest -cne $run.initialStateBinding.replayDigest -or
+                $u.initialStateBinding.durableFingerprint -cne $run.initialStateBinding.durableFingerprint) {
+                throw 'acq2b_journal_nested_value_invalid'
+            }
+            if ($u.disposition -ceq 'selected_not_executed' -and $null -ne $u.errorCode) {
+                throw 'acq2b_journal_nested_value_invalid'
+            }
+            if ($u.disposition -ceq 'blocked_pre_dispatch' -and
+                @('transient_failure','rate_limited','authentication_required','permission_denied',
+                'malformed_result','replay_integrity_failure','blocked_dependency') -cnotcontains $u.errorCode) {
+                throw 'acq2b_journal_nested_value_invalid'
+            }
+            if ($u.evidenceRefs -isnot [array] -or $u.evidenceRefs.Count -gt 16) {
+                throw 'acq2b_journal_nested_shape_invalid'
+            }
+            $seenEvidence = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($ref in $u.evidenceRefs) {
+                Assert-C0Pattern $ref '^sha256:[a-f0-9]{64}$'
+                if (-not $seenEvidence.Add($ref)) { throw 'acq2b_journal_nested_value_invalid' }
             }
         }
         if ($run.artifactRefs -isnot [array] -or $run.artifactRefs.Count -gt 16) {
@@ -427,7 +468,7 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
             # A legacy v1 budget may have forgotten charges. NEVER accept it
             # for mutating Remove/migration; only fresh v2 synthetic evidence
             # is eligible for hosted fixture lifecycle teardown.
-            if ($journal.version -cne 'scheduled-acquisition-journal-v2' -or
+            if ($journal.version -cne 'scheduled-acquisition-journal-v3' -or
                 $journal.installationId -cne 'acq2b.synthetic.local' -or
                 $journal.databaseIdentity -cne 'acq2b.disposable.synthetic' -or
                 $journal.policyIdentity -cne 'scheduled-acquisition-policy-v1') {
