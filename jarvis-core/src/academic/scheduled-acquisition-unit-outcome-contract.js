@@ -51,6 +51,10 @@ const CONTACT = new Set(SCHEDULED_ACQUISITION_UNIT_CONTACT_STATES);
 const PUBLICATION = new Set(SCHEDULED_ACQUISITION_UNIT_PUBLICATION_STATES);
 const CYCLES = new Set(SCHEDULED_ACQUISITION_CYCLE_STATES);
 const ERRORS = new Set(SCHEDULED_ACQUISITION_UNIT_ERROR_CODES);
+const RECOVERY_ONLY_ERRORS = new Set([
+  "provider_contact_uncertain", "publication_uncertain", "clock_uncertain",
+  "recovery_required",
+]);
 
 export class ScheduledAcquisitionUnitOutcomeContractError extends Error {
   constructor() {
@@ -138,9 +142,11 @@ function normalizedUnit(value) {
   if (providerContact === "zero_attested" &&
     (httpAttempts !== 0 || oauthAttempts !== 0)) invalid();
   if (providerContact === "attempted" && httpAttempts === 0 && oauthAttempts === 0) invalid();
-  if (providerContact === "unknown" && (httpAttempts !== null || oauthAttempts !== null)
-    && (httpAttempts !== 0 || oauthAttempts !== 0)) {
-    // Positive actual count proves some contact; "unknown" is not a substitute.
+  if (providerContact === "unknown" &&
+    ((httpAttempts !== null && httpAttempts > 0) ||
+      (oauthAttempts !== null && oauthAttempts > 0))) {
+    // Independent nullable counters: 0/null and null/0 are legitimate
+    // partial observations. Positive reported contact contradicts unknown.
     invalid();
   }
   if (dispatch === "not_dispatched" && (
@@ -166,8 +172,23 @@ function normalizedUnit(value) {
     || errorCode !== null || retryNotBeforeUnix !== null)) invalid();
   if (disposition === "blocked_pre_dispatch" && (
     dispatch !== "not_dispatched" || providerContact === "attempted")) invalid();
-  if (disposition === "failed" && dispatch === "not_dispatched") invalid();
-  if (disposition === "uncertain" && errorCode === null) invalid();
+  // No ordinary safe failure can conceal ambiguous *dispatched* contact or
+  // publication. Unknown observations need an explicitly uncertain unit and
+  // cycle-level recovery_required; never route them to stopped/backoff.
+  // Never-dispatched selected units may still report unknown measurements:
+  // a reservation is not proof of a provider attempt or publication.
+  if (dispatch !== "not_dispatched" &&
+    (providerContact === "unknown" || publication === "unknown") &&
+    disposition !== "uncertain") invalid();
+  if (disposition === "failed" && (
+    dispatch !== "dispatched" ||
+    providerContact === "unknown" ||
+    publication !== "not_published_attested" ||
+    RECOVERY_ONLY_ERRORS.has(errorCode)
+  )) invalid();
+  if (disposition === "uncertain" && (
+    errorCode === null || retryNotBeforeUnix !== null
+  )) invalid();
 
   return {
     unitId: value.unitId, disposition, dispatch, providerContact, publication,
