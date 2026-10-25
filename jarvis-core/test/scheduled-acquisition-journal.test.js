@@ -504,6 +504,12 @@ test("essential uncertain proof wins count capacity and overflow fails before du
         journalPath,grant,recoveryKind:"uncertain_run_reconciled",
         runIds:["uncertain-"+i],nowUnix:at+1
       }));
+      // Reviewable recovery may reopen eligibility, never erase the
+      // protected uncertain run's evidence or its conservative budget.
+      recordScheduledAcquisitionRecovery(recoveryArgs({
+        journalPath,grant,recoveryKind:"world_state_recovered",
+        unitIds:[UNIT],nowUnix:at+1
+      }));
     }
     reserve(journalPath,grant,"ordinary",NOW+30);
     completeScheduledAcquisitionRun({
@@ -548,6 +554,10 @@ test("byte capacity fails atomically instead of deleting uncertain records",asyn
       recordScheduledAcquisitionRecovery(recoveryArgs({
         journalPath,grant,recoveryKind:"uncertain_run_reconciled",
         runIds:["byte-"+i],nowUnix:NOW+i*2+1
+      }));
+      recordScheduledAcquisitionRecovery(recoveryArgs({
+        journalPath,grant,recoveryKind:"world_state_recovered",
+        unitIds:[UNIT],nowUnix:NOW+i*2+1
       }));
       count++;
     }
