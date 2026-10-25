@@ -606,10 +606,14 @@ export function completeScheduledAcquisitionRun({
     // update the provider's lastOutcome, its auth park, retry schedule or
     // budget. Preserve an explicit recovery block instead.
     if (run.uncertain) {
+      // Cycle-level uncertainty blocks ALL reserved/selected units from a
+      // later dispatch until explicit reviewed recovery. It must NOT stamp
+      // a never-dispatched unit with a fabricated failed/completed timestamp.
       for (const unit of diagnostic.units) {
-        if (unit.disposition === "uncertain" || !synthetic) {
-          const state = next.units[unit.unitId];
-          state.recoveryRequired = true;
+        const state = next.units[unit.unitId];
+        state.recoveryRequired = true;
+        if (unit.disposition !== "selected_not_executed"
+          && unit.disposition !== "blocked_pre_dispatch") {
           state.lastOutcome = "recovery_required";
           state.lastCompletedAtUnix = nowUnix;
         }
