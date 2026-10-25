@@ -558,7 +558,8 @@ test("same-second completion cannot forge an auth park, but unresolved uncertain
       const after = readScheduledAcquisitionJournal({
         journalPath, maxBytes: grant.journalPolicy.maxBytes,
       });
-      assert.equal(after.runs[0].outcomeProvenance, "synthetic_offline");
+      assert.equal(after.runs.find(run => run.runId === "phase-A").outcomeProvenance,
+        "synthetic_offline");
       assert.equal(after.units["calendar:grouped"].authenticationRequired, false);
       assert.equal(after.units["calendar:grouped"].authorizationBlocked, false);
       assert.equal(after.units["calendar:grouped"].rateLimitNotBeforeUnix, null);
