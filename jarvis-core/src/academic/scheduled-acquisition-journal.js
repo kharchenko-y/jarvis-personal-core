@@ -897,14 +897,26 @@ function assertTerminalHeadroom(journal, maxBytes) {
   run.state = "completed";
   run.startedAtUnix = run.reservedAtUnix;
   run.completedAtUnix = run.reservedAtUnix;
-  run.outcomeCategory = "recovery_required";
+  run.outcomeCategory = "replay_integrity_failure";
   run.finalStateBinding = { replayDigest: "a".repeat(64), durableFingerprint: "b".repeat(64) };
   run.artifactRefs = Array.from({ length: 16 }, (_, i) => "sha256:" + i.toString(16).padStart(64, "0"));
   run.uncertain = true;
   run.outcomeProvenance = "recovery_recorded";
-  run.unitOutcomes = run.unitIds.map((unitId, index) => ({
-    ...syntheticOfflineUnitOutcomes(run, "recovery_required")[index],
+  // Deliberately over-approximate each terminal per-unit field independent
+  // of valid cross-field combinations: an untrusted diagnostic cannot exceed
+  // this byte envelope AFTER the reservation has already charged budgets.
+  run.unitOutcomes = run.unitIds.map((unitId) => ({
+    unitId,
+    disposition: "selected_not_executed",
+    dispatch: "not_dispatched",
+    providerContact: "zero_attested",
+    publication: "not_published_attested",
+    errorCode: "provider_contact_uncertain",
+    retryNotBeforeUnix: Number.MAX_SAFE_INTEGER,
+    httpAttempts: 1_000_000, oauthAttempts: 1_000_000,
     evidenceRefs: Array.from({ length: 16 }, (_, i) => "sha256:" + i.toString(16).padStart(64, "0")),
+    initialStateBinding: run.initialStateBinding,
+    finalStateBinding: { replayDigest: "a".repeat(64), durableFingerprint: "b".repeat(64) },
   }));
   for (const unitId of run.unitIds) {
     const unit = probe.units[unitId];
@@ -1099,6 +1111,36 @@ function validateRun(run) {
         unit.dispatch !== "not_dispatched" || unit.errorCode !== null
         || unit.retryNotBeforeUnix !== null || unit.finalStateBinding !== null)) {
         throw journalError("Selected-but-unattempted record is invalid", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.disposition === "completed" && (
+        unit.dispatch !== "dispatched" || unit.providerContact !== "attempted"
+        || unit.publication !== "verified_published" || unit.finalStateBinding === null
+        || unit.errorCode !== null || unit.retryNotBeforeUnix !== null
+        || unit.evidenceRefs.length === 0
+        || canonicalJson(unit.initialStateBinding) === canonicalJson(unit.finalStateBinding)
+      )) throw journalError("Published unit claim is inconsistent", "scheduled_acquisition_journal_corrupt");
+      if (unit.disposition === "failed" && (
+        unit.dispatch !== "dispatched" || unit.providerContact === "unknown"
+        || unit.publication !== "not_published_attested" || unit.errorCode === null
+        || CLAIM_RECOVERY_ERRORS.has(unit.errorCode) || unit.finalStateBinding !== null
+      )) throw journalError("Failed unit claim lacks safe classification", "scheduled_acquisition_journal_corrupt");
+      if (unit.disposition === "uncertain" && (
+        unit.errorCode === null || unit.retryNotBeforeUnix !== null
+        || unit.publication === "verified_published" || unit.finalStateBinding !== null
+      )) throw journalError("Uncertain unit claims a safe result", "scheduled_acquisition_journal_corrupt");
+      if (unit.disposition === "blocked_pre_dispatch" && (
+        unit.dispatch !== "not_dispatched" || unit.providerContact === "attempted"
+        || unit.errorCode === null || unit.finalStateBinding !== null
+      )) throw journalError("Blocked pre-dispatch unit is inconsistent", "scheduled_acquisition_journal_corrupt");
+      if (unit.publication === "verified_published" && unit.disposition !== "completed") {
+        throw journalError("Untrusted publication claimed by wrong disposition", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.providerContact === "attempted" && unit.httpAttempts === 0 && unit.oauthAttempts === 0) {
+        throw journalError("Attempted contact has two exact zero counters", "scheduled_acquisition_journal_corrupt");
+      }
+      if (unit.dispatch !== "not_dispatched" && (unit.providerContact === "unknown"
+        || unit.publication === "unknown") && unit.disposition !== "uncertain") {
+        throw journalError("Unknown dispatched contact/publication cannot be safely stopped", "scheduled_acquisition_journal_corrupt");
       }
       if (run.outcomeProvenance === "synthetic_offline" && (
         unit.disposition === "completed" || unit.disposition === "failed"
