@@ -172,6 +172,7 @@ function runnerArgs({ journalPath, recurringGrant, reconciliation, now = NOW, ex
     monotonicNowMs: 10_001,
     // Injected completion clock is sampled inside runner only after await.
     completionNowUnix: () => now,
+    completionMonotonicNowMs: () => 10_001,
     completionRuntimeEpoch: () => reconciliation.invocationCapability.runtimeEpoch,
     executeSyntheticCycle: executor,
   };
@@ -254,6 +255,78 @@ test("one admitted reconciliation dispatches exactly one synthetic cycle with ze
     assert.equal(result.providerCalls, 0);
     assert.equal(result.oauthCalls, 0);
   });
+});
+
+test("F5 samples completion only after awaited executor; delayed 120s terminal UTC anchors charged window", async (t) => {
+  await withFixture(t, async ({ journalPath, recurringGrant }) => {
+    const admission = reconcile({ journalPath, recurringGrant, runId: "delayed-120s" });
+    let completionUtc = NOW;
+    let completionMono = 10_001;
+    let samples = 0;
+    const result = await runScheduledAcquisitionOneCycle({
+      ...runnerArgs({
+        journalPath, recurringGrant, reconciliation: admission,
+        executor: async () => {
+          completionUtc = NOW + 120;
+          completionMono += 120_000;
+          return failedOutcome("rate_limited", NOW + 120 + 3_600);
+        },
+      }),
+      completionNowUnix: () => { samples++; return completionUtc; },
+      completionMonotonicNowMs: () => completionMono,
+    });
+    assert.equal(samples, 1);
+    assert.equal(result.completionNowUnix, NOW + 120);
+    assert.equal(result.outcomeCategory, "rate_limited");
+    assert.equal(result.providerCalls, 0);
+    const journal = readScheduledAcquisitionJournal({
+      journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes,
+    });
+    assert.equal(journal.runs.at(-1).completedAtUnix, NOW + 120);
+    assert.equal(journal.budgetWindow.lastChargeAtUnix, NOW + 120);
+    assert.equal(journal.units[UNIT].rateLimitNotBeforeUnix, null);
+    assert.equal(journal.runs.at(-1).unitOutcomes[0].publication, "unknown");
+    assert.equal(journal.runs.at(-1).outcomeProvenance, "synthetic_offline");
+    assert.equal(result.leaseReleased, true);
+  });
+});
+
+test("F5 ±3600s wall jumps, reversed monotonic, new epoch and grant expiry retain charged started run", async (t) => {
+  for (const [label, endUnix, endMono, epoch] of [
+    ["backward", NOW - 3600, 11_001, "epoch-1"],
+    ["forward", NOW + 3600, 11_001, "epoch-1"],
+    ["reverse-mono", NOW, 10_000, "epoch-1"],
+    ["epoch-changed", NOW, 10_001, "epoch-foreign"],
+    ["expired", NOW + 86_400, 10_001 + 86_400_000, "epoch-1"],
+  ]) {
+    await withFixture(t, async ({ journalPath, recurringGrant }) => {
+      const id = "unsafe-" + label;
+      const admission = reconcile({ journalPath, recurringGrant, runId: id });
+      const result = await runScheduledAcquisitionOneCycle({
+        ...runnerArgs({
+          journalPath, recurringGrant, reconciliation: admission,
+          executor: async () => failedOutcome("transient_failure"),
+        }),
+        completionNowUnix: () => endUnix,
+        completionMonotonicNowMs: () => endMono,
+        completionRuntimeEpoch: () => epoch,
+      });
+      assert.equal(result.status, "recovery_required", label);
+      assert.equal(result.reason, "scheduler_clock_uncertain", label);
+      assert.equal(result.leaseReleased, false);
+      const journal = readScheduledAcquisitionJournal({
+        journalPath, maxBytes: recurringGrant.journalPolicy.maxBytes,
+      });
+      assert.equal(journal.runs.at(-1).state, "started");
+      assert.equal(journal.runs.at(-1).unitOutcomes.length, 0);
+      assert.equal(journal.runs.at(-1).completedAtUnix, null);
+      assert.equal(journal.budgetWindow.attempts, 1);
+      assert.equal(journal.budgetWindow.httpAttempts, 2);
+      assert.equal(journal.budgetWindow.oauthAttempts, 1);
+      assert.equal(journal.budgetWindow.runtimeMs, 5000);
+      assert.equal(fs.existsSync(journalPath + ".scheduler-lock"), true);
+    });
+  }
 });
 
 test("consumed invocation capability cannot be replayed", async (t) => {
