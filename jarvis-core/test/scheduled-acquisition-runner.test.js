@@ -35,7 +35,7 @@ const NEXT_REPLAY = "c".repeat(64);
 const NEXT_DURABLE = "d".repeat(64);
 const UNIT = "calendar:grouped";
 
-function grant() {
+function grant({ runtimeLimitMs = 5_000 } = {}) {
   const descriptor = scheduledAcquisitionUnitDescriptor(UNIT);
   return createScheduledAcquisitionGrant({
     installationId: "install.local",
@@ -58,14 +58,14 @@ function grant() {
     paused: false,
     revoked: false,
     unitBudgets: {
-      [UNIT]: { attemptLimit: 8, httpAttemptLimit: 2, oauthAttemptLimit: 1, runtimeMsLimit: 5_000 },
+      [UNIT]: { attemptLimit: 8, httpAttemptLimit: 2, oauthAttemptLimit: 1, runtimeMsLimit: runtimeLimitMs },
     },
     rollingBudget: {
       windowSeconds: 86_400,
       attemptLimit: 16,
       httpAttemptLimit: 32,
       oauthAttemptLimit: 16,
-      runtimeMsLimit: 80_000,
+      runtimeMsLimit: Math.max(80_000, runtimeLimitMs * 4),
     },
     journalPolicy: { maxBytes: 1_048_576, maxRuns: 32, maxNoopReceipts: 8 },
   });
@@ -119,11 +119,11 @@ function safety() {
   };
 }
 
-async function withFixture(t, fn) {
+async function withFixture(t, fn, grantOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-acq2a-runner-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const journalPath = path.join(dir, "scheduler-journal.json");
-  const recurringGrant = grant();
+  const recurringGrant = grant(grantOptions);
   initializeScheduledAcquisitionReconciliationJournal({
     journalPath,
     grant: recurringGrant,
@@ -288,7 +288,7 @@ test("F5 samples completion only after awaited executor; delayed 120s terminal U
     assert.equal(journal.runs.at(-1).unitOutcomes[0].publication, "unknown");
     assert.equal(journal.runs.at(-1).outcomeProvenance, "synthetic_offline");
     assert.equal(result.leaseReleased, true);
-  });
+  }, { runtimeLimitMs: 180_000 });
 });
 
 test("F5 ±3600s wall jumps, reversed monotonic, new epoch and grant expiry retain charged started run", async (t) => {
