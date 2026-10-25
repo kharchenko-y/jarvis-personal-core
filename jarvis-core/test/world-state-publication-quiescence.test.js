@@ -61,14 +61,15 @@ test("existing reader prevents publication until deterministic bounded refusal w
   leaseRecord.acquiredAtUnix = 0;
   fs.writeFileSync(leasePath, `${JSON.stringify(leaseRecord)}\n`);
 
-  let clock = 0;
+  let monotonic = 0;
   await assert.rejects(
     establishWorldStatePublicationBarrier({
       dbPath: fixture.dbPath,
       ownerProof: owner.ownerProof,
-        maxWaitMs: 5_000,
-      nowMs: () => clock,
-      wait: async (milliseconds) => { clock += milliseconds; },
+      maxWaitMs: 5_000,
+      nowMs: () => 1_800_000_000_000,
+      monotonicNowMs: () => monotonic,
+      wait: async (milliseconds) => { monotonic += milliseconds; },
     }),
     { code: "publication_quiescence_unavailable" },
   );
@@ -84,6 +85,171 @@ test("existing reader prevents publication until deterministic bounded refusal w
     finalReplayDigest: fixture.digest,
     maxWaitMs: 0,
   });
+});
+
+test("F9 publication barrier times out at the monotonic deadline under either one-hour UTC jump", async (t) => {
+  for (const direction of [-1, 1]) {
+    const fixture = createFixture(t, "pub-wall-jump-" + direction);
+    const owner = await own(fixture, 201);
+    const reader = openReadOnlyStore(fixture.dbPath);
+    const barrierPath = fixture.dbPath + ".acq-access/publication.json";
+    const initialUtcMs = 1_800_000_000_000;
+    let wall = initialUtcMs;
+    let monotonic = 400;
+    let waits = 0;
+    await assert.rejects(establishWorldStatePublicationBarrier({
+      dbPath: fixture.dbPath,
+      ownerProof: owner.ownerProof,
+      maxWaitMs: 75,
+      nowMs: () => wall,
+      monotonicNowMs: () => monotonic,
+      wait: async (duration) => {
+        waits += 1;
+        const record = JSON.parse(fs.readFileSync(barrierPath, "utf8"));
+        assert.equal(record.createdAtUnix, initialUtcMs / 1_000);
+        assert.equal(record.state, "acquiring");
+        assert.equal(record.ownerId, owner.ownerId);
+        if (waits === 1) wall += direction * 3_600_000;
+        monotonic += duration;
+      },
+    }), { code: "publication_quiescence_unavailable" });
+    assert.equal(waits, 3, "three 25ms monotonic waits must be sufficient");
+    assert.equal(monotonic, 475);
+    assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+    assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, owner.ownerId);
+    assert.deepEqual(inspectWorldStateAccess(fixture.dbPath).leases.map(x => x.kind), ["read"]);
+    assert.equal(reader.integrityCheck(), "ok", "publication must never force-close reader");
+    reader.close();
+    await releaseWorldStateOwnership({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      finalReplayDigest: fixture.digest, maxWaitMs: 0,
+    });
+  }
+});
+
+test("F9 publication barrier fails closed on bad or reversed monotonic observations", async (t) => {
+  for (const [label, samples] of [
+    ["reverse", [500, 499]],
+    ["nan", [500, NaN]],
+    ["infinity", [500, Infinity]],
+    ["negative", [500, -1]],
+    ["string", [500, "501"]],
+  ]) {
+    const fixture = createFixture(t, "pub-invalid-" + label);
+    const owner = await own(fixture, 202);
+    let index = 0;
+    await assert.rejects(establishWorldStatePublicationBarrier({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof, maxWaitMs: 50,
+      nowMs: () => 1_800_000_000_000,
+      monotonicNowMs: () => samples[Math.min(index++, samples.length - 1)],
+      wait: async () => { throw new Error("unexpected wait"); },
+    }), { code: "invalid_publication_wait" });
+    assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+    assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, owner.ownerId);
+    await releaseWorldStateOwnership({
+      dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+      finalReplayDigest: fixture.digest, maxWaitMs: 0,
+    });
+  }
+});
+
+test("F9 publication barrier rejects invalid injector and nonadvancing fake clocks without loops", async (t) => {
+  const fixture = createFixture(t, "pub-stall");
+  const owner = await own(fixture, 203);
+  await assert.rejects(establishWorldStatePublicationBarrier({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    monotonicNowMs: 123, maxWaitMs: 50,
+  }), { code: "invalid_publication_wait" });
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+
+  const reader = openReadOnlyStore(fixture.dbPath);
+  let waits = 0;
+  await assert.rejects(establishWorldStatePublicationBarrier({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    monotonicNowMs: () => 100, nowMs: () => 1_800_000_000_000,
+    maxWaitMs: 50, wait: async () => { waits += 1; },
+  }), { code: "invalid_publication_wait" });
+  assert.equal(waits, 1, "frozen monotonic clock must not spin");
+  assert.equal(reader.integrityCheck(), "ok");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  reader.close();
+  await releaseWorldStateOwnership({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest, maxWaitMs: 0,
+  });
+});
+
+test("F9 publication equality expires even when blocked reader exits at deadline", async (t) => {
+  const fixture = createFixture(t, "pub-equality");
+  const owner = await own(fixture, 204);
+  const reader = openReadOnlyStore(fixture.dbPath);
+  let monotonic = 1_000;
+  let waits = 0;
+  await assert.rejects(establishWorldStatePublicationBarrier({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    maxWaitMs: 25, monotonicNowMs: () => monotonic,
+    nowMs: () => 1_800_000_000_000,
+    wait: async (ms) => { waits++; monotonic += ms; reader.close(); },
+  }), { code: "publication_quiescence_unavailable" });
+  assert.equal(waits, 1);
+  assert.equal(monotonic, 1_025);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication, null);
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).leases.length, 0);
+  await releaseWorldStateOwnership({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest, maxWaitMs: 0,
+  });
+});
+
+test("F9 publication success records separate fresh durable UTC timestamps, never monotonic ticks", async (t) => {
+  const fixture = createFixture(t, "pub-fresh-utc");
+  const owner = await own(fixture, 205);
+  const wallSamples = [1_800_000_010_000, 1_800_000_012_000];
+  let wallCalls = 0;
+  const barrier = await establishWorldStatePublicationBarrier({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof, maxWaitMs: 0,
+    nowMs: () => wallSamples[wallCalls++],
+    monotonicNowMs: () => 17,
+    wait: async () => { throw new Error("maxWait=0 must not wait without leases"); },
+  });
+  const record = JSON.parse(fs.readFileSync(fixture.dbPath + ".acq-access/publication.json", "utf8"));
+  assert.equal(wallCalls, 2);
+  assert.equal(record.createdAtUnix, wallSamples[0] / 1_000);
+  assert.equal(record.readyAtUnix, wallSamples[1] / 1_000);
+  assert.equal(record.verifiedReplayDigest, fixture.digest);
+  assert.notEqual(record.readyAtUnix, 17);
+  assert.equal(record.state, "ready");
+  await abortWorldStatePublication({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof, publicationBarrierId: barrier.barrierId,
+  });
+  await releaseWorldStateOwnership({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    finalReplayDigest: fixture.digest, maxWaitMs: 0,
+  });
+});
+
+test("F9 publication cannot clean up a foreign changed barrier after clock fault", async (t) => {
+  const fixture = createFixture(t, "pub-foreign-barrier");
+  const owner = await own(fixture, 206);
+  const reader = openReadOnlyStore(fixture.dbPath);
+  const barrierPath = fixture.dbPath + ".acq-access/publication.json";
+  let monotonic = 500;
+  await assert.rejects(establishWorldStatePublicationBarrier({
+    dbPath: fixture.dbPath, ownerProof: owner.ownerProof,
+    maxWaitMs: 25, nowMs: () => 1_800_000_000_000,
+    monotonicNowMs: () => monotonic,
+    wait: async (ms) => {
+      const existing = JSON.parse(fs.readFileSync(barrierPath, "utf8"));
+      existing.barrierId = "00000000-0000-4000-8000-000000000000";
+      fs.writeFileSync(barrierPath, JSON.stringify(existing) + "\n");
+      monotonic -= ms;
+    },
+  }), { code: "recovery_required" });
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).publication.barrierId,
+    "00000000-0000-4000-8000-000000000000");
+  assert.equal(inspectWorldStateAccess(fixture.dbPath).owner.ownerId, owner.ownerId);
+  assert.equal(reader.integrityCheck(), "ok");
+  reader.close();
 });
 
 test("verified publication advances owned generation before barrier release", async (t) => {
