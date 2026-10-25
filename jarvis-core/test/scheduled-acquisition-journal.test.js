@@ -208,10 +208,45 @@ test("v3 multi-unit claims are canonical and never trusted publication/auth auth
       assert.equal(journal.units[id].nextAttemptNotBeforeUnix, null);
       assert.equal(journal.budgetWindow.unitAttempts[id], 1);
     }
+    assert.equal(journal.units["gmail:health_receipts"].lastOutcome, null,
+      "global recovery must not label selected-but-never-dispatched unit failed");
+    assert.equal(journal.units["gmail:health_receipts"].lastCompletedAtUnix, null,
+      "never-dispatched unit cannot acquire a synthetic completion timestamp");
+    assert.equal(journal.units["calendar:grouped"].lastOutcome, "recovery_required");
     assert.equal(journal.budgetWindow.attempts, 3);
     assert.equal(journal.budgetWindow.httpAttempts, 6);
     assert.equal(journal.budgetWindow.oauthAttempts, 3);
     assert.equal(journal.budgetWindow.lastChargeAtUnix, NOW + 120);
+  }, grant);
+});
+
+test("global synthetic unknown blocks all selected units without manufacturing failures", async (t) => {
+  const selected = [UNIT, SECOND_UNIT];
+  const grant = makeGrant({ admittedUnits: selected });
+  await withJournal(t, async ({ journalPath }) => {
+    reserve(journalPath, grant, "synthetic-unknown", NOW, selected);
+    completeScheduledAcquisitionRun({
+      journalPath, grant, runId: "synthetic-unknown", outcomeCategory: "unknown",
+      finalStateBinding: stateBinding(), nowUnix: NOW + 1,
+    });
+    const journal = readScheduledAcquisitionJournal({
+      journalPath, maxBytes: grant.journalPolicy.maxBytes,
+    });
+    assert.equal(journal.runs[0].uncertain, true);
+    assert.deepEqual(journal.runs[0].unitOutcomes.map(x => x.disposition),
+      ["uncertain", "selected_not_executed"]);
+    for (const unitId of selected) {
+      assert.equal(journal.units[unitId].recoveryRequired, true);
+      assert.equal(inspectScheduledAcquisitionUnitState({
+        journal, unitId, nowUnix: NOW + 1,
+      }).disposition, "recovery_required");
+    }
+    assert.equal(journal.units[SECOND_UNIT].lastOutcome, null);
+    assert.equal(journal.units[SECOND_UNIT].lastCompletedAtUnix, null);
+    assert.equal(journal.units[SECOND_UNIT].authenticationRequired, false);
+    assert.equal(journal.budgetWindow.attempts, 2);
+    assert.equal(journal.budgetWindow.httpAttempts, 4);
+    assert.equal(journal.budgetWindow.oauthAttempts, 2);
   }, grant);
 });
 
