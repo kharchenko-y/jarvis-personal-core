@@ -573,7 +573,7 @@ test("same-second completion cannot forge an auth park, but unresolved uncertain
         assert.equal(second.status, "admitted",
           "a mere synthetic label may not manufacture source park authority");
         assert.equal(after.runs.length, 2);
-        assert.equal(after.runs[1].state, "reserved");
+        assert.equal(after.runs.find(run => run.runId === "phase-B").state, "reserved");
         assert.equal(after.budgetWindow.unitAttempts["calendar:grouped"], 2);
         releaseIfAdmitted(second);
       }
