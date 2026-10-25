@@ -366,7 +366,7 @@ test("untrusted synthetic rate-limit does not create provider backoff or a verif
     }));
     const next = reconcile({ journalPath, recurringGrant, runId: "run-next", now: NOW + 3600, epoch: "epoch-2" });
     const calendar = next.effectivePlan.units.find((entry) => entry.unitId === UNIT);
-    assert.equal(calendar.disposition, "selected",
+    assert.equal(calendar.disposition, "due",
       "synthetic failure cannot fabricate a provider rate-limit park");
     assert.equal(calendar.nextEligibleAtUnix, null);
     assert.ok(next.invocationCapability, "budget remains charged but provider park is not minted");
