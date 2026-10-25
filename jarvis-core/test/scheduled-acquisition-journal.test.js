@@ -692,6 +692,10 @@ test("essential uncertain proof wins count capacity and overflow fails before du
       journalPath,grant,recoveryKind:"uncertain_run_reconciled",
       runIds:["sixteenth-protected"],nowUnix:NOW+32
     }));
+    recordScheduledAcquisitionRecovery(recoveryArgs({
+      journalPath,grant,recoveryKind:"world_state_recovered",
+      unitIds:[UNIT],nowUnix:NOW+32
+    }));
     const bytes=fs.readFileSync(journalPath);
     assert.throws(()=>reserve(journalPath,grant,"denied-17",NOW+33),
       error=>error.code==="scheduler_journal_capacity_exhausted");
