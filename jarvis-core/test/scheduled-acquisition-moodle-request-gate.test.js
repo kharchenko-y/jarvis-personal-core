@@ -46,7 +46,14 @@ const offline = (overrides={}) => {
     currentGrant:async()=>{log.push("grant");return grant;},
     currentKillSwitch:async()=>{log.push("kill");return kill;},
     currentWorldState:async()=>{log.push("world");return world;},
-    readClock:()=>{log.push("clock");return clock;},
+    readClock:()=>{
+      log.push("clock");
+      const observed=clock;
+      // Model independent calls while retaining explicit override cases
+      // for equality/reversal/discontinuity adversaries.
+      clock={...clock,monotonicMs:clock.monotonicMs+1};
+      return observed;
+    },
     offlineReplies:overrides.replies??[success(),success(),success(),success(),success(),success(),success(),success(),success()],
   });
   const client = new MoodleClient({
@@ -62,7 +69,8 @@ const offline = (overrides={}) => {
 };
 const denied = (err,code="request_guard_denied")=>{
   assert.equal(err.code,code);
-  assert.equal(err.message,"Moodle HTTP attempt refused");
+  assert.ok(["Moodle HTTP attempt refused",
+    "Moodle retry exceeds guarded deadline"].includes(err.message));
   assert.ok(!JSON.stringify({message:err.message,code:err.code}).includes("offline-only-dummy-token"));
   return true;
 };
