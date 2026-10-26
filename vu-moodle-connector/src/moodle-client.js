@@ -53,6 +53,9 @@ export class MoodleClient {
     nowImpl = Date.now,
     sleepImpl = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     allowInsecure = false,
+    // Optional manual/simulated admission hook. Its presence is not proof
+    // of a scheduled provider grant or permission to make live requests.
+    beforeHttpAttempt = null,
   }) {
     if (!baseUrl) throw new MoodleError("VU_MOODLE_BASE_URL is required", "configuration_error");
     if (typeof token !== "string" || token.length < 8) {
@@ -67,6 +70,9 @@ export class MoodleClient {
     if (!Number.isInteger(cacheTtlMs) || cacheTtlMs < 0 || cacheTtlMs > MAX_CACHE_TTL_MS) {
       throw new MoodleError("cacheTtlMs must be an integer between 0 and 300000", "configuration_error");
     }
+    if (beforeHttpAttempt !== null && typeof beforeHttpAttempt !== "function") {
+      throw new MoodleError("Moodle HTTP attempt guard must be callable", "configuration_error");
+    }
     const url = new URL(baseUrl);
     if (!allowInsecure && url.protocol !== "https:") throw new MoodleError("Moodle URL must use HTTPS", "configuration_error");
     this.baseUrl = url.origin;
@@ -79,6 +85,7 @@ export class MoodleClient {
     this.cache = new Map();
     this.now = nowImpl;
     this.sleep = sleepImpl;
+    this.beforeHttpAttempt = beforeHttpAttempt;
   }
 
   async call(functionName, params = {}) {
@@ -92,6 +99,9 @@ export class MoodleClient {
     appendParams(body, params);
     let response;
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      // Outside the transport catch/retry: guard refusal is terminal and
+      // cannot be converted into a network error or an invisible retry.
+      const admission = await this.#guardAttempt("api", functionName, attempt);
       try {
         response = await this.fetch(`${this.baseUrl}/webservice/rest/server.php`, {
           method: "POST",
@@ -101,13 +111,13 @@ export class MoodleClient {
         });
       } catch (cause) {
         if (attempt < this.maxRetries) {
-          await this.sleep(this.#retryDelay(attempt));
+          await this.#boundedRetryWait(this.#retryDelay(attempt), admission);
           continue;
         }
         throw new MoodleError("Could not reach VU Moodle", cause?.name === "TimeoutError" ? "timeout" : "network_error", cause);
       }
       if (response.ok || !isRetryableStatus(response.status) || attempt === this.maxRetries) break;
-      await this.sleep(this.#retryDelay(attempt, response.headers.get("retry-after")));
+      await this.#boundedRetryWait(this.#retryDelay(attempt, response.headers.get("retry-after")), admission);
     }
     if (!response.ok) throw new MoodleError(`VU Moodle returned HTTP ${response.status}`, "http_error");
     const declaredLength = response.headers.get("content-length");
@@ -142,6 +152,36 @@ export class MoodleClient {
     const result = sanitize(payload, [this.token]);
     this.#cacheSet(cacheKey, result);
     return structuredClone(result);
+  }
+
+  async #guardAttempt(kind, functionName, attemptIndex) {
+    if (!this.beforeHttpAttempt) return null;
+    const descriptor = Object.freeze({
+      kind, functionName, attemptIndex, method: kind === "api" ? "POST" : "GET",
+    });
+    let admission;
+    try {
+      admission = await this.beforeHttpAttempt(descriptor);
+    } catch {
+      // Never return the hook error or its cause: they can carry tokens,
+      // raw URLs or arbitrary provider diagnostics.
+      throw new MoodleError("Moodle HTTP attempt refused", "request_guard_denied");
+    }
+    if (!admission || admission.allowed !== true ||
+      !Number.isSafeInteger(admission.maxDeferMs) || admission.maxDeferMs < 0) {
+      throw new MoodleError("Moodle HTTP attempt refused", "request_guard_denied");
+    }
+    return Object.freeze({ maxDeferMs: admission.maxDeferMs });
+  }
+
+  async #boundedRetryWait(delay, admission) {
+    // The receipt cannot mint additional runtime. If Retry-After would
+    // exceed the remaining sampled invocation window, refuse instead
+    // of sleeping past it or quietly trying another request.
+    if (admission && delay >= admission.maxDeferMs) {
+      throw new MoodleError("Moodle retry exceeds guarded deadline", "request_guard_denied");
+    }
+    await this.sleep(delay);
   }
 
   #cacheGet(key) {
@@ -230,6 +270,7 @@ export class MoodleClient {
 
   async downloadFile(fileUrl) {
     const url = this.#validateFileUrl(fileUrl);
+    await this.#guardAttempt("file", "download_file", 0);
     url.searchParams.set("token", this.token);
     const response = await this.fetch(url, { redirect: "error", signal: AbortSignal.timeout(this.timeoutMs) });
     if (!response.ok) throw new MoodleError(`File download returned HTTP ${response.status}`, "http_error");
