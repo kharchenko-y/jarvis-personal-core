@@ -171,6 +171,34 @@ test("C2A downloads use guard before token-bearing fetch and reject external URL
     e=>e.code==="blocked_file_url");
   assert.equal(f.gate.snapshot().attemptedHttp,1);
 });
+test("C2A direct assignment, course and submission helpers have independent per-call guards",async()=>{
+  const f=offline({replies:[
+    success('{"assignments":[]}'),
+    success('{"status":"submitted"}'),
+  ]});
+  const assignments=await f.client.listAssignments([7,8]);
+  const status=await f.client.getAssignmentStatus(42);
+  assert.deepEqual(assignments,{assignments:[]});
+  assert.deepEqual(status,{status:"submitted"});
+  assert.equal(f.gate.snapshot().attemptedHttp,2);
+  assert.equal(f.log.filter(x=>x==="grant").length,2);
+});
+
+test("C2A paired guarded client rejects post-construction fetch/hook/operation reassignment",async()=>{
+  const f=offline({replies:[success()]});
+  for(const [property,replacement] of [
+    ["fetch",globalThis.fetch],
+    ["beforeHttpAttempt",async()=>({allowed:true,maxDeferMs:99_999})],
+    ["requestOperationId","foreign-operation"],
+  ]){
+    assert.throws(()=>{f.client[property]=replacement;},TypeError);
+  }
+  assert.equal(f.client.fetch,f.gate.fetchImpl);
+  assert.equal(f.client.beforeHttpAttempt,f.gate.beforeHttpAttempt);
+  assert.equal((await f.client.getSiteInfo()).userid,17);
+  assert.equal(f.gate.snapshot().attemptedHttp,1);
+});
+
 test("C2A permitted API cannot widen Moodle's read-only function allowlist",async()=>{
   const f=offline();
   await assert.rejects(()=>f.client.call("mod_assign_save_submission"),
