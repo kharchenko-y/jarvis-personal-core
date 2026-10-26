@@ -73,6 +73,14 @@ export class MoodleClient {
     if (beforeHttpAttempt !== null && typeof beforeHttpAttempt !== "function") {
       throw new MoodleError("Moodle HTTP attempt guard must be callable", "configuration_error");
     }
+    // The C2A scheduled seam is paired to an offline-only fetch simulator.
+    // Passing its guard with a different (possibly live) transport must
+    // fail before any HTTP attempt. Generic manual hooks are not authority.
+    if (beforeHttpAttempt?.offlineFetch &&
+      fetchImpl !== beforeHttpAttempt.offlineFetch) {
+      throw new MoodleError("Scheduled Moodle guard is not paired to its offline transport",
+        "configuration_error");
+    }
     const url = new URL(baseUrl);
     if (!allowInsecure && url.protocol !== "https:") throw new MoodleError("Moodle URL must use HTTPS", "configuration_error");
     this.baseUrl = url.origin;
