@@ -263,6 +263,100 @@ test("stops retrying after the configured transient failure budget", async () =>
   assert.deepEqual(delays, [10, 20]);
 });
 
+test("C2A optional per-attempt hook sees only frozen safe identifiers on API and file fetch", async () => {
+  const descriptors=[];
+  let fetches=0;
+  const client=new MoodleClient({
+    baseUrl:"https://moodle.test",token:"opaque-dummy-long-token",
+    cacheTtlMs:0,maxRetries:1,
+    requestOperationId:"manual-safe-test",
+    beforeHttpAttempt:async d=>{
+      assert.ok(Object.isFrozen(d));
+      descriptors.push(d);
+      return Object.freeze({allowed:true,maxDeferMs:10_000});
+    },
+    fetchImpl:async(url,init)=>{
+      fetches++;
+      if(init?.method==="POST")return json({userid:17});
+      return new Response("bytes");
+    },
+  });
+  await client.getSiteInfo();
+  await client.downloadFile("https://moodle.test/pluginfile.php/one/file.txt?token=old");
+  assert.equal(fetches,2);
+  assert.deepEqual(descriptors,[
+    {kind:"api",functionName:"core_webservice_get_site_info",attemptIndex:0,
+      method:"POST",operationId:"manual-safe-test"},
+    {kind:"file",functionName:"download_file",attemptIndex:0,
+      method:"GET",operationId:"manual-safe-test"},
+  ]);
+  for(const d of descriptors){
+    const string=JSON.stringify(d);
+    assert.ok(!/(?:opaque-dummy-long-token|wstoken|https:|headers|body|password)/i.test(string));
+  }
+});
+
+test("C2A guard denial is terminal, sanitizes arbitrary error, and does not reach fetch", async()=>{
+  let fetches=0, guardCalls=0;
+  const client=fakeClient(async()=>{fetches++;return json({userid:17});},{
+    cacheTtlMs:0,maxRetries:4,
+    beforeHttpAttempt:async()=>{
+      guardCalls++;throw new Error("Bearer secret-token https://moodle.test?token=secret-token");
+    },
+  });
+  await assert.rejects(()=>client.getSiteInfo(),err=>{
+    assert.equal(err.code,"request_guard_denied");
+    assert.equal(err.message,"Moodle HTTP attempt refused");
+    assert.equal(err.cause,undefined);
+    return true;
+  });
+  assert.equal(fetches,0);
+  assert.equal(guardCalls,1);
+});
+
+test("C2A second guarded retry is rechecked and cannot bypass a changed decision",async()=>{
+  const seen=[], waits=[];
+  let fetches=0, active=true;
+  const client=fakeClient(async()=>{
+    fetches++;return new Response("busy",{status:503,headers:{"retry-after":"0"}});
+  },{
+    maxRetries:4,cacheTtlMs:0,
+    beforeHttpAttempt:async d=>{
+      seen.push(d.attemptIndex);
+      if(!active)throw new Error("revoked secret-token");
+      return {allowed:true,maxDeferMs:10_000};
+    },
+    sleepImpl:async ms=>{waits.push(ms);active=false;},
+  });
+  await assert.rejects(()=>client.getSiteInfo(),err=>err.code==="request_guard_denied");
+  assert.deepEqual(seen,[0,1]);
+  assert.equal(fetches,1);
+  assert.deepEqual(waits,[0]);
+});
+
+test("C2A retries are bounded by guard's remaining invocation deadline",async()=>{
+  let fetches=0, sleeps=0;
+  const client=fakeClient(async()=>{
+    fetches++;return new Response("slow",{status:429,headers:{"retry-after":"5"}});
+  },{
+    cacheTtlMs:0,maxRetries:3,
+    beforeHttpAttempt:async()=>({allowed:true,maxDeferMs:500}),
+    sleepImpl:async()=>{sleeps++;},
+  });
+  await assert.rejects(()=>client.getSiteInfo(),err=>err.code==="request_guard_denied");
+  assert.equal(fetches,1);
+  assert.equal(sleeps,0);
+});
+
+test("C2A no guard leaves supervised/manual retry and download behavior compatible",async()=>{
+  let n=0;
+  const client=fakeClient(async()=>{
+    n++;return n===1?new Response("busy",{status:503}):json({userid:17});
+  },{sleepImpl:async()=>{}});
+  assert.equal((await client.getSiteInfo()).userid,17);
+  assert.equal(n,2);
+});
+
 function fakeClient(fetchImpl, options = {}) {
   return new MoodleClient({ baseUrl: "http://moodle.test", token: "secret-token", allowInsecure: true, fetchImpl, ...options });
 }
