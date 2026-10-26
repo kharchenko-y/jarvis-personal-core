@@ -56,6 +56,7 @@ export class MoodleClient {
     // Optional manual/simulated admission hook. Its presence is not proof
     // of a scheduled provider grant or permission to make live requests.
     beforeHttpAttempt = null,
+    requestOperationId = null,
   }) {
     if (!baseUrl) throw new MoodleError("VU_MOODLE_BASE_URL is required", "configuration_error");
     if (typeof token !== "string" || token.length < 8) {
@@ -76,6 +77,10 @@ export class MoodleClient {
     // The C2A scheduled seam is paired to an offline-only fetch simulator.
     // Passing its guard with a different (possibly live) transport must
     // fail before any HTTP attempt. Generic manual hooks are not authority.
+    if (requestOperationId !== null && (typeof requestOperationId !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/.test(requestOperationId))) {
+      throw new MoodleError("Moodle guard operation ID is invalid", "configuration_error");
+    }
     if (beforeHttpAttempt?.offlineFetch &&
       fetchImpl !== beforeHttpAttempt.offlineFetch) {
       throw new MoodleError("Scheduled Moodle guard is not paired to its offline transport",
@@ -94,6 +99,7 @@ export class MoodleClient {
     this.now = nowImpl;
     this.sleep = sleepImpl;
     this.beforeHttpAttempt = beforeHttpAttempt;
+    this.requestOperationId = requestOperationId;
   }
 
   async call(functionName, params = {}) {
@@ -166,6 +172,7 @@ export class MoodleClient {
     if (!this.beforeHttpAttempt) return null;
     const descriptor = Object.freeze({
       kind, functionName, attemptIndex, method: kind === "api" ? "POST" : "GET",
+      operationId: this.requestOperationId,
     });
     let admission;
     try {
