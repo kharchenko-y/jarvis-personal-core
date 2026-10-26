@@ -8,12 +8,12 @@ import { READ_ONLY_FUNCTIONS } from "../../../vu-moodle-connector/src/moodle-cli
  */
 export const SCHEDULED_MOODLE_GATE_VERSION = "scheduled-moodle-offline-attempt-gate-v1";
 const APPROVED = Object.freeze([
-  "version", "operationId", "installationId", "sourceAccount", "runId",
+  "version", "operationId", "grantRef", "installationId", "sourceAccount", "runId",
   "planDigest", "worldStateDigest", "runtimeEpoch", "unitId",
   "allowedFunctions", "totalHttpLimit", "unitHttpLimit", "deadlineUnix",
   "startedMonotonicMs", "runtimeLimitMs",
 ]);
-const DESCRIPTOR = Object.freeze(["kind", "functionName", "attemptIndex", "method"]);
+const DESCRIPTOR = Object.freeze(["kind", "functionName", "attemptIndex", "method", "operationId"]);
 const CURRENT = Object.freeze([
   "grantRef", "installationId", "sourceAccount", "runId", "planDigest",
   "runtimeEpoch", "status", "expiresAtUnix", "totalHttpLimit", "unitHttpLimit",
@@ -23,6 +23,7 @@ const WORLD = Object.freeze(["state", "installationId", "sourceAccount", "runId"
 const KILL = Object.freeze(["state", "installationId", "sourceAccount", "operationId"]);
 const CLOCK = Object.freeze(["utcUnix", "monotonicMs", "runtimeEpoch"]);
 const MAX_ATTEMPTS = 100;
+const CODE_READ_ONLY_FUNCTIONS = new Set(READ_ONLY_FUNCTIONS);
 const IDENT = /^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const SAFE_REASONS = Object.freeze([
@@ -58,14 +59,15 @@ function safeClock(x) {
 function requireApproved(a) {
   if (!exact(a, APPROVED) || !Object.isFrozen(a) ||
     a.version !== SCHEDULED_MOODLE_GATE_VERSION ||
-    !safeId(a.operationId) || !safeId(a.installationId) ||
+    !safeId(a.operationId) || !safeId(a.grantRef) || !safeId(a.installationId) ||
     !safeId(a.sourceAccount) || !safeId(a.runId) ||
     !safeId(a.runtimeEpoch) || !safeId(a.unitId) ||
     !DIGEST.test(a.planDigest) || !DIGEST.test(a.worldStateDigest) ||
     !Array.isArray(a.allowedFunctions) || !Object.isFrozen(a.allowedFunctions) ||
     a.allowedFunctions.length === 0 || a.allowedFunctions.length > 25 ||
     new Set(a.allowedFunctions).size !== a.allowedFunctions.length ||
-    !a.allowedFunctions.every(f => f === "download_file" || READ_ONLY_FUNCTIONS.has(f)) ||
+    !a.allowedFunctions.every(f => f === "download_file" ||
+      (CODE_READ_ONLY_FUNCTIONS.has(f) && READ_ONLY_FUNCTIONS.has(f))) ||
     !safeInt(a.totalHttpLimit, 1, MAX_ATTEMPTS) ||
     !safeInt(a.unitHttpLimit, 1, MAX_ATTEMPTS) ||
     a.unitHttpLimit > a.totalHttpLimit ||
@@ -119,9 +121,11 @@ export function createScheduledAcquisitionMoodleRequestGate({
       !["api", "file"].includes(descriptor.kind) ||
       descriptor.method !== (descriptor.kind === "api" ? "POST" : "GET") ||
       (descriptor.kind === "file" && (descriptor.functionName !== "download_file" || descriptor.attemptIndex !== 0)) ||
-      !safeId(descriptor.functionName)) refusal("invalid_descriptor");
+      !safeId(descriptor.functionName) ||
+      descriptor.operationId !== approved.operationId) refusal("invalid_descriptor");
     if (!approved.allowedFunctions.includes(descriptor.functionName) ||
-      (descriptor.kind === "api" && !READ_ONLY_FUNCTIONS.has(descriptor.functionName))) {
+      (descriptor.kind === "api" && !(CODE_READ_ONLY_FUNCTIONS.has(descriptor.functionName) &&
+        READ_ONLY_FUNCTIONS.has(descriptor.functionName)))) {
       refusal("unsafe_function");
     }
     if (observing || pending !== null) refusal("concurrent_admission");
@@ -135,7 +139,7 @@ export function createScheduledAcquisitionMoodleRequestGate({
           currentGrant(), currentKillSwitch(), currentWorldState(), readClock(),
         ]);
       } catch { refusal("grant_unavailable"); }
-      if (!exact(g, CURRENT) || !safeId(g.grantRef) ||
+      if (!exact(g, CURRENT) || g.grantRef !== approved.grantRef ||
         !safeInt(g.totalHttpLimit, 0, MAX_ATTEMPTS) ||
         !safeInt(g.unitHttpLimit, 0, MAX_ATTEMPTS) ||
         !safeInt(g.expiresAtUnix, 0, 4_102_444_800)) refusal("grant_unavailable");
