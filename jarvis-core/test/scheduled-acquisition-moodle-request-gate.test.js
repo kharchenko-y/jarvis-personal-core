@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
+import { MoodleClient } from "../../vu-moodle-connector/src/moodle-client.js";
 import {
   SCHEDULED_MOODLE_GATE_VERSION as VERSION,
   ScheduledMoodleRequestGateError,
