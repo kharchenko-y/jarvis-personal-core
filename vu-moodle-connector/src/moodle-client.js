@@ -90,7 +90,19 @@ export class MoodleClient {
     if (!allowInsecure && url.protocol !== "https:") throw new MoodleError("Moodle URL must use HTTPS", "configuration_error");
     this.baseUrl = url.origin;
     this.token = token;
-    this.fetch = fetchImpl;
+    // In guarded mode the bound transport cannot be swapped after the
+    // constructor checked pairing. This prevents a same-instance escape to
+    // a live fetch by replacing public properties between attempts.
+    if (beforeHttpAttempt !== null) {
+      Object.defineProperty(this, "fetch", {
+        value: fetchImpl, writable: false, configurable: false,
+      });
+      Object.defineProperty(this, "beforeHttpAttempt", {
+        value: beforeHttpAttempt, writable: false, configurable: false,
+      });
+    } else {
+      this.fetch = fetchImpl;
+    }
     this.timeoutMs = timeoutMs;
     this.maxRetries = maxRetries;
     this.retryBaseDelayMs = retryBaseDelayMs;
@@ -98,8 +110,9 @@ export class MoodleClient {
     this.cache = new Map();
     this.now = nowImpl;
     this.sleep = sleepImpl;
-    this.beforeHttpAttempt = beforeHttpAttempt;
-    this.requestOperationId = requestOperationId;
+    Object.defineProperty(this, "requestOperationId", {
+      value: requestOperationId, writable: false, configurable: false,
+    });
   }
 
   async call(functionName, params = {}) {
