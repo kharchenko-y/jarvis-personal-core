@@ -11,6 +11,7 @@ const DIGEST = "a".repeat(64);
 const WORLD = "b".repeat(64);
 const approval = (overrides={}) => Object.freeze({
   version: VERSION, operationId: "academic-moodle-only",
+  grantRef: "grant-1",
   installationId: "local-installation", sourceAccount: "emokymai.vu.lt",
   runId: "offline-run-1", planDigest: DIGEST, worldStateDigest: WORLD,
   runtimeEpoch: "epoch-1", unitId: "moodle:capabilities",
@@ -28,7 +29,7 @@ const offline = (overrides={}) => {
   let tick = 0;
   const a = overrides.approved ?? approval();
   let grant = {
-    grantRef:"grant-1",installationId:a.installationId,sourceAccount:a.sourceAccount,
+    grantRef:a.grantRef,installationId:a.installationId,sourceAccount:a.sourceAccount,
     runId:a.runId,planDigest:a.planDigest,runtimeEpoch:a.runtimeEpoch,
     status:"active",expiresAtUnix:1_800_000_055,
     totalHttpLimit:9,unitHttpLimit:9,
@@ -51,6 +52,7 @@ const offline = (overrides={}) => {
   const client = new MoodleClient({
     baseUrl:"https://moodle.test",token:"offline-only-dummy-token",
     beforeHttpAttempt:gate.beforeHttpAttempt,fetchImpl:gate.fetchImpl,
+    requestOperationId:a.operationId,
     cacheTtlMs:overrides.cacheTtlMs??0,maxRetries:overrides.maxRetries??2,
     sleepImpl:async ms=>{log.push("sleep:"+ms);tick += ms; clock={...clock,monotonicMs:clock.monotonicMs+Math.max(1,ms)};},
   });
@@ -66,6 +68,7 @@ const denied = (err,code="request_guard_denied")=>{
 };
 const descriptor = (fn="core_webservice_get_site_info",index=0)=>Object.freeze({
   kind:"api",functionName:fn,attemptIndex:index,method:"POST",
+  operationId:"academic-moodle-only",
 });
 test("C2A explicit frozen closed configuration and callbacks are mandatory",()=>{
   const a=approval();
@@ -215,7 +218,8 @@ test("C2A missing callbacks and thrown secrets stay sanitized and do not retry",
   });
   const c=new MoodleClient({baseUrl:"https://moodle.test",
     token:"offline-only-dummy-token",fetchImpl:gate.fetchImpl,
-    beforeHttpAttempt:gate.beforeHttpAttempt,maxRetries:4});
+    beforeHttpAttempt:gate.beforeHttpAttempt,maxRetries:4,
+    requestOperationId:a.operationId});
   await assert.rejects(()=>c.getSiteInfo(),err=>denied(err));
   assert.equal(gate.snapshot().attemptedHttp,0);
   assert.equal(gate.snapshot().simulatedResponses,0);
