@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { SCHEDULED_ACQUISITION_UNIT_ORDER } from "../src/academic/scheduled-acquisition-grant.js";
 import {
   initializeScheduledAcquisitionJournal,
   readScheduledAcquisitionJournal,
@@ -231,6 +232,42 @@ test("recovery and published-state signs require operator review, not v3 approva
       assert.equal(result.recoveryOrPublicationObserved, true);
     });
   }
+});
+
+test("valid v3 with an orphaned reserved run refuses; no budget reset or mutation", t => {
+  const f = fixture(t);
+  createV3(f.newPath);
+  changeJson(f.newPath, j => {
+    j.runs.push({
+      runId: "orphaned.synthetic", runtimeEpoch: "epoch.synthetic", state: "reserved",
+      unitIds: ["calendar:grouped"],
+      candidatePlanDigest: "c".repeat(64),
+      effectivePlanDigest: "d".repeat(64),
+      initialStateBinding: { replayDigest: "a".repeat(64), durableFingerprint: "b".repeat(64) },
+      reservedAtUnix: NOW, startedAtUnix: null, completedAtUnix: null,
+      outcomeCategory: null, finalStateBinding: null,
+      reservedBudget: {
+        attempts: 1, httpAttempts: 1, oauthAttempts: 0, runtimeMs: 1000,
+        unitAttempts: Object.fromEntries(SCHEDULED_ACQUISITION_UNIT_ORDER.map(id =>
+          [id, id === "calendar:grouped" ? 1 : 0])),
+      },
+      artifactRefs: [], uncertain: false, unitOutcomes: [], outcomeProvenance: null,
+    });
+    j.budgetWindow.attempts = 1;
+    j.budgetWindow.httpAttempts = 1;
+    j.budgetWindow.runtimeMs = 1000;
+    j.budgetWindow.lastChargeAtUnix = NOW;
+    j.budgetWindow.unitAttempts["calendar:grouped"] = 1;
+  });
+  assert.equal(readScheduledAcquisitionJournal({
+    journalPath: f.newPath, maxBytes: MAX_BYTES,
+  }).runs[0].state, "reserved");
+  assertUnchanged(f.newPath, () => {
+    const result = f.inspect();
+    refused(result, "history_state_requires_review");
+    assert.equal(result.recoveryOrPublicationObserved, true);
+    assert.equal(result.chargedV3Count, 1);
+  });
 });
 
 test("orphaned lock and ownership/publication sidecars conservatively refuse, even if journal absent", t => {
