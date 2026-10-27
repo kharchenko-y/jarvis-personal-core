@@ -301,6 +301,16 @@ function createMoodleOperation(config) {
         }
         if (outcome==="verified") {
           try {
+            // A verified ingestion return alone is not scope-qualified
+            // source evidence. Independently read the exact account+scope
+            // projection and durable checkpoint from the owned store.
+            const identity={sourceType:MOODLE_SOURCE_TYPE,sourceAccount:account,
+              scope:ACADEMIC_FRESHNESS_POLICY.sources[source].scope};
+            const projection=store.getProjectionScope(identity);
+            const checkpoint=store.getCheckpoint(identity);
+            if (projection?.status!=="verified" || !checkpoint) {
+              throw new Error("source-local projection/checkpoint unavailable");
+            }
             const snapshot=inspectMoodleSourceWorldBinding({
               dbPath:databasePath,ownerId:ownerProof.ownerId,generation:0,
             });
