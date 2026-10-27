@@ -10,6 +10,7 @@ import {
   releaseWorldStateOwnership,
 } from "../world-state-access-ownership.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
+import { normalizeMoodleSourceEvidence } from "./scheduled-acquisition-moodle-source-evidence.js";
 
 export const SUPERVISED_ACQUISITION_CYCLE_VERSION = "supervised-academic-acquisition-cycle-v1";
 export const SUPERVISED_ACQUISITION_PLAN_VERSION = "supervised-academic-acquisition-plan-v1";
@@ -119,6 +120,9 @@ export async function runSupervisedAcademicAcquisitionCycle({
   operations,
   nowUnix = Math.floor(Date.now() / 1_000),
   publicationMaxWaitMs = 5_000,
+  includeMoodleSourceEvidence = false,
+  moodleSourceAccount = null,
+  completionNowUnix = () => Math.floor(Date.now() / 1_000),
 } = {}) {
   const databasePath = normalizeAbsolutePath(dbPath);
   requireIdentifier(cycleId, "cycleId");
@@ -129,7 +133,32 @@ export async function runSupervisedAcademicAcquisitionCycle({
   if (!Number.isInteger(publicationMaxWaitMs) || publicationMaxWaitMs < 0 || publicationMaxWaitMs > 5_000) {
     throw new SupervisedAcquisitionCycleError("Publication wait is out of bounds", "invalid_publication_wait");
   }
+  if (typeof includeMoodleSourceEvidence !== "boolean" ||
+    (includeMoodleSourceEvidence && (
+      typeof moodleSourceAccount !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(moodleSourceAccount) ||
+      typeof completionNowUnix !== "function"
+    ))) {
+    throw new SupervisedAcquisitionCycleError("Source evidence instrumentation is invalid", "invalid_source_evidence");
+  }
   consumeAuthority(executionAuthority);
+  let collectedMoodleEvidence = null;
+  const envelope = (args) => {
+    const legacy = cycleEnvelope(args);
+    if (!includeMoodleSourceEvidence) return legacy;
+    let endedAtUnix = null;
+    try {
+      const sampled = completionNowUnix();
+      if (Number.isSafeInteger(sampled) && sampled >= nowUnix) endedAtUnix = sampled;
+    } catch {
+      // Absent completion measurement remains explicitly unknown.
+    }
+    return Object.freeze({
+      ...legacy, completedAtUnix:endedAtUnix,
+      moodleSourceEvidence:collectedMoodleEvidence,
+      sourceEvidenceTrust:"untrusted",
+    });
+  };
 
   const anyRefresh = plan.sources.some((entry) => entry.decision === "refresh");
   if (!anyRefresh) {
@@ -200,7 +229,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
         recoveryRequired: false,
       });
     }
-    return cycleEnvelope({
+    return envelope({
       cycleId,
       nowUnix,
       initialReplayDigest,
@@ -232,7 +261,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
   } catch (cause) {
     const errorCode = safeErrorCode(cause, "ownership_acquire_failed");
     const recoveryRequired = errorCode === "recovery_required";
-    return cycleEnvelope({
+    return envelope({
       cycleId,
       nowUnix,
       initialReplayDigest,
@@ -280,10 +309,12 @@ export async function runSupervisedAcademicAcquisitionCycle({
         cycleId,
         nowUnix,
         publicationMaxWaitMs,
+        includeMoodleSourceEvidence, moodleSourceAccount,
+        recordMoodleEvidence:receipt=>{ collectedMoodleEvidence = receipt; },
       });
       outcomes.push(result.outcome);
       if (!result.continueCycle) {
-        return cycleEnvelope({
+        return envelope({
           cycleId,
           nowUnix,
           initialReplayDigest,
@@ -319,7 +350,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
     });
     outcomes.push(result.outcome);
     if (!result.continueCycle) {
-      return cycleEnvelope({
+      return envelope({
         cycleId,
         nowUnix,
         initialReplayDigest,
@@ -349,7 +380,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
       maxWaitMs: publicationMaxWaitMs,
     });
   } catch (cause) {
-    return cycleEnvelope({
+    return envelope({
       cycleId,
       nowUnix,
       initialReplayDigest,
@@ -365,7 +396,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
     });
   }
 
-  return cycleEnvelope({
+  return envelope({
     cycleId,
     nowUnix,
     initialReplayDigest,
@@ -390,6 +421,9 @@ async function executeMoodleStep({
   cycleId,
   nowUnix,
   publicationMaxWaitMs,
+  includeMoodleSourceEvidence = false,
+  moodleSourceAccount = null,
+  recordMoodleEvidence = null,
 }) {
   let execution;
   try {
@@ -403,7 +437,34 @@ async function executeMoodleStep({
       nowUnix,
     }));
     execution = normalizeMoodleSourceResult(rawExecution);
+    if (includeMoodleSourceEvidence) {
+      try {
+        const receipt = normalizeMoodleSourceEvidence(
+          readOwnDataValue(rawExecution, "sourceEvidence"),
+          {
+            cycleId,sourceAccount:moodleSourceAccount,
+            sourceKeys:step.sourceKeys,scopes:step.scopes,
+            ownerId:owner.ownerId,ownerGeneration:currentGeneration,
+          },
+        );
+        // The operation receipt is only a bounded diagnostic, never a
+        // provider or publication authority.
+        recordMoodleEvidence(receipt);
+      } catch {
+        return recoveryStop(step, {
+          phase:"source_evidence",
+          errorCode:"moodle_evidence_unverifiable",
+          currentReplayDigest,currentGeneration,
+        });
+      }
+    }
   } catch {
+    if (includeMoodleSourceEvidence) {
+      return recoveryStop(step, {
+        phase:"source_evidence",errorCode:"moodle_evidence_unverifiable",
+        currentReplayDigest,currentGeneration,
+      });
+    }
     return stopAfterOrdinaryFailure({
       databasePath,
       step,

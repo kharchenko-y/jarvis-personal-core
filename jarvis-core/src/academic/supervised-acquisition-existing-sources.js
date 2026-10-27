@@ -42,6 +42,12 @@ import {
 import { runGoogleCalendarStagedLiveIngestion } from "./google-calendar-staged-live.js";
 import { buildLocalGmailReadonlyReadModel } from "./gmail-readonly-read-model.js";
 import { buildSupervisedAcademicAcquisitionPlan } from "./supervised-acquisition-cycle.js";
+import {
+  MOODLE_SOURCE_EVIDENCE_VERSION,
+  computeMoodleSourceEvidencePlanDigest,
+  inspectMoodleSourceWorldBinding,
+  normalizeMoodleSourceEvidence,
+} from "./scheduled-acquisition-moodle-source-evidence.js";
 
 export const EXISTING_SOURCE_BINDING_VERSION = "supervised-acquisition-existing-sources-v1";
 export const CURRENT_ACQUISITION_PLAN_VERSION = "current-academic-acquisition-plan-v1";
@@ -216,11 +222,44 @@ function createMoodleOperation(config) {
   const account = requireAccount(config.account, "moodle.account");
   const client = snapshotMoodleClient(config.client);
   const logger = createBoundedLogger(config.logger);
+  const withEvidence = config.sourceEvidence === true;
+  if (config.sourceEvidence !== undefined && typeof config.sourceEvidence !== "boolean") {
+    throw new ExistingSourceBindingError("Moodle evidence mode must be a boolean", "invalid_binding_configuration");
+  }
 
-  return async ({ dbPath, ownerProof, refreshSources, refreshScopes, nowUnix }) => {
+  return async ({ dbPath, ownerProof, refreshSources, refreshScopes, nowUnix,
+    cycleId, previousReplayDigest }) => {
     const databasePath = normalizeAbsolutePath(dbPath, "dbPath");
     requireUnix(nowUnix);
     const selected = validateMoodleSelection(refreshSources, refreshScopes);
+    const order = MOODLE_DEPENDENCY_ORDER.filter(source => selected.has(source));
+    let evidence = null;
+    let before = null;
+    let records = [];
+    let stopped = false;
+    let evidenceStatus = "verified";
+    const recording = withEvidence;
+    // The exact durable owner binding, replay and fingerprint are sampled
+    // locally; neither provider callbacks nor ingestion success attest HTTP.
+    if (recording) {
+      try {
+        if (typeof cycleId !== "string" || !ARTIFACT_ID.test(cycleId) ||
+          typeof previousReplayDigest !== "string" || !SHA256.test(previousReplayDigest) ||
+          typeof ownerProof?.ownerId !== "string") {
+          throw new Error("missing evidence-bound cycle and owner");
+        }
+        before = inspectMoodleSourceWorldBinding({
+          dbPath:databasePath,ownerId:ownerProof.ownerId,
+          generation:0,
+        });
+        if (before.binding.replayDigest !== previousReplayDigest) {
+          throw new Error("source evidence base replay changed");
+        }
+      } catch {
+        // No unverifiable "zero calls" or speculative source result.
+        return Object.freeze({status:"failed"});
+      }
+    }
     let store;
     try {
       store = openStore(databasePath, { ownerProof });
@@ -228,31 +267,123 @@ function createMoodleOperation(config) {
       const clockMillis = () => nowUnix * 1000;
       const ingestionNow = () => new Date(clockMillis());
 
-      for (const source of MOODLE_DEPENDENCY_ORDER) {
-        if (!selected.has(source)) continue;
-        const { scope, adapter } = buildMoodleAdapter({ source, store, client, account, now: clockMillis });
-        const result = await runIngestion({
-          store,
-          adapter: bindAdapterReadErrors(adapter, "moodle_provider_read_failed"),
-          config: ingestConfig,
-          logger,
-          scope,
-          triggerName: "supervised_acquisition",
-          now: ingestionNow,
-        });
-        if (result?.status !== "verified") return Object.freeze({ status: "failed" });
+      for (const source of order) {
+        if (stopped) {
+          if (recording) records.push(Object.freeze({
+            sourceKey:source,scope:ACADEMIC_FRESHNESS_POLICY.sources[source].scope,
+            state:"blocked",phase:"not_entered",errorCode:"blocked_dependency",
+            before:before.binding,after:null,
+          }));
+          continue;
+        }
+        const previous = before?.binding ?? null;
+        let outcome="failed";
+        let reason="moodle_ingestion_failed";
+        try {
+          const { scope, adapter } = buildMoodleAdapter({ source, store, client, account, now: clockMillis });
+          const result = await runIngestion({
+            store,
+            adapter: bindAdapterReadErrors(adapter, "moodle_provider_read_failed"),
+            config: ingestConfig,
+            logger,
+            scope,
+            triggerName: "supervised_acquisition",
+            now: ingestionNow,
+          });
+          outcome = result?.status === "verified" ? "verified" : "failed";
+        } catch {
+          outcome="unknown";
+          reason="moodle_evidence_unavailable";
+        }
+        if (!recording) {
+          if (outcome!=="verified") return Object.freeze({status:"failed"});
+          continue;
+        }
+        if (outcome==="verified") {
+          try {
+            // A verified ingestion return alone is not scope-qualified
+            // source evidence. Independently read the exact account+scope
+            // projection and durable checkpoint from the owned store.
+            const identity={sourceType:MOODLE_SOURCE_TYPE,sourceAccount:account,
+              scope:ACADEMIC_FRESHNESS_POLICY.sources[source].scope};
+            const projection=store.getProjectionScope(identity);
+            const checkpoint=store.getCheckpoint(identity);
+            if (projection?.status!=="verified" || !checkpoint) {
+              throw new Error("source-local projection/checkpoint unavailable");
+            }
+            const snapshot=inspectMoodleSourceWorldBinding({
+              dbPath:databasePath,ownerId:ownerProof.ownerId,generation:0,
+            });
+            before=snapshot;
+            records.push(Object.freeze({
+              sourceKey:source,scope:ACADEMIC_FRESHNESS_POLICY.sources[source].scope,
+              state:"verified",phase:"entered",errorCode:null,
+              before:previous,after:snapshot.binding,
+            }));
+          } catch {
+            outcome="unknown";
+            reason="moodle_evidence_unavailable";
+          }
+        }
+        if (outcome!=="verified") {
+          stopped=true;
+          evidenceStatus=outcome;
+          records.push(Object.freeze({
+            sourceKey:source,scope:ACADEMIC_FRESHNESS_POLICY.sources[source].scope,
+            state:outcome,phase:"entered",errorCode:reason,
+            before:previous,after:null,
+          }));
+        }
       }
     } catch {
-      return Object.freeze({ status: "failed" });
+      if (!recording) return Object.freeze({status:"failed"});
+      // An unexpected failure outside an entered scope cannot be called
+      // a clean terminal completion; retain owner for recovery.
+      return Object.freeze({status:"failed"});
     } finally {
       store?.close();
     }
 
+    if (!recording) {
+      try {
+        const replay = requireMatchedReplay(databasePath, "moodle_replay_unavailable");
+        return Object.freeze({ status: "verified_in_place", nextReplayDigest: replay.actualDigest });
+      } catch { return Object.freeze({ status: "failed" }); }
+    }
     try {
+      const data = {
+        version:MOODLE_SOURCE_EVIDENCE_VERSION,cycleId,sourceAccount:account,
+        planDigest:computeMoodleSourceEvidencePlanDigest({
+          cycleId,sourceAccount:account,sourceKeys:refreshSources,scopes:refreshScopes,
+        }),
+        sourceKeys:[...refreshSources],scopes:[...refreshScopes],
+        ownerId:ownerProof.ownerId,ownerGeneration:0,
+        initialStateBinding:records[0].before,
+        finalStateBinding:before.binding,
+        records,status:evidenceStatus,
+      };
+      evidence = normalizeMoodleSourceEvidence(data,{
+        cycleId,sourceAccount:account,sourceKeys:refreshSources,scopes:refreshScopes,
+        ownerId:ownerProof.ownerId,ownerGeneration:0,
+      });
+      // Return only the closed wire fields. The coordinator independently
+      // normalizes this untrusted result; internal "trust" presentation
+      // metadata must not become an extra wire property.
+      const wire=Object.freeze({...data,
+        sourceKeys:Object.freeze([...data.sourceKeys]),
+        scopes:Object.freeze([...data.scopes]),
+        records:Object.freeze([...data.records]),
+      });
+      if (stopped) return Object.freeze({status:"failed",sourceEvidence:wire});
       const replay = requireMatchedReplay(databasePath, "moodle_replay_unavailable");
-      return Object.freeze({ status: "verified_in_place", nextReplayDigest: replay.actualDigest });
+      if (replay.actualDigest !== evidence.finalStateBinding.replayDigest) {
+        return Object.freeze({status:"failed",sourceEvidence:wire});
+      }
+      return Object.freeze({
+        status:"verified_in_place",nextReplayDigest:replay.actualDigest,sourceEvidence:wire,
+      });
     } catch {
-      return Object.freeze({ status: "failed" });
+      return Object.freeze({status:"failed"});
     }
   };
 }
