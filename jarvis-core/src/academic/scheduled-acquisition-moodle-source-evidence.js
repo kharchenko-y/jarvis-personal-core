@@ -1,0 +1,237 @@
+import { canonicalJson, sha256 } from "../canonical.js";
+import { ACADEMIC_FRESHNESS_POLICY } from "../freshness.js";
+import { verifyReplay } from "../replay.js";
+import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
+import { inspectWorldStateAccess } from "../world-state-access-ownership.js";
+import { SCHEDULED_ACQUISITION_UNIT_ORDER } from "./scheduled-acquisition-grant.js";
+import {
+  SCHEDULED_ACQUISITION_UNIT_OUTCOME_CONTRACT_VERSION,
+  validateUntrustedScheduledAcquisitionUnitOutcomes,
+} from "./scheduled-acquisition-unit-outcome-contract.js";
+
+export const MOODLE_SOURCE_EVIDENCE_VERSION = "acq1-moodle-source-evidence-v1";
+const DIGEST = /^[a-f0-9]{64}$/;
+const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const DEPENDENCY_ORDER = Object.freeze([
+  "capabilities", "courses", "assignments", "submissions",
+  "quizzes", "activityCompletion", "announcements", "courseUpdates",
+]);
+const POLICY_ORDER = Object.freeze(Object.keys(ACADEMIC_FRESHNESS_POLICY.sources));
+const UNITS = new Set(SCHEDULED_ACQUISITION_UNIT_ORDER);
+const RECORD_KEYS = [
+  "sourceKey", "scope", "state", "phase", "errorCode", "before", "after",
+];
+const EVIDENCE_KEYS = [
+  "version", "cycleId", "sourceAccount", "planDigest", "sourceKeys", "scopes",
+  "ownerId", "ownerGeneration", "initialStateBinding", "finalStateBinding",
+  "records", "status",
+];
+const BINDING = ["replayDigest", "durableFingerprint"];
+const RUNTIME_FIELDS = [
+  "runId","runtimeEpoch","installationId","databaseIdentity","grantRef",
+  "accounts","codeIdentity","configIdentity","policyIdentity",
+  "candidatePlanDigest","effectivePlanDigest",
+];
+const VALID_STATES = new Set(["verified", "failed", "unknown", "blocked"]);
+export class MoodleSourceEvidenceError extends Error {
+  constructor() {
+    super("ACQ-1 Moodle source evidence cannot establish a bounded diagnostic");
+    this.name = "MoodleSourceEvidenceError";
+    this.code = "moodle_source_evidence_invalid";
+  }
+}
+const invalid = () => { throw new MoodleSourceEvidenceError(); };
+const plain = x => x !== null && typeof x === "object" && !Array.isArray(x) &&
+  Object.getPrototypeOf(x) === Object.prototype;
+function exact(x, keys) {
+  if (!plain(x) || Object.keys(x).length !== keys.length ||
+    keys.some(k => !Object.hasOwn(x,k))) invalid();
+}
+const digest = x => typeof x === "string" && DIGEST.test(x);
+const ident = x => typeof x === "string" && ID.test(x);
+function bind(x) {
+  exact(x,BINDING);
+  if (!digest(x.replayDigest) || !digest(x.durableFingerprint)) invalid();
+  return Object.freeze({ replayDigest:x.replayDigest, durableFingerprint:x.durableFingerprint });
+}
+function same(a,b) {
+  return a.replayDigest === b.replayDigest && a.durableFingerprint === b.durableFingerprint;
+}
+function arrayEqual(a,b) {
+  return Array.isArray(a) && a.length === b.length && a.every((x,i)=>x===b[i]);
+}
+function orderedSelection(sourceKeys,scopes) {
+  if (!Array.isArray(sourceKeys) || !Array.isArray(scopes) ||
+    sourceKeys.length === 0 || sourceKeys.length > DEPENDENCY_ORDER.length ||
+    sourceKeys.length !== scopes.length ||
+    !arrayEqual(sourceKeys, POLICY_ORDER.filter(x=>sourceKeys.includes(x))) ||
+    !arrayEqual(scopes, sourceKeys.map(x=>ACADEMIC_FRESHNESS_POLICY.sources[x]?.scope))) invalid();
+  return DEPENDENCY_ORDER.filter(x=>sourceKeys.includes(x));
+}
+const freeze = x => {
+  if (x && typeof x === "object") {
+    for (const value of Object.values(x)) freeze(value);
+    Object.freeze(x);
+  }
+  return x;
+};
+
+/** Exact, deterministic ACQ-1 plan identity; never an authorization capability. */
+export function computeMoodleSourceEvidencePlanDigest({ cycleId, sourceAccount, sourceKeys, scopes }) {
+  if (!ident(cycleId) || typeof sourceAccount !== "string" || !ACCOUNT.test(sourceAccount)) invalid();
+  orderedSelection(sourceKeys,scopes);
+  return sha256(canonicalJson({
+    version:MOODLE_SOURCE_EVIDENCE_VERSION,cycleId,sourceAccount,
+    sourceKeys:[...sourceKeys],scopes:[...scopes],
+  }));
+}
+
+/** Read the actual temp/local World State, not a claimed replay digest. */
+export function inspectMoodleSourceWorldBinding({ dbPath, ownerId = null, generation = null } = {}) {
+  try {
+    const replay = verifyReplay(dbPath);
+    if (replay.matched !== true || !digest(replay.actualDigest)) invalid();
+    const durable = computeWorldStateDurableFingerprint(dbPath);
+    if (!digest(durable)) invalid();
+    const access = inspectWorldStateAccess(dbPath);
+    if (ownerId !== null && (access.owner?.ownerId !== ownerId ||
+      access.owner.generation !== generation || access.publication !== null)) invalid();
+    return Object.freeze({
+      binding:Object.freeze({replayDigest:replay.actualDigest,durableFingerprint:durable}),
+      ownerId:access.owner?.ownerId ?? null,
+      generation:access.owner?.generation ?? null,
+      ownerPresent:access.owner !== null,
+      barrierPresent:access.publication !== null,
+    });
+  } catch { invalid(); }
+}
+
+/**
+ * Closed, source-qualified diagnostic normalization. The result is never
+ * authority, even if an operator supplies an apparently verified record.
+ */
+export function normalizeMoodleSourceEvidence(value, expected) {
+  try {
+    exact(expected,["cycleId","sourceAccount","sourceKeys","scopes","ownerId","ownerGeneration"]);
+    exact(value,EVIDENCE_KEYS);
+    if (value.version !== MOODLE_SOURCE_EVIDENCE_VERSION ||
+      value.cycleId !== expected.cycleId || value.sourceAccount !== expected.sourceAccount ||
+      value.ownerId !== expected.ownerId || value.ownerGeneration !== expected.ownerGeneration ||
+      !ident(value.cycleId) || !ident(value.ownerId) ||
+      !Number.isSafeInteger(value.ownerGeneration) || value.ownerGeneration < 0 ||
+      !arrayEqual(value.sourceKeys,expected.sourceKeys) ||
+      !arrayEqual(value.scopes,expected.scopes)) invalid();
+    const order=orderedSelection(expected.sourceKeys,expected.scopes);
+    if (value.planDigest !== computeMoodleSourceEvidencePlanDigest(expected) ||
+      !Array.isArray(value.records) || value.records.length !== order.length ||
+      !["verified","failed","unknown"].includes(value.status)) invalid();
+    const initial=bind(value.initialStateBinding);
+    let current=initial;
+    let terminal=false;
+    const records=[];
+    for (let i=0;i<order.length;i++) {
+      const row=value.records[i]; exact(row,RECORD_KEYS);
+      if (row.sourceKey !== order[i] ||
+        row.scope !== ACADEMIC_FRESHNESS_POLICY.sources[order[i]].scope ||
+        !VALID_STATES.has(row.state) || !["entered","not_entered"].includes(row.phase) ||
+        (row.errorCode !== null && !["moodle_provider_read_failed","moodle_ingestion_failed",
+          "moodle_evidence_unavailable","blocked_dependency"].includes(row.errorCode))) invalid();
+      const before=bind(row.before);
+      if (!same(before,current)) invalid();
+      let after=null;
+      if (row.state==="verified") {
+        if (terminal || row.phase!=="entered" || row.errorCode!==null) invalid();
+        after=bind(row.after);
+        current=after;
+      } else if(row.state==="failed" || row.state==="unknown") {
+        if (terminal || row.phase!=="entered" || row.after!==null ||
+          row.errorCode===null) invalid();
+        terminal=true;
+      } else {
+        if (!terminal || row.phase!=="not_entered" || row.after!==null ||
+          row.errorCode!=="blocked_dependency") invalid();
+      }
+      records.push({sourceKey:row.sourceKey,scope:row.scope,state:row.state,
+        phase:row.phase,errorCode:row.errorCode,before,after});
+    }
+    if ((value.status==="verified")===terminal ||
+      (value.status==="failed" && !records.some(x=>x.state==="failed")) ||
+      (value.status==="unknown" && !records.some(x=>x.state==="unknown")) ||
+      !same(bind(value.finalStateBinding),current)) invalid();
+    return freeze({
+      version:MOODLE_SOURCE_EVIDENCE_VERSION,trust:"untrusted",authoritative:false,
+      cycleId:value.cycleId,sourceAccount:value.sourceAccount,planDigest:value.planDigest,
+      sourceKeys:[...value.sourceKeys],scopes:[...value.scopes],
+      ownerId:value.ownerId,ownerGeneration:value.ownerGeneration,
+      initialStateBinding:initial,finalStateBinding:current,records,status:value.status,
+      httpAttempts:null,oauthAttempts:null,providerContact:"unknown",
+      publication:"unknown",
+    });
+  } catch { invalid(); }
+}
+
+/**
+ * Convert exact source scopes to the existing C1a closed *untrusted* envelope.
+ * No applyUnitOutcome, journal mutation, grant mint, or provider transaction.
+ */
+export function buildUntrustedScheduledMoodleSourceOutcomes({
+  dbPath, cycle, sourceEvidence, schedulerContext,
+} = {}) {
+  try {
+    if (!plain(cycle) || !plain(schedulerContext) ||
+      RUNTIME_FIELDS.some(k=>!Object.hasOwn(schedulerContext,k)) ||
+      Object.keys(schedulerContext).length !== RUNTIME_FIELDS.length) invalid();
+    if (cycle.cycleId !== schedulerContext.runId ||
+      !Array.isArray(cycle.outcomes) || cycle.outcomes[0]?.source !== "moodle" ||
+      !["completed","stopped","recovery_required"].includes(cycle.status)) invalid();
+    const raw=sourceEvidence ?? cycle.moodleSourceEvidence;
+    if (!plain(raw)) invalid();
+    const exp={cycleId:cycle.cycleId,sourceAccount:schedulerContext.accounts?.moodle,
+      sourceKeys:cycle.outcomes[0].sourceKeys,scopes:cycle.outcomes[0].scopes,
+      ownerId:raw.ownerId,ownerGeneration:cycle.initialOwnerGeneration};
+    const evidence=normalizeMoodleSourceEvidence(raw,exp);
+    if (evidence.initialStateBinding.replayDigest !== cycle.initialReplayDigest ||
+      !ident(schedulerContext.runId) ||
+      schedulerContext.candidatePlanDigest !== evidence.planDigest ||
+      schedulerContext.effectivePlanDigest !== evidence.planDigest) invalid();
+    // Independently inspect the *current* durable state: a mocked
+    // verified_in_place response does not suffice, nor does owner residue.
+    const actual=inspectMoodleSourceWorldBinding({dbPath});
+    if (!same(actual.binding,evidence.finalStateBinding)) invalid();
+    if (actual.ownerPresent && (actual.ownerId!==evidence.ownerId ||
+      actual.generation!==evidence.ownerGeneration)) invalid();
+    if (cycle.status==="completed" && (actual.ownerPresent || actual.barrierPresent ||
+      cycle.finalReplayDigest !== actual.binding.replayDigest)) invalid();
+    if (cycle.status!=="completed" && evidence.status==="verified" &&
+      cycle.outcomes[0].status!=="verified") invalid();
+    const ordered=SCHEDULED_ACQUISITION_UNIT_ORDER.filter(x=>
+      x.startsWith("moodle:") && evidence.sourceKeys.includes(x.slice(7)));
+    const lookup=new Map(evidence.records.map(x=>[x.sourceKey,x]));
+    const units=ordered.map(unitId=>{
+      const row=lookup.get(unitId.slice(7));
+      if (!row) invalid();
+      const notEntered=row.phase==="not_entered";
+      const errorCode=notEntered?"blocked_dependency":
+        row.state==="verified"?"publication_uncertain":
+          "provider_contact_uncertain";
+      return {
+        unitId,disposition:notEntered?"blocked_pre_dispatch":"uncertain",
+        dispatch:notEntered?"not_dispatched":"unknown",
+        providerContact:"unknown",publication:"unknown",
+        errorCode,retryNotBeforeUnix:null,httpAttempts:null,oauthAttempts:null,
+        evidenceRefs:[],initialStateBinding:row.before,finalStateBinding:null,
+      };
+    });
+    const envelope=validateUntrustedScheduledAcquisitionUnitOutcomes({
+      version:SCHEDULED_ACQUISITION_UNIT_OUTCOME_CONTRACT_VERSION,
+      ...schedulerContext,initialStateBinding:evidence.initialStateBinding,
+      finalStateBinding:null,cycleStatus:"recovery_required",
+      selectedUnits:ordered,units,
+    });
+    return Object.freeze({
+      ...envelope,sourceEvidence:evidence,durableReplayVerified:true,
+      recoveryRequired:true,trust:"untrusted",authoritative:false,
+    });
+  } catch { invalid(); }
+}
