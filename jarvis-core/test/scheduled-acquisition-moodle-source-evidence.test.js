@@ -193,6 +193,18 @@ test("C2B1 capabilities and courses evidence survives later assignments failure 
   assert.equal(diagnostic.sourceSuccessorBindingMatched,
     realFinal.replayDigest===e.finalStateBinding.replayDigest &&
     realFinal.durableFingerprint===e.finalStateBinding.durableFingerprint);
+
+  // A foreign changed owner must NEVER be mistaken for the original
+  // generation; the adapter must refuse without deleting or fixing residue.
+  const ownerPath=f.dbPath+".acq-access/owner.json";
+  const original=JSON.parse(fs.readFileSync(ownerPath,"utf8"));
+  original.ownerId="00000000-0000-4000-8000-000000000000";
+  fs.writeFileSync(ownerPath,JSON.stringify(original)+"\n");
+  const foreign=fs.readFileSync(ownerPath);
+  assert.throws(()=>buildUntrustedScheduledMoodleSourceOutcomes({
+    dbPath:f.dbPath,cycle:result,schedulerContext:scheduler(e),
+  }),{code:"moodle_source_evidence_invalid"});
+  assert.deepEqual(fs.readFileSync(ownerPath),foreign);
 });
 test("C2B1 fake verified result without source-owned receipt fails closed and retains owner",async(t)=>{
   const f=fixture(t,"fake");
