@@ -4,6 +4,7 @@ import { verifyReplay } from "../replay.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
 import { inspectWorldStateAccess } from "../world-state-access-ownership.js";
 import { SCHEDULED_ACQUISITION_UNIT_ORDER } from "./scheduled-acquisition-grant.js";
+import { deriveUntrustedScheduledMoodlePlanBinding } from "./scheduled-acquisition-moodle-plan-binding.js";
 import {
   SCHEDULED_ACQUISITION_UNIT_OUTCOME_CONTRACT_VERSION,
   validateUntrustedScheduledAcquisitionUnitOutcomes,
@@ -30,6 +31,7 @@ const EVIDENCE_KEYS = [
 const NORMALIZED_EVIDENCE_KEYS = [...EVIDENCE_KEYS, "trust", "authoritative",
   "httpAttempts", "oauthAttempts", "providerContact", "publication"];
 const BINDING = ["replayDigest", "durableFingerprint"];
+const SOURCE_PLANNING_KEYS = ["candidatePlan", "reconciliation", "planBinding"];
 const RUNTIME_FIELDS = [
   "runId","runtimeEpoch","installationId","databaseIdentity","grantRef",
   "accounts","codeIdentity","configIdentity","policyIdentity",
@@ -178,12 +180,15 @@ export function normalizeMoodleSourceEvidence(value, expected) {
  * No applyUnitOutcome, journal mutation, grant mint, or provider transaction.
  */
 export function buildUntrustedScheduledMoodleSourceOutcomes({
-  dbPath, cycle, sourceEvidence, schedulerContext,
+  dbPath, cycle, sourceEvidence, schedulerContext, sourcePlanning,
 } = {}) {
   try {
     if (!plain(cycle) || !plain(schedulerContext) ||
       RUNTIME_FIELDS.some(k=>!Object.hasOwn(schedulerContext,k)) ||
       Object.keys(schedulerContext).length !== RUNTIME_FIELDS.length) invalid();
+    // A caller-owned planning DTO is not an admission or dispatch permit:
+    // recompute from the real in-process branded reconciliation every time.
+    exact(sourcePlanning, SOURCE_PLANNING_KEYS);
     if (cycle.cycleId !== schedulerContext.runId ||
       !Array.isArray(cycle.outcomes) || cycle.outcomes[0]?.source !== "moodle" ||
       !["completed","stopped","recovery_required"].includes(cycle.status)) invalid();
@@ -215,9 +220,38 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
           (evidence.initialStateBinding.replayDigest === evidence.finalStateBinding.replayDigest ? 0 : 1)
       ))) invalid();
     if (evidence.initialStateBinding.replayDigest !== cycle.initialReplayDigest ||
-      !ident(schedulerContext.runId) ||
-      schedulerContext.candidatePlanDigest !== evidence.planDigest ||
-      schedulerContext.effectivePlanDigest !== evidence.planDigest) invalid();
+      !ident(schedulerContext.runId)) invalid();
+    const verifiedPlanBinding = deriveUntrustedScheduledMoodlePlanBinding({
+      candidatePlan:sourcePlanning.candidatePlan,
+      reconciliation:sourcePlanning.reconciliation,
+      expectedRunId:schedulerContext.runId,
+      sourceAccount:schedulerContext.accounts?.moodle,
+      initialStateBinding:evidence.initialStateBinding,
+    });
+    if (!plain(sourcePlanning.planBinding) ||
+      canonicalJson(sourcePlanning.planBinding) !== canonicalJson(verifiedPlanBinding) ||
+      schedulerContext.candidatePlanDigest !== verifiedPlanBinding.schedulerCandidatePlanDigest ||
+      schedulerContext.effectivePlanDigest !== verifiedPlanBinding.schedulerEffectivePlanDigest ||
+      schedulerContext.runtimeEpoch !== sourcePlanning.reconciliation.singleFlightLease.runtimeEpoch ||
+      schedulerContext.installationId !== sourcePlanning.reconciliation.invocationCapability.installationId ||
+      schedulerContext.databaseIdentity !== sourcePlanning.reconciliation.invocationCapability.databaseIdentity ||
+      schedulerContext.grantRef !== sourcePlanning.reconciliation.invocationCapability.grantRef ||
+      schedulerContext.codeIdentity !== sourcePlanning.reconciliation.invocationCapability.codeIdentity ||
+      schedulerContext.configIdentity !== sourcePlanning.reconciliation.invocationCapability.configIdentity ||
+      schedulerContext.policyIdentity !== sourcePlanning.reconciliation.effectivePlan.policyIdentity ||
+      !arrayEqual(verifiedPlanBinding.sourcePlanInputs.sourceKeys, evidence.sourceKeys) ||
+      !arrayEqual(verifiedPlanBinding.sourcePlanInputs.scopes, evidence.scopes) ||
+      verifiedPlanBinding.sourcePlanInputs.cycleId !== cycle.cycleId ||
+      verifiedPlanBinding.sourcePlanInputs.sourceAccount !== evidence.sourceAccount ||
+      !same(verifiedPlanBinding.initialStateBinding,evidence.initialStateBinding)) invalid();
+    // Source-plan identity is derived independently from the *executed*
+    // ACQ-1 source-owned selection; it is NOT either scheduler plan digest.
+    const sourcePlanDigest = computeMoodleSourceEvidencePlanDigest({
+      cycleId:cycle.cycleId,sourceAccount:evidence.sourceAccount,
+      sourceKeys:aggregate.sourceKeys,scopes:aggregate.scopes,
+    });
+    if (sourcePlanDigest !== evidence.planDigest ||
+      sourcePlanDigest !== computeMoodleSourceEvidencePlanDigest(verifiedPlanBinding.sourcePlanInputs)) invalid();
     // Independently inspect the *current* durable state: a mocked
     // verified_in_place response does not suffice, nor does owner residue.
     const actual=inspectMoodleSourceWorldBinding({dbPath});
@@ -263,7 +297,8 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
       selectedUnits:ordered,units,
     });
     return Object.freeze({
-      ...envelope,sourceEvidence:evidence,durableReplayVerified:true,
+      ...envelope,sourceEvidence:evidence,sourcePlanDigest,
+      schedulerPlanBinding:verifiedPlanBinding,durableReplayVerified:true,
       sourceSuccessorBindingMatched:exactSuccessor,
       recoveryRequired:true,trust:"untrusted",authoritative:false,
     });
