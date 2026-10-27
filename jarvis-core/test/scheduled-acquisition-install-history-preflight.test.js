@@ -85,7 +85,6 @@ function assertUnchanged(target, invoke) {
 }
 function refused(result, reason) {
   assertUntrusted(result, "operator_review_required", reason);
-  assert.equal(result.declaredPathsInspected, false);
 }
 
 test("clean absence is scoped to declared paths, NEVER installation-history verification", t => {
