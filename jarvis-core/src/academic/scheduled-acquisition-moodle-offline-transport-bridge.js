@@ -200,7 +200,8 @@ export function createOfflineScheduledMoodleCapabilitiesBridge(input = {}) {
       if (sourceOutcome.trust !== "untrusted" ||
         sourceOutcome.authoritative !== false ||
         sourceOutcome.cycleStatus !== "recovery_required" ||
-        sourceOutcome.httpAttempts !== null || sourceOutcome.oauthAttempts !== null ||
+        sourceOutcome.sourceEvidence.httpAttempts !== null ||
+        sourceOutcome.sourceEvidence.oauthAttempts !== null ||
         sourceOutcome.units.length !== 1 ||
         sourceOutcome.units[0].providerContact !== "unknown" ||
         sourceOutcome.units[0].publication !== "unknown" ||
