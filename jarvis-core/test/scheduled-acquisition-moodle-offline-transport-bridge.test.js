@@ -44,26 +44,27 @@ function worldFixture(t) {
   }};
 }
 
-function scheduledFixture(t,{httpLimit=3,keys=["capabilities"],unitBudgetMs=5000}={}) {
+function scheduledFixture(t,{httpLimit=3,keys=["capabilities"],unitBudgetMs=5000,admittedUnits=[UNIT]}={}) {
   const world=worldFixture(t);
   const journalDir=fs.mkdtempSync(path.join(os.tmpdir(),"jarvis-c2c-t1-journal-"));
   const journalPath=path.join(journalDir,"v3.json");
-  const admittedUnits=[UNIT];
   const descriptor=scheduledAcquisitionUnitDescriptor(UNIT);
+  const descriptors=admittedUnits.map(scheduledAcquisitionUnitDescriptor);
+  const unique=items=>[...new Set(items)];
   const grant=createScheduledAcquisitionGrant({
     installationId:"synthetic.installation",databaseIdentity:"synthetic.database",
     accounts:{moodle:ACCOUNT,calendar:"synthetic.calendar",gmail:"synthetic.gmail"},
     admittedUnits,
-    allowedOperationIds:[descriptor.operationId],
-    allowedQueryIds:[descriptor.queryId],
-    allowedDependencyIds:[],
+    allowedOperationIds:unique(descriptors.map(x=>x.operationId)),
+    allowedQueryIds:unique(descriptors.map(x=>x.queryId)),
+    allowedDependencyIds:unique(descriptors.flatMap(x=>x.dependencies)),
     codeIdentity:"synthetic.code",configIdentity:"synthetic.config",
     policyIdentity:SCHEDULED_ACQUISITION_POLICY_VERSION,refreshMode:"on_nonfresh",
     activeFromUnix:NOW-3600,expiresAtUnix:NOW+3600,paused:false,revoked:false,
-    unitBudgets:{[UNIT]:{
+    unitBudgets:Object.fromEntries(admittedUnits.map(id=>[id,{
       attemptLimit:10,httpAttemptLimit:httpLimit,oauthAttemptLimit:1,
       runtimeMsLimit:unitBudgetMs,
-    }},
+    }])),
     rollingBudget:{windowSeconds:86400,attemptLimit:100,httpAttemptLimit:100,
       oauthAttemptLimit:100,runtimeMsLimit:1000000},
     journalPolicy:{maxBytes:1048576,maxRuns:128,maxNoopReceipts:32},
@@ -328,7 +329,8 @@ test("C2C-T1 fail closed on forged scheduler admission, unsupported multi-unit s
   ]) {
     assert.throws(()=>setup(f,input),{code:"offline_moodle_transport_binding_invalid"},label);
   }
-  const world2=scheduledFixture(t,{keys:["capabilities","courses"]});
+  const world2=scheduledFixture(t,{keys:["capabilities","courses"],
+    admittedUnits:[UNIT,"moodle:courses"]});
   assert.throws(()=>setup(world2),{code:"offline_moodle_transport_binding_invalid"});
   assert.equal(inspectWorldStateAccess(f.dbPath).owner,null);
 });
