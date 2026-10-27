@@ -400,6 +400,38 @@ test("malformed API scope, unbounded sets or incomplete identity never return gr
   }
 });
 
+test("Windows read-only descriptor and pathname metadata agreement is observable", t => {
+  if (process.platform !== "win32") return t.skip("Windows-hosted evidence only");
+  const f = fixture(t);
+  createV3(f.newPath);
+  const before = fs.lstatSync(f.newPath);
+  const fd = fs.openSync(f.newPath, fs.constants.O_RDONLY);
+  let opened, readBytes = 0;
+  try {
+    opened = fs.fstatSync(fd);
+    readBytes = fs.readSync(fd, Buffer.alloc(16), 0, 16, null);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const after = fs.lstatSync(f.newPath);
+  const diagnosis = Object.freeze({
+    openedRegular: opened.isFile(),
+    devMatches: before.dev === opened.dev,
+    inodeMatches: before.ino === opened.ino,
+    sizeMatches: before.size === opened.size,
+    mtimeMatches: before.mtimeMs === opened.mtimeMs,
+    pathnameStable: before.dev === after.dev && before.ino === after.ino
+      && before.size === after.size,
+    readNonempty: readBytes > 0,
+    preflightReason: f.inspect().reason,
+  });
+  // Fixed-field diagnostics only: no file content, paths, identities or environment.
+  console.error("ACQ2C_WINDOWS_FD_PARITY " + JSON.stringify(diagnosis));
+  assert.equal(diagnosis.openedRegular, true);
+  assert.equal(diagnosis.readNonempty, true);
+  assert.equal(diagnosis.pathnameStable, true);
+});
+
 test("no candidate count, source path or identity leaks through malformed operator input", () => {
   const result = inspectScheduledAcquisitionInstallationHistory({
     inspectionRoot: "/secret/token/Bearer",
