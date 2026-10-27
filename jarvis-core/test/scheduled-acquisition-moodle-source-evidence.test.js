@@ -211,6 +211,16 @@ test("C2B1 absent/malformed owner, source, plan, scope or successor claims fail 
     {...raw,status:"failed"},
   ])assert.throws(()=>normalizeMoodleSourceEvidence(altered,expected),
     {code:"moodle_source_evidence_invalid"});
+  const ctx=scheduler(e);
+  for(const alteredCycle of [
+    {...result, outcomes:[{...result.outcomes[0],status:"failed"},...result.outcomes.slice(1)]},
+    {...result, outcomes:[{...result.outcomes[0],nextReplayDigest:"f".repeat(64)},...result.outcomes.slice(1)]},
+    {...result, outcomes:[{...result.outcomes[0],generationAfter:99},...result.outcomes.slice(1)]},
+    {...result, outcomes:[{...result.outcomes[0],generationBefore:99},...result.outcomes.slice(1)]},
+    {...result,status:"completed",moodleSourceEvidence:{...e,status:"failed"}},
+  ]) assert.throws(()=>buildUntrustedScheduledMoodleSourceOutcomes({
+    dbPath:f.dbPath,cycle:alteredCycle,schedulerContext:ctx,
+  }),{code:"moodle_source_evidence_invalid"});
   const context=scheduler(e);
   for(const c of [
     {...context,accounts:{...context.accounts,moodle:"foreign"}},
