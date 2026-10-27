@@ -53,8 +53,11 @@ function contained(root, candidate) {
     && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 function sameFile(left, right) {
+  // Windows may round FILETIME values differently across lstat/fstat.
+  // Keep the actual file identity (device+inode) and size checks.
   return left.dev === right.dev && left.ino === right.ino
-    && left.size === right.size && left.mtimeMs === right.mtimeMs;
+    && left.size === right.size
+    && (process.platform === "win32" || left.mtimeMs === right.mtimeMs);
 }
 // lstat EVERY existing component, including ancestors of the declared root.
 // Never follow symlinks, junctions, or an already-existing non-directory parent.
@@ -90,8 +93,12 @@ function inspectComponents(target, fileAtEnd = false) {
 function readBoundedFile(location, expectedStat, maxBytes) {
   let fd;
   try {
-    fd = fs.openSync(location, fs.constants.O_RDONLY
-      | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    // NONBLOCK is POSIX-specific and can reject normal Windows file opens.
+    // lstat has already attested a regular file, not a device or pipe.
+    const flags = fs.constants.O_RDONLY
+      | (process.platform === "win32" ? 0
+        : (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    fd = fs.openSync(location, flags);
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || !sameFile(expectedStat, opened) || opened.size > maxBytes) {
       refuse("history_unreadable");
