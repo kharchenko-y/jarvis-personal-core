@@ -1,0 +1,241 @@
+// ACQ-2C: bounded, offline, read-only inventory. Never confers recurring authority.
+import fs from "node:fs";
+import path from "node:path";
+import {
+  readScheduledAcquisitionJournal,
+  SCHEDULED_ACQUISITION_JOURNAL_VERSION,
+} from "./scheduled-acquisition-journal.js";
+
+const VERSION = "scheduled-acquisition-install-history-preflight-v1";
+const MAX_CANDIDATES = 16;
+const DEFAULT_MAX_BYTES = 1_048_576;
+const MAX_PATH_LENGTH = 4_096;
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+const GRANT_REF = /^sgrant\.[a-f0-9]{32}$/;
+const ACCOUNTING_REF = /^(?:sacct|sgrant)\.[a-f0-9]{32}$/;
+const REVIEW = new Set([
+  "invalid_inspection_request", "history_path_unsafe", "ambiguous_history_paths",
+  "history_unreadable", "history_foreign_identity", "history_state_requires_review",
+  "legacy_or_unknown_history_requires_operator_review",
+]);
+
+class PreflightRefusal extends Error {
+  constructor(reason) { super("installation history requires operator review"); this.reason = reason; }
+}
+function refuse(reason) { throw new PreflightRefusal(reason); }
+function plain(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.getPrototypeOf(value) === Object.prototype;
+}
+function exact(value, keys) {
+  return plain(value) && Object.keys(value).length === keys.length
+    && keys.every(key => Object.hasOwn(value, key));
+}
+function identifier(value) { return typeof value === "string" && IDENTIFIER.test(value); }
+function safePath(value) {
+  if (typeof value !== "string" || value.length < 1 || value.length > MAX_PATH_LENGTH
+      || !path.isAbsolute(value) || value.includes("\0")
+      || value.normalize("NFC") !== value || path.normalize(value) !== value
+      || value.split(/[\\/]/).some(segment => segment === "." || segment === "..")
+      || (process.platform === "win32" && path.parse(value).root.startsWith("\\\\"))) {
+    refuse("history_path_unsafe");
+  }
+  return value;
+}
+function pathKey(value) {
+  const normalized = path.normalize(value).normalize("NFC");
+  // Conservative on Unix too: case aliases must not produce a clean inventory.
+  return normalized.toLowerCase();
+}
+function contained(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative !== "" && relative !== ".."
+    && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+function sameFile(left, right) {
+  return left.dev === right.dev && left.ino === right.ino
+    && left.size === right.size && left.mtimeMs === right.mtimeMs;
+}
+// lstat EVERY existing component, including ancestors of the declared root.
+// Never follow symlinks, junctions, or an already-existing non-directory parent.
+function inspectComponents(target, fileAtEnd = false) {
+  const volume = path.parse(target).root;
+  let cursor = volume;
+  const segments = path.relative(volume, target).split(path.sep).filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    cursor = path.join(cursor, segments[i]);
+    let stat;
+    try { stat = fs.lstatSync(cursor); }
+    catch (error) {
+      if (error?.code === "ENOENT") return { missing: true };
+      refuse("history_unreadable");
+    }
+    if (stat.isSymbolicLink()) refuse("history_path_unsafe");
+    const last = i === segments.length - 1;
+    if (fileAtEnd && last ? !stat.isFile() : !stat.isDirectory()) {
+      refuse("history_path_unsafe");
+    }
+    let resolved;
+    try { resolved = fs.realpathSync.native(cursor); }
+    catch { refuse("history_unreadable"); }
+    if (pathKey(resolved) !== pathKey(cursor)) refuse("history_path_unsafe");
+    if (last) return { missing: false, stat };
+  }
+  refuse("history_path_unsafe");
+}
+function readBoundedFile(location, expectedStat, maxBytes) {
+  let fd;
+  try {
+    fd = fs.openSync(location, fs.constants.O_RDONLY
+      | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || !sameFile(expectedStat, opened) || opened.size > maxBytes) {
+      refuse("history_unreadable");
+    }
+    const content = fs.readFileSync(fd);
+    if (content.length > maxBytes || !sameFile(opened, fs.fstatSync(fd))) {
+      refuse("history_unreadable");
+    }
+    return content;
+  } catch (error) {
+    if (error instanceof PreflightRefusal) throw error;
+    refuse("history_unreadable");
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+function inspectSidecars(location) {
+  // These are only known adjacent warning signals, never a global owner search.
+  for (const suffix of [".scheduler-lock", ".write-lock", ".owner", ".publication"]) {
+    const state = inspectComponents(location + suffix, true);
+    if (!state.missing) refuse("history_state_requires_review");
+  }
+}
+function frozenDiagnosis(status, reason, count, inspected, present, missing, v3, charged, recover) {
+  return Object.freeze({
+    version: VERSION,
+    trust: "untrusted",
+    authoritative: false,
+    installationHistoryVerified: false,
+    operatorReviewRequired: true,
+    status, reason,
+    declaredPathsInspected: inspected === count && count > 0,
+    candidateCount: count,
+    inspectedCount: inspected,
+    presentCount: present,
+    missingCount: missing,
+    currentV3Count: v3,
+    chargedV3Count: charged,
+    recoveryOrPublicationObserved: recover,
+  });
+}
+/**
+ * Only the explicitly enumerated paths are inspected. Even complete absence in
+ * this declared scope is NOT proof of the operator's full installation history.
+ * Each candidate is {journalPath: absolute path, installationId: declared ID}.
+ * expectedIdentity binds installationId, databaseIdentity, policyIdentity,
+ * grantRef AND grantAccountingRef; no grant is created or inferred.
+ */
+export function inspectScheduledAcquisitionInstallationHistory({
+  inspectionRoot, candidateJournalPaths, expectedIdentity,
+  maxBytes = DEFAULT_MAX_BYTES,
+} = {}) {
+  let count = 0, inspected = 0, present = 0, missing = 0, v3 = 0, charged = 0;
+  let recoveryOrPublicationObserved = false;
+  try {
+    if (!Array.isArray(candidateJournalPaths) || candidateJournalPaths.length < 1
+        || candidateJournalPaths.length > MAX_CANDIDATES
+        || !exact(expectedIdentity, [
+          "installationId", "databaseIdentity", "policyIdentity",
+          "grantRef", "grantAccountingRef",
+        ])
+        || !identifier(expectedIdentity.installationId)
+        || !identifier(expectedIdentity.databaseIdentity)
+        || !identifier(expectedIdentity.policyIdentity)
+        || !GRANT_REF.test(expectedIdentity.grantRef)
+        || !ACCOUNTING_REF.test(expectedIdentity.grantAccountingRef)
+        || !Number.isSafeInteger(maxBytes) || maxBytes < 16_384
+        || maxBytes > 16 * 1024 * 1024) {
+      refuse("invalid_inspection_request");
+    }
+    count = candidateJournalPaths.length;
+    const root = safePath(inspectionRoot);
+    const rootStat = inspectComponents(root);
+    if (rootStat.missing) refuse("history_unreadable");
+    const seenPaths = new Set(), seenFiles = new Set();
+    for (const candidate of candidateJournalPaths) {
+      if (!exact(candidate, ["journalPath", "installationId"])
+          || !identifier(candidate.installationId)) {
+        refuse("invalid_inspection_request");
+      }
+      const location = safePath(candidate.journalPath);
+      if (!contained(root, location)) refuse("history_path_unsafe");
+      const key = pathKey(location);
+      if (seenPaths.has(key)) refuse("ambiguous_history_paths");
+      seenPaths.add(key);
+      // Reject both the journal and any known adjacent owner/lock signals.
+      inspectSidecars(location);
+      const state = inspectComponents(location, true);
+      if (state.missing) {
+        missing++;
+        inspected++;
+        continue;
+      }
+      present++;
+      const inode = state.stat.ino > 0 ? state.stat.dev + ":" + state.stat.ino : null;
+      if (inode && seenFiles.has(inode)) refuse("ambiguous_history_paths");
+      if (inode) seenFiles.add(inode);
+      if (state.stat.size > maxBytes) refuse("history_unreadable");
+      const bytes = readBoundedFile(location, state.stat, maxBytes);
+      let raw;
+      try { raw = JSON.parse(bytes.toString("utf8")); }
+      catch { refuse("legacy_or_unknown_history_requires_operator_review"); }
+      if (!plain(raw) || raw.version !== SCHEDULED_ACQUISITION_JOURNAL_VERSION) {
+        refuse("legacy_or_unknown_history_requires_operator_review");
+      }
+      let journal;
+      try { journal = readScheduledAcquisitionJournal({ journalPath: location, maxBytes }); }
+      catch { refuse("legacy_or_unknown_history_requires_operator_review"); }
+      // Detect a concurrent replacement/change across the existing v3 reader.
+      const again = inspectComponents(location, true);
+      if (again.missing || !sameFile(state.stat, again.stat)) refuse("history_unreadable");
+      if (!readBoundedFile(location, again.stat, maxBytes).equals(bytes)
+          || JSON.stringify(journal) !== JSON.stringify(raw)) {
+        refuse("history_unreadable");
+      }
+      if (candidate.installationId !== journal.installationId
+          || journal.installationId !== expectedIdentity.installationId
+          || journal.databaseIdentity !== expectedIdentity.databaseIdentity
+          || journal.policyIdentity !== expectedIdentity.policyIdentity
+          || journal.grantRef !== expectedIdentity.grantRef
+          || journal.grantAccountingRef !== expectedIdentity.grantAccountingRef) {
+        refuse("history_foreign_identity");
+      }
+      v3++;
+      const budget = journal.budgetWindow;
+      if (budget.lastChargeAtUnix !== null) charged++;
+      const risk = journal.runs.some(run => run.state !== "completed" || run.uncertain
+        || run.unitOutcomes.some(unit => unit.publication === "verified_published"))
+        || Object.values(journal.units).some(unit => unit.recoveryRequired
+          || unit.authenticationRequired || unit.authorizationBlocked
+          || unit.lastOutcome === "recovery_required");
+      if (risk) {
+        recoveryOrPublicationObserved = true;
+        refuse("history_state_requires_review");
+      }
+      inspected++;
+    }
+    if (v3 > 1) refuse("ambiguous_history_paths");
+    const status = v3 === 0 ? "no_history_within_declared_scope"
+      : charged > 0 ? "current_v3_charged_history" : "current_v3_uncharged_history";
+    const reason = v3 === 0 ? "declared_scope_only"
+      : charged > 0 ? "charged_history_present" : "current_journal_present";
+    return frozenDiagnosis(status, reason, count, inspected, present, missing,
+      v3, charged, recoveryOrPublicationObserved);
+  } catch (error) {
+    const reason = error instanceof PreflightRefusal && REVIEW.has(error.reason)
+      ? error.reason : "history_unreadable";
+    return frozenDiagnosis("operator_review_required", reason, count, inspected, present,
+      missing, v3, charged, recoveryOrPublicationObserved);
+  }
+}
