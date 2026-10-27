@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { deriveUntrustedScheduledMoodlePlanBinding } from "./scheduled-acquisition-moodle-plan-binding.js";
 import { createScheduledAcquisitionMoodleRequestGate, SCHEDULED_MOODLE_GATE_VERSION } from "./scheduled-acquisition-moodle-request-gate.js";
@@ -35,6 +38,13 @@ function safeOwnKeys(x, allowed) {
   return plain(x) && Reflect.ownKeys(x).every(k => typeof k === "string" &&
     allowed.has(k) && Object.hasOwn(Object.getOwnPropertyDescriptor(x, k), "value"));
 }
+function disposableDbPath(dbPath) {
+  try {
+    const root = fs.realpathSync(os.tmpdir());
+    const target = fs.realpathSync(dbPath);
+    return target.startsWith(root + path.sep) && fs.statSync(target).isFile();
+  } catch { return false; }
+}
 function sameBinding(a, b) {
   return a?.replayDigest === b?.replayDigest &&
     a?.durableFingerprint === b?.durableFingerprint;
@@ -51,7 +61,8 @@ function sameBinding(a, b) {
  */
 export function createOfflineScheduledMoodleCapabilitiesBridge(input = {}) {
   if (!safeOwnKeys(input, KEYS) || input.simulationOnly !== true ||
-    typeof input.dbPath !== "string" || !Array.isArray(input.offlineReplies) ||
+    typeof input.dbPath !== "string" || !disposableDbPath(input.dbPath) ||
+    !Array.isArray(input.offlineReplies) ||
     !plain(input.observations) ||
     Reflect.ownKeys(input.observations).length !== OBSERVATIONS.length ||
     !OBSERVATIONS.every(k => typeof Object.getOwnPropertyDescriptor(input.observations, k)?.value === "function") ||
