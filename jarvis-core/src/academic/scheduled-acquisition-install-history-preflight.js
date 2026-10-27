@@ -53,11 +53,13 @@ function contained(root, candidate) {
     && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 function sameFile(left, right) {
-  // Windows may round FILETIME values differently across lstat/fstat.
-  // Keep the actual file identity (device+inode) and size checks.
-  return left.dev === right.dev && left.ino === right.ino
-    && left.size === right.size
-    && (process.platform === "win32" || left.mtimeMs === right.mtimeMs);
+  // Hosted Windows Node 22.16 reports a DIFFERENT dev for lstat/fstat of
+  // the same exact regular file, while inode, size and mtime agree. Confirmed
+  // by CI-owned read-only fd witness; do not reject a real journal for that.
+  // Existing-path lstat, canonical root confinement, and byte re-read remain.
+  return left.ino === right.ino && left.size === right.size
+    && (process.platform === "win32"
+      || (left.dev === right.dev && left.mtimeMs === right.mtimeMs));
 }
 // lstat EVERY existing component, including ancestors of the declared root.
 // Never follow symlinks, junctions, or an already-existing non-directory parent.
