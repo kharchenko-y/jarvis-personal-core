@@ -94,7 +94,6 @@ function bindingArgs(candidatePlan, reconciliation, overrides = {}) {
 
 async function withAdmitted(t, { keys = ["courses", "capabilities", "assignments"], admittedUnits } = {}, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-c2b2p-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const journalPath = path.join(dir, "journal.json");
   const grant = grantFor(admittedUnits);
   initializeScheduledAcquisitionReconciliationJournal({
@@ -127,8 +126,12 @@ async function withAdmitted(t, { keys = ["courses", "capabilities", "assignments
     wake: { kind: "scheduled", missedTickCount: 0 },
   });
   t.after(() => {
-    if (reconciliation.singleFlightLease) {
-      releaseScheduledAcquisitionSingleFlight(reconciliation.singleFlightLease);
+    try {
+      if (reconciliation.singleFlightLease) {
+        releaseScheduledAcquisitionSingleFlight(reconciliation.singleFlightLease);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
   await fn({ candidatePlan, reconciliation, grant, journalPath });
@@ -298,6 +301,9 @@ test("reject forged effective extra/duplicate/reordered/noncandidate work and op
     mutate((p) => p.policyIdentity = "wrong");
     mutate((p) => p.backoffPolicyVersion = "wrong");
     mutate((p) => p.initialReplayDigest = "c".repeat(64));
+    const getterPlan = deepClone(reconciliation.effectivePlan);
+    Object.defineProperty(getterPlan.units[0], "reason", { get() { throw new Error("getter MUST NOT execute"); } });
+    rejects({ ...args, reconciliation: { ...reconciliation, effectivePlan: getterPlan } });
   });
 });
 
@@ -327,6 +333,7 @@ test("reject unbranded capability clones, missing lease, no-op/recovery and inve
     } });
     rejects({ ...args, reconciliation: { ...reconciliation, invocationCapability: null } });
     rejects({ ...args, reconciliation: { ...reconciliation, singleFlightLease: null } });
+    rejects({ ...args, reconciliation: { ...reconciliation, singleFlightLease: { ...reconciliation.singleFlightLease, runId: "forged-run" } } });
     rejects({ ...args, reconciliation: { ...reconciliation, status: "no_op" } });
     rejects({ ...args, reconciliation: { ...reconciliation, status: "recovery_required" } });
     rejects({ ...args, reconciliation: { ...reconciliation, providerCalls: 1 } });

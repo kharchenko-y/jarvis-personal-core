@@ -208,6 +208,8 @@ function validateEffective(candidate, reconciliation, expectedRunId, initialStat
     || effective.units.length !== SCHEDULED_ACQUISITION_UNIT_ORDER.length) {
     invalid("Effective plan binding/version/shape mismatch");
   }
+  // Validate untrusted nested fields BEFORE invoking canonical hash serialization.
+  dataOnly(effective);
   if (sha256(effective) !== reconciliation.effectivePlanDigest) invalid("Effective digest mismatch");
 
   const actualDue = [];
@@ -264,6 +266,12 @@ function validateEffective(candidate, reconciliation, expectedRunId, initialStat
   if (!isScheduledAcquisitionInvocationCapability(cap)
     || !reconciliation.singleFlightLease || typeof reconciliation.singleFlightLease !== "object") {
     invalid("Missing or forged in-process admission/lease evidence");
+  }
+  const lease = reconciliation.singleFlightLease;
+  exact(lease, ["version", "journalPath", "lockPath", "runId", "runtimeEpoch"]);
+  if (lease.version !== "scheduled-acquisition-single-flight-lease-v1"
+    || lease.runId !== expectedRunId || lease.runtimeEpoch !== cap.runtimeEpoch) {
+    invalid("Single-flight lease identity mismatch");
   }
   if (cap.schedulerRunId !== expectedRunId
     || cap.accounts?.moodle !== sourceAccount
