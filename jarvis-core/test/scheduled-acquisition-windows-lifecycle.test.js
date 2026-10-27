@@ -1004,6 +1004,197 @@ test("Windows synthetic task install inspect idempotent update remove never affe
 });
 
 
+// B4-F: Do not render child stderr/stdout, file contents, process environment,
+// arbitrary error messages or paths as forensic telemetry. Only enum/boolean/
+// numeric states from the CI-owned fixture and bounded process outcomes.
+const B4_FORENSIC_PHASES=new Set([
+  "install", "seed-worker", "seed-journal", "foreign-retired-sentinel",
+  "foreign-remove-refusal", "teardown-spawn", "gate-held", "contender-spawn",
+  "contender-queued", "release-gate-held", "retired", "retired-root",
+  "late-worker", "release-retired", "teardown-exit", "teardown-verified",
+  "queued-exit", "retirement-absent", "task-absent", "post-remove-worker",
+  "cleanup-release-gate-held", "cleanup-release-retired", "cleanup-queued",
+  "cleanup-teardown", "cleanup-inspect", "cleanup-remove", "unknown",
+]);
+const B4_KNOWN_REFUSALS=Object.freeze([
+  "acq2b_retired_fixture_requires_review",
+  "acq2b_fixture_unexpected_entry",
+  "acq2b_task_running",
+  "acq2b_closed_teardown_incomplete_task_absent",
+  "acq2b_remove_unverified",
+]);
+function b4SafeRefusal(text) {
+  if(typeof text!=="string") return null;
+  return B4_KNOWN_REFUSALS.find(code=>text.includes(code))??null;
+}
+function b4SafeCode(code) {
+  return Number.isSafeInteger(code) && code>=-1 && code<=65535 ? code : null;
+}
+function b4SafeSignal(signal) {
+  return typeof signal==="string" && /^SIG[A-Z]{2,12}$/.test(signal) ? signal : null;
+}
+function b4ChildForensics(child, result, timeoutObserved=false) {
+  return Object.freeze({
+    spawned:!!child,
+    exitCode:b4SafeCode(result?.code??child?.exitCode),
+    signal:b4SafeSignal(child?.signalCode),
+    killed:child?.killed===true,
+    timeoutObserved:timeoutObserved===true,
+    refusal:b4SafeRefusal(result?.stderr),
+  });
+}
+function b4PathPresent(location) {
+  try { return fs.existsSync(location); } catch { return null; }
+}
+function b4CaptureForensics({
+  iteration, phase, cleanupPhase, timedOutSignal, fixture, retired, barrier,
+  teardown, queued, teardownOutcome, queuedOutcome,
+  seed, late, after, cleanupInspect, cleanupRemove, bodyRemoveRefusal,
+}) {
+  const safePhase=value=>B4_FORENSIC_PHASES.has(value)?value:"unknown";
+  const paths=Object.freeze({
+    expectedFixture:b4PathPresent(fixture),
+    retiredFixture:b4PathPresent(retired),
+    originalGuard:b4PathPresent(path.join(fixture,".lifecycle-guard")),
+    retiredGuard:b4PathPresent(path.join(retired,".lifecycle-guard")),
+    gateHeld:b4PathPresent(path.join(barrier,"gate-held")),
+    contenderQueued:b4PathPresent(path.join(barrier,"contender-queued")),
+    retiredSignal:b4PathPresent(path.join(barrier,"retired")),
+    releaseGateHeld:b4PathPresent(path.join(barrier,"release-gate-held")),
+    releaseRetired:b4PathPresent(path.join(barrier,"release-retired")),
+  });
+  return Object.freeze({
+    version:"acq2b-b4-forensic-v1",
+    iteration:iteration===0||iteration===1?iteration:null,
+    phase:safePhase(phase),
+    cleanupPhase:safePhase(cleanupPhase),
+    timedOutSignal:safePhase(timedOutSignal??"unknown"),
+    paths,
+    taskInspect:Object.freeze({
+      attempted:cleanupInspect!==null,
+      exitCode:b4SafeCode(cleanupInspect?.status),
+      timedOut:cleanupInspect?.error?.code==="ETIMEDOUT",
+      refusal:b4SafeRefusal(cleanupInspect?.stderr),
+    }),
+    processes:Object.freeze({
+      teardown:b4ChildForensics(teardown,teardownOutcome),
+      queued:b4ChildForensics(queued,queuedOutcome),
+      seed:Object.freeze({exitCode:b4SafeCode(seed?.status),timedOut:seed?.error?.code==="ETIMEDOUT"}),
+      late:Object.freeze({exitCode:b4SafeCode(late?.status),timedOut:late?.error?.code==="ETIMEDOUT"}),
+      postRemove:Object.freeze({exitCode:b4SafeCode(after?.status),timedOut:after?.error?.code==="ETIMEDOUT"}),
+    }),
+    remove:Object.freeze({
+      bodyRefusal:b4SafeRefusal(bodyRemoveRefusal?.stderr),
+      cleanupAttempted:cleanupRemove!==null,
+      cleanupExitCode:b4SafeCode(cleanupRemove?.status),
+      cleanupTimedOut:cleanupRemove?.error?.code==="ETIMEDOUT",
+      cleanupRefusal:b4SafeRefusal(cleanupRemove?.stderr),
+    }),
+  });
+}
+// The actual assertion/transport Error references remain in .errors, ordered
+// primary body failure first, then ALL cleanup failures in encounter order.
+// An unsafe cleanup-only run is still RED, never silently converted to PASS.
+function b4PreserveFailures(bodyError, cleanupErrors, forensic) {
+  if(bodyError===null && cleanupErrors.length===0) return null;
+  const errors=bodyError===null?[...cleanupErrors]:[bodyError,...cleanupErrors];
+  const serialized=JSON.stringify(forensic);
+  // This must never be allowed to replace the original failure, even if
+  // future instrumentation accidentally expands the record.
+  const bounded=serialized.length<=2048?serialized:
+    '{"version":"acq2b-b4-forensic-v1","truncated":true}';
+  const result=new AggregateError(errors,
+    "B4 lifecycle failure; primary="+(bodyError===null?"cleanup":"body")+
+    "; cleanupFailures="+cleanupErrors.length+"; forensic="+bounded,
+    {cause:errors[0]});
+  result.name="B4ForensicFailure";
+  Object.defineProperty(result,"forensic",{value:forensic,enumerable:false});
+  return result;
+}
+
+test("B4-F primary body error and secondary cleanup error remain distinct, ordered, and failing",t=>{
+  const dir=temp(t);
+  const body=new Error("body-contender-signal-timeout private-token");
+  const cleanup=new Error("cleanup-retired-fixture-refused private-token");
+  const forensic=b4CaptureForensics({
+    iteration:1,phase:"contender-queued",cleanupPhase:"cleanup-remove",
+    timedOutSignal:"contender-queued",fixture:path.join(dir,"synthetic"),
+    retired:path.join(dir,"synthetic.retiring"),barrier:dir,
+    teardown:null,queued:null,teardownOutcome:null,queuedOutcome:null,
+    seed:{status:0},late:null,after:null,
+    cleanupInspect:{status:0},
+    cleanupRemove:{status:1,stderr:"acq2b_retired_fixture_requires_review secret=password"},
+    bodyRemoveRefusal:null,
+  });
+  const failed=b4PreserveFailures(body,[cleanup],forensic);
+  assert.ok(failed instanceof AggregateError);
+  assert.equal(failed.cause,body);
+  assert.deepEqual(failed.errors,[body,cleanup]);
+  assert.match(failed.message,/primary=body; cleanupFailures=1/);
+  assert.match(failed.message,/acq2b_retired_fixture_requires_review/);
+  assert.equal(failed.forensic.timedOutSignal,"contender-queued");
+  assert.ok(failed.message.length<2400);
+  assert.doesNotMatch(failed.message,/private-token|password|secret=/);
+  assert.throws(()=>{throw failed;},e=>e===failed);
+});
+test("B4-F cleanup-only refusal is the primary failing Error, not a pass",t=>{
+  const dir=temp(t),cleanup=new Error("cleanup failed");
+  const forensic=b4CaptureForensics({
+    iteration:0,phase:"task-absent",cleanupPhase:"cleanup-remove",
+    fixture:path.join(dir,"fixture"),retired:path.join(dir,"fixture.retiring"),barrier:dir,
+    teardown:null,queued:null,teardownOutcome:null,queuedOutcome:null,
+    seed:null,late:null,after:null,cleanupInspect:{status:0},
+    cleanupRemove:{status:1,stderr:"acq2b_retired_fixture_requires_review"},
+    bodyRemoveRefusal:null,
+  });
+  const failed=b4PreserveFailures(null,[cleanup],forensic);
+  assert.deepEqual(failed.errors,[cleanup]);
+  assert.equal(failed.cause,cleanup);
+  assert.match(failed.message,/primary=cleanup; cleanupFailures=1/);
+  assert.equal(failed.forensic.remove.cleanupExitCode,1);
+  assert.equal(failed.forensic.paths.retiredFixture,false);
+});
+test("B4-F normal body and verified cleanup preserve green result",()=>{
+  assert.equal(b4PreserveFailures(null,[],Object.freeze({
+    version:"acq2b-b4-forensic-v1",
+  })),null);
+});
+test("B4-F forensic envelope is fixed, enum-clamped, secret-free, and bounded",t=>{
+  const dir=temp(t),sensitive="Bearer-DO-NOT-LOG"+("x".repeat(20000));
+  const record=b4CaptureForensics({
+    iteration:999,phase:sensitive,cleanupPhase:sensitive,
+    timedOutSignal:sensitive,fixture:path.join(dir,"synthetic"),
+    retired:path.join(dir,"synthetic.retiring"),barrier:dir,
+    teardown:{exitCode:0,signalCode:sensitive,killed:true},
+    queued:{exitCode:null,signalCode:sensitive,killed:false},
+    teardownOutcome:{code:80000,stderr:sensitive},
+    queuedOutcome:{code:-500,stderr:sensitive},
+    seed:{status:0,error:{code:"ETIMEDOUT"}},late:{status:null},after:null,
+    cleanupInspect:{status:1,stderr:sensitive},
+    cleanupRemove:{status:1,stderr:sensitive},
+    bodyRemoveRefusal:{stderr:sensitive},
+  });
+  assert.ok(Object.isFrozen(record));
+  assert.equal(record.iteration,null);
+  assert.equal(record.phase,"unknown");
+  assert.equal(record.cleanupPhase,"unknown");
+  assert.equal(record.timedOutSignal,"unknown");
+  assert.equal(record.processes.teardown.signal,null);
+  assert.equal(record.processes.teardown.exitCode,null);
+  assert.equal(record.processes.queued.exitCode,null);
+  assert.equal(record.processes.seed.timedOut,true);
+  assert.equal(record.remove.cleanupRefusal,null);
+  assert.deepEqual(Object.keys(record.paths),[
+    "expectedFixture","retiredFixture","originalGuard","retiredGuard",
+    "gateHeld","contenderQueued","retiredSignal","releaseGateHeld","releaseRetired",
+  ]);
+  const failure=b4PreserveFailures(new Error("raw secret"),[],record);
+  assert.ok(failure.message.length<2400);
+  assert.doesNotMatch(failure.message,/Bearer-DO-NOT-LOG|raw secret/);
+  assert.ok(!JSON.stringify(record).includes(sensitive));
+  assert.equal(failure.errors.length,1);
+});
+
 test("B4: queued and late manual wakes cannot enter an atomically retired Windows fixture",
   {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
@@ -1021,81 +1212,144 @@ test("B4: queued and late manual wakes cannot enter an atomically retired Window
   for(let iteration=0;iteration<2;iteration++){
     const barrier=temp(t);
     let installed=false, teardown=null, queued=null;
+    let bodyError=null, phase="install", cleanupPhase="unknown", timedOutSignal=null;
+    const cleanupErrors=[];
+    let teardownOutcome=null, queuedOutcome=null, seed=null, late=null, after=null;
+    let cleanupInspect=null, cleanupRemove=null, bodyRemoveRefusal=null;
+    const waitB4Signal=async(signal,predicate)=>{
+      phase=signal;
+      try { await waitUntil(predicate,15000); }
+      catch(error) {
+        if(error?.message==="timed out waiting for synthetic lifecycle signal") timedOutSignal=signal;
+        throw error;
+      }
+    };
     try {
       const initial=run("Install");
       assert.equal(initial.status,0,initial.stderr);
       installed=true;
+      phase="seed-worker";
       const journal=path.join(fixture,"scheduler-journal.json");
-      const tick=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+      seed=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
         cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
       });
-      assert.equal(tick.status,0,tick.stderr);
+      assert.equal(seed.status,0,seed.stderr);
+      phase="seed-journal";
       const journalBefore=fs.readFileSync(journal);
       // Ambiguous retired-state provenance refuses Remove without unregistering
       // or touching the durable scheduler journal.
       if(iteration===0){
+        phase="foreign-retired-sentinel";
         fs.mkdirSync(retired);
+        phase="foreign-remove-refusal";
         const refused=run("Remove");
+        bodyRemoveRefusal=refused;
         assert.notEqual(refused.status,0,"foreign retirement path was accepted");
         assert.equal(run("Inspect").status,0);
         assert.deepEqual(fs.readFileSync(journal),journalBefore);
         fs.rmdirSync(retired);
       }
+      phase="teardown-spawn";
       teardown=spawn(powershell(),[
         "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
         "-File",manager,"-Mode","Remove",
       ],{cwd:repoRoot,env:{...syntheticEnv,ACQ2B_CI_TEARDOWN_BARRIER:barrier},
         windowsHide:true,stdio:["ignore","pipe","pipe"]});
-      const result=exitOf(teardown);
-      await waitUntil(()=>fs.existsSync(path.join(barrier,"gate-held")),15000);
+      const result=exitOf(teardown).then(outcome=>{
+        teardownOutcome=outcome;return outcome;
+      });
+      await waitB4Signal("gate-held",()=>fs.existsSync(path.join(barrier,"gate-held")));
       assert.ok(fs.existsSync(path.join(fixture,".lifecycle-guard")));
+      phase="contender-spawn";
       queued=spawn(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
         cwd:repoRoot,env:{...syntheticEnv,ACQ2B_CI_MUTEX_CONTENDER_DIR:barrier},
         windowsHide:true,stdio:["ignore","pipe","pipe"]});
-      const queuedResult=exitOf(queued);
+      const queuedResult=exitOf(queued).then(outcome=>{
+        queuedOutcome=outcome;return outcome;
+      });
       // A real worker has observed the occupied lifecycle gate. No guessed
       // scheduler timing or sleep-based race injection is used here.
-      await waitUntil(()=>fs.existsSync(path.join(barrier,"contender-queued")),15000);
+      await waitB4Signal("contender-queued",()=>fs.existsSync(path.join(barrier,"contender-queued")));
+      phase="release-gate-held";
       fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
-      await waitUntil(()=>fs.existsSync(path.join(barrier,"retired")),15000);
+      await waitB4Signal("retired",()=>fs.existsSync(path.join(barrier,"retired")));
+      phase="retired-root";
       assert.equal(fs.existsSync(fixture),false,"admission root still exists after retirement");
       assert.ok(fs.existsSync(path.join(retired,".lifecycle-guard")));
       // A new manual wake after retirement cannot recreate the old root.
-      const late=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+      phase="late-worker";
+      late=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
         cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
       });
       assert.notEqual(late.status,0,"late worker entered a retired installation");
       assert.equal(fs.existsSync(fixture),false);
+      phase="release-retired";
       fs.writeFileSync(path.join(barrier,"release-retired"),"go");
+      phase="teardown-exit";
       const removed=await result;
       assert.equal(removed.code,0,removed.stderr);
+      phase="teardown-verified";
       const outcome=JSON.parse(removed.stdout.trim());
       assert.equal(outcome.status,"removed");
       assert.equal(outcome.otherTaskInventoryUnchanged,true);
       assert.equal(outcome.syntheticFixtureAbsent,true);
       installed=false;
+      phase="queued-exit";
       const loser=await queuedResult;
       assert.notEqual(loser.code,0,"queued worker entered during fixture retirement");
       assert.equal(fs.existsSync(fixture),false);
       assert.equal(fs.existsSync(retired),false);
+      phase="task-absent";
       assert.notEqual(run("Inspect").status,0,"Task Scheduler registration survived retirement");
       // A worker launched after complete teardown also fails closed.
-      const after=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
+      phase="post-remove-worker";
+      after=spawnSync(process.execPath,[worker,"--fixture-root",fixture,"--mode","fresh"],{
         cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
       });
       assert.notEqual(after.status,0);
       assert.equal(fs.existsSync(fixture),false);
+    } catch(error) {
+      bodyError=error;
     } finally {
-      // Release only CI synchronization gates; do not delete an uncertain
-      // retired fixture or overwrite the actual synthetic task.
-      fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
-      fs.writeFileSync(path.join(barrier,"release-retired"),"go");
-      if(queued && queued.exitCode===null) queued.kill();
-      if(teardown && teardown.exitCode===null) teardown.kill();
-      if(installed && run("Inspect").status===0){
-        const cleanup=run("Remove");
-        assert.equal(cleanup.status,0,cleanup.stderr);
+      // Every step is attempted separately. None can mask the earlier body
+      // error, and any cleanup failure also makes this test RED. Only gates
+      // owned by this CI test are released; uncertain retired roots stay.
+      const cleanupStep=(name,action)=>{
+        cleanupPhase=name;
+        try { action(); } catch(error) { cleanupErrors.push(error); }
+      };
+      cleanupStep("cleanup-release-gate-held",()=>{
+        fs.writeFileSync(path.join(barrier,"release-gate-held"),"go");
+      });
+      cleanupStep("cleanup-release-retired",()=>{
+        fs.writeFileSync(path.join(barrier,"release-retired"),"go");
+      });
+      cleanupStep("cleanup-queued",()=>{
+        if(queued && queued.exitCode===null) queued.kill();
+      });
+      cleanupStep("cleanup-teardown",()=>{
+        if(teardown && teardown.exitCode===null) teardown.kill();
+      });
+      if(installed) {
+        cleanupStep("cleanup-inspect",()=>{
+          cleanupInspect=run("Inspect");
+          assert.equal(cleanupInspect.status,0,
+            "B4 synthetic task not safely inspectable before teardown");
+        });
+        if(cleanupInspect?.status===0) {
+          cleanupStep("cleanup-remove",()=>{
+            cleanupRemove=run("Remove");
+            assert.equal(cleanupRemove.status,0,cleanupRemove.stderr);
+          });
+        }
       }
     }
+    const forensic=b4CaptureForensics({
+      iteration,phase,cleanupPhase,timedOutSignal,fixture,retired,barrier,
+      teardown,queued,teardownOutcome,queuedOutcome,
+      seed,late,after,cleanupInspect,cleanupRemove,bodyRemoveRefusal,
+    });
+    const failed=b4PreserveFailures(bodyError,cleanupErrors,forensic);
+    if(failed) throw failed;
   }
 });
