@@ -383,6 +383,26 @@ test("C2C-T2 journal mutation AFTER first debit refuses next attempt without ref
   assert.equal(b.snapshot().simulatedResponses,0);
 });
 
+test("C2C-T2 stale or stolen single-flight lock blocks additional prepaid attempt",async(t)=>{
+  const f=fixture(t),arb=make(f);
+  const a=arb.createUnitTransport(source(f,CAP,{offlineReplies:[reply()]}).spec);
+  const b=arb.createUnitTransport(source(f,COURSES,{offlineReplies:[reply()]}).spec);
+  await client(a).getSiteInfo();
+  assert.equal(arb.snapshot().attemptedHttp,1);
+  const lockPath=f.reconciliation.singleFlightLease.lockPath;
+  const original=fs.readFileSync(lockPath,"utf8");
+  try {
+    const forged=JSON.parse(original);
+    forged.runtimeEpoch="stolen-epoch";
+    fs.writeFileSync(lockPath,JSON.stringify(forged));
+    await denied(()=>client(b).getSiteInfo());
+    assert.equal(arb.snapshot().attemptedHttp,1);
+    assert.equal(b.snapshot().attemptedHttp,0);
+    assert.equal(b.snapshot().simulatedResponses,0);
+    assert.equal(state(f).runs[0].reservedBudget.httpAttempts,5);
+  } finally { fs.writeFileSync(lockPath,original); }
+});
+
 test("C2C-T2 simulated interruption cannot refund durable prepaid reservation",async(t)=>{
   const f=fixture(t),arb=make(f);
   const tr=arb.createUnitTransport(source(f,CAP,{
