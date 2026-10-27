@@ -27,6 +27,8 @@ const EVIDENCE_KEYS = [
   "ownerId", "ownerGeneration", "initialStateBinding", "finalStateBinding",
   "records", "status",
 ];
+const NORMALIZED_EVIDENCE_KEYS = [...EVIDENCE_KEYS, "trust", "authoritative",
+  "httpAttempts", "oauthAttempts", "providerContact", "publication"];
 const BINDING = ["replayDigest", "durableFingerprint"];
 const RUNTIME_FIELDS = [
   "runId","runtimeEpoch","installationId","databaseIdentity","grantRef",
@@ -190,7 +192,18 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
     const exp={cycleId:cycle.cycleId,sourceAccount:schedulerContext.accounts?.moodle,
       sourceKeys:cycle.outcomes[0].sourceKeys,scopes:cycle.outcomes[0].scopes,
       ownerId:raw.ownerId,ownerGeneration:cycle.initialOwnerGeneration};
-    const evidence=normalizeMoodleSourceEvidence(raw,exp);
+    // The cycle deliberately exports a normalized, untrusted diagnostic.
+    // Permit that exact representation as well as the exact raw source wire.
+    // Never discard unknown fields or let a caller provide its own authority.
+    let sourceWire=raw;
+    if (Object.hasOwn(raw,"trust") || Object.hasOwn(raw,"authoritative")) {
+      exact(raw,NORMALIZED_EVIDENCE_KEYS);
+      if (raw.trust!=="untrusted" || raw.authoritative!==false ||
+        raw.httpAttempts!==null || raw.oauthAttempts!==null ||
+        raw.providerContact!=="unknown" || raw.publication!=="unknown") invalid();
+      sourceWire=Object.fromEntries(EVIDENCE_KEYS.map(k=>[k,raw[k]]));
+    }
+    const evidence=normalizeMoodleSourceEvidence(sourceWire,exp);
     if (evidence.initialStateBinding.replayDigest !== cycle.initialReplayDigest ||
       !ident(schedulerContext.runId) ||
       schedulerContext.candidatePlanDigest !== evidence.planDigest ||
