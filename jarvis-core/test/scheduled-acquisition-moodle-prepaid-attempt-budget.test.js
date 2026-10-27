@@ -39,7 +39,7 @@ const fault=kind=>({throwCode:kind});
 function fixture(t,{unitCaps={[CAP]:2,[COURSES]:3},selected=[CAP,COURSES],
   maxRolling=100}={}) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"jarvis-c2c-t2-"));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+
   const journalPath=path.join(dir,"journal.json");
   const descriptors=selected.map(scheduledAcquisitionUnitDescriptor);
   const unique=x=>[...new Set(x)];
@@ -94,8 +94,12 @@ function fixture(t,{unitCaps={[CAP]:2,[COURSES]:3},selected=[CAP,COURSES],
     wallNowUnix:NOW,monotonicNowMs:10000,globalStop:false,
     wake:{kind:"scheduled",missedTickCount:0},
   });
-  t.after(()=>{if(reconciliation.singleFlightLease)
-    releaseScheduledAcquisitionSingleFlight(reconciliation.singleFlightLease);});
+  t.after(()=>{
+    try {
+      if(reconciliation.singleFlightLease)
+        releaseScheduledAcquisitionSingleFlight(reconciliation.singleFlightLease);
+    } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+  });
   assert.equal(reconciliation.status,"admitted");
   const journal=readScheduledAcquisitionJournal({
     journalPath,maxBytes:grant.journalPolicy.maxBytes,
