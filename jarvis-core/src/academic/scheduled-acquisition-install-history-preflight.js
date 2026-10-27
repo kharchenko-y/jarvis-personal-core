@@ -92,11 +92,18 @@ function readBoundedFile(location, expectedStat, maxBytes) {
     if (!opened.isFile() || !sameFile(expectedStat, opened) || opened.size > maxBytes) {
       refuse("history_unreadable");
     }
-    const content = fs.readFileSync(fd);
-    if (content.length > maxBytes || !sameFile(opened, fs.fstatSync(fd))) {
+    // A file may grow AFTER fstat. Never allocate/read without a hard cap.
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const n = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (n === 0) break;
+      length += n;
+    }
+    if (length > maxBytes || !sameFile(opened, fs.fstatSync(fd))) {
       refuse("history_unreadable");
     }
-    return content;
+    return buffer.subarray(0, length);
   } catch (error) {
     if (error instanceof PreflightRefusal) throw error;
     refuse("history_unreadable");
