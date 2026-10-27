@@ -371,6 +371,79 @@ test("reject forged candidate source proof, malformed structures and authority c
   });
 });
 
+
+test("nested candidate array accessors are rejected without executing attacker code", async (t) => {
+  await withAdmitted(t, {}, async ({ candidatePlan, reconciliation }) => {
+    const args = bindingArgs(candidatePlan, reconciliation);
+    for (const [label, select] of [
+      ["sourceOrder", (value) => value.plan.sourceOrder],
+      ["sources", (value) => value.plan.sources],
+      ["sourceKeys", (value) => value.plan.sources[0].sourceKeys],
+      ["scopes", (value) => value.plan.sources[0].scopes],
+    ]) {
+      const candidate = deepClone(candidatePlan);
+      let getterCalls = 0;
+      Object.defineProperty(select(candidate), "0", {
+        configurable: true, enumerable: true,
+        get() { getterCalls += 1; throw new Error("secret candidate getter executed"); },
+      });
+      rejects({ ...args, candidatePlan: candidate });
+      assert.equal(getterCalls, 0, label);
+    }
+  });
+});
+
+test("nested effective array accessors are rejected before reads or hashing", async (t) => {
+  await withAdmitted(t, {}, async ({ candidatePlan, reconciliation }) => {
+    const args = bindingArgs(candidatePlan, reconciliation);
+    for (const [label, select] of [
+      ["units", (value) => value.units],
+      ["unit dependencies", (value) => value.units[2].dependencies],
+    ]) {
+      const effectivePlan = deepClone(reconciliation.effectivePlan);
+      let getterCalls = 0;
+      Object.defineProperty(select(effectivePlan), "0", {
+        configurable: true, enumerable: true,
+        get() { getterCalls += 1; throw new Error("secret effective getter executed"); },
+      });
+      rejects({ ...args, reconciliation: { ...reconciliation, effectivePlan } });
+      assert.equal(getterCalls, 0, label);
+    }
+  });
+});
+
+test("candidate and effective arrays reject holes, symbols, extra keys and non-data descriptors", async (t) => {
+  await withAdmitted(t, {}, async ({ candidatePlan, reconciliation }) => {
+    const args = bindingArgs(candidatePlan, reconciliation);
+    const malformed = [
+      ["sparse", (array) => { delete array[0]; }],
+      ["symbol", (array) => { array[Symbol("hidden")] = true; }],
+      ["extra key", (array) => { array.unapproved = true; }],
+      ["nonenumerable index", (array) => {
+        Object.defineProperty(array, "0", { value: array[0], enumerable: false, configurable: true });
+      }],
+      ["symbol iterator accessor", (array, onGetter) => {
+        Object.defineProperty(array, Symbol.iterator, {
+          configurable: true, get() { onGetter(); throw new Error("secret iterator getter executed"); },
+        });
+      }],
+    ];
+    for (const [label, mutate] of malformed) {
+      const candidate = deepClone(candidatePlan);
+      let candidateCalls = 0;
+      mutate(candidate.plan.sources[0].sourceKeys, () => { candidateCalls += 1; });
+      rejects({ ...args, candidatePlan: candidate });
+      assert.equal(candidateCalls, 0, \`candidate \${label}\`);
+
+      const effectivePlan = deepClone(reconciliation.effectivePlan);
+      let effectiveCalls = 0;
+      mutate(effectivePlan.units[2].dependencies, () => { effectiveCalls += 1; });
+      rejects({ ...args, reconciliation: { ...reconciliation, effectivePlan } });
+      assert.equal(effectiveCalls, 0, \`effective \${label}\`);
+    }
+  });
+});
+
 test("actual offline no-op reconciliation fails closed", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-c2b2p-noop-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

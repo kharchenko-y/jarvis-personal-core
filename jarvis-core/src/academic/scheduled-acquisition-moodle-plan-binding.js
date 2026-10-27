@@ -113,8 +113,29 @@ function dataOnly(value) {
       if (seen.has(current)) invalid("Cyclic or shared data structure");
       seen.add(current);
       if (Array.isArray(current)) {
-        if (current.length > 512 || Object.keys(current).length !== current.length) invalid("Invalid input array");
-        for (const item of current) visit(item, depth + 1);
+        // Inspect descriptors only: neither array iteration nor indexed reads are
+        // safe until every own index has been proven to be a data property.
+        const keys = Reflect.ownKeys(current);
+        const lengthDescriptor = Object.getOwnPropertyDescriptor(current, "length");
+        const length = lengthDescriptor?.value;
+        if (!lengthDescriptor || !Object.hasOwn(lengthDescriptor, "value")
+          || !Number.isSafeInteger(length) || length < 0 || length > 512
+          || keys.length !== length + 1 || keys[length] !== "length") {
+          invalid("Invalid input array");
+        }
+        const values = new Array(length);
+        for (let index = 0; index < length; index += 1) {
+          const key = String(index);
+          if (keys[index] !== key) invalid("Invalid input array");
+          const descriptor = Object.getOwnPropertyDescriptor(current, key);
+          if (!descriptor || !Object.hasOwn(descriptor, "value") || descriptor.enumerable !== true) {
+            invalid("Executable or non-data array index");
+          }
+          values[index] = descriptor.value;
+        }
+        for (let index = 0; index < length; index += 1) {
+          visit(values[index], depth + 1);
+        }
       } else {
         if (Reflect.ownKeys(current).length > 256) invalid("Oversized input object");
         for (const key of Reflect.ownKeys(current)) {
@@ -196,6 +217,7 @@ function validateEffective(candidate, reconciliation, expectedRunId, initialStat
 
   const effective = reconciliation.effectivePlan;
   exact(effective, EFFECTIVE_KEYS);
+  dataOnly(effective);
   if (effective.version !== SCHEDULED_ACQUISITION_EFFECTIVE_PLAN_VERSION
     || effective.policyIdentity !== SCHEDULED_ACQUISITION_POLICY_VERSION
     || effective.backoffPolicyVersion !== SCHEDULED_ACQUISITION_BACKOFF_POLICY_VERSION
@@ -208,8 +230,7 @@ function validateEffective(candidate, reconciliation, expectedRunId, initialStat
     || effective.units.length !== SCHEDULED_ACQUISITION_UNIT_ORDER.length) {
     invalid("Effective plan binding/version/shape mismatch");
   }
-  // Validate untrusted nested fields BEFORE invoking canonical hash serialization.
-  dataOnly(effective);
+  // Nested arrays were descriptor-checked before plan field access or hashing.
   if (sha256(effective) !== reconciliation.effectivePlanDigest) invalid("Effective digest mismatch");
 
   const actualDue = [];
