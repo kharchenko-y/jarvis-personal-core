@@ -372,6 +372,41 @@ test("C2C-T1 rejects non-disposable World State and unpaired HTTP function befor
   assert.equal(gate.snapshot().simulatedResponses,0);
 });
 
+test("C2C-T1 real MoodleClient.listCourses hidden site-info call cannot borrow capabilities admission",async(t)=>{
+  const f=scheduledFixture(t,{httpLimit:2});
+  const approved=Object.freeze({
+    version:SCHEDULED_MOODLE_GATE_VERSION,operationId:f.descriptor.operationId,
+    grantRef:f.grant.grantRef,installationId:f.grant.installationId,
+    sourceAccount:ACCOUNT,runId:RUN,planDigest:f.reconciliation.effectivePlanDigest,
+    worldStateDigest:f.initialStateBinding.durableFingerprint,
+    runtimeEpoch:"synthetic-epoch",unitId:UNIT,
+    allowedFunctions:Object.freeze([FUNCTION]),
+    totalHttpLimit:2,unitHttpLimit:2,deadlineUnix:NOW+60,
+    startedMonotonicMs:10000,runtimeLimitMs:5000,
+  });
+  const gate=createScheduledAcquisitionMoodleRequestGate({
+    approved,offlineReplies:[ok(),ok()],...f.observations,
+  });
+  await assert.rejects(()=>gate.beforeHttpAttempt(Object.freeze({
+    kind:"api",functionName:FUNCTION,method:"POST",attemptIndex:0,
+    operationId:"moodle.courses.read",
+  })),{code:"invalid_descriptor"});
+  assert.equal(gate.snapshot().attemptedHttp,0);
+  const client=new MoodleClient({
+    baseUrl:"https://moodle.invalid",token:"dummy-offline-no-credential",
+    fetchImpl:gate.fetchImpl,beforeHttpAttempt:gate.beforeHttpAttempt,
+    requestOperationId:f.descriptor.operationId,cacheTtlMs:0,maxRetries:0,
+  });
+  await assert.rejects(()=>client.listCourses(),{
+    code:"request_guard_denied",
+  });
+  assert.equal(gate.snapshot().lastRefusal,"unsafe_function");
+  assert.equal(gate.snapshot().attemptedHttp,1,
+    "hidden getSiteInfo was admitted, but enrollment was not");
+  assert.equal(gate.snapshot().simulatedResponses,1);
+  assert.deepEqual(f.observationsLog,["grant","kill","world","clock"]);
+});
+
 test("C2C-T1 distinct independent C2A unit gates do NOT establish a shared global ledger",async()=>{
   const state={spent:0,globalCeiling:1};
   const mk=unitId=>{
