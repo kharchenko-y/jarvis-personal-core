@@ -164,35 +164,23 @@ test("C2B1 capabilities and courses evidence survives later assignments failure 
   assert.ok(inspectWorldStateAccess(f.dbPath).owner,"partial ingest must not discard owner");
   assert.ok(!JSON.stringify(e).includes("fake-secret"));
   assert.ok(!JSON.stringify(result).includes("/student/991"));
-  // The failed run can mutate replay beyond the last verified scope.
-  // Recovery-only diagnostics retain earlier verified local source scopes,
-  // but never claim that the changed state is a published successor.
-  const diagnostic=buildUntrustedScheduledMoodleSourceOutcomes({
+  // Failed ingestion can mutate replay and leave a purpose-bound
+  // publication barrier from coordinator release. Its local scope record
+  // remains available, but no scheduler terminal evidence can be emitted
+  // while that recovery state is ambiguous.
+  const beforeAccess=inspectWorldStateAccess(f.dbPath);
+  const savedOwner=fs.readFileSync(f.dbPath+".acq-access/owner.json");
+  const barrierPath=f.dbPath+".acq-access/publication.json";
+  const savedBarrier=fs.existsSync(barrierPath)?fs.readFileSync(barrierPath):null;
+  assert.throws(()=>buildUntrustedScheduledMoodleSourceOutcomes({
     dbPath:f.dbPath,cycle:result,schedulerContext:scheduler(e),
-  });
-  assert.equal(diagnostic.trust,"untrusted");
-  assert.equal(diagnostic.authoritative,false);
-  assert.equal(diagnostic.cycleStatus,"recovery_required");
-  assert.equal(diagnostic.recoveryRequired,true);
-  assert.equal(diagnostic.finalStateBinding,null);
-  assert.deepEqual(diagnostic.selectedUnits,[
-    "moodle:capabilities","moodle:courses","moodle:assignments","moodle:submissions",
-  ]);
-  assert.deepEqual(diagnostic.units.map(u=>u.disposition),[
-    "uncertain","uncertain","uncertain","blocked_pre_dispatch",
-  ]);
-  for (const row of diagnostic.units) {
-    assert.equal(row.providerContact,"unknown");
-    assert.equal(row.publication,"unknown");
-    assert.equal(row.httpAttempts,null);
-    assert.equal(row.oauthAttempts,null);
-    assert.equal(row.finalStateBinding,null);
-  }
-  const realFinal=binding(f.dbPath);
-  assert.equal(diagnostic.durableReplayVerified,true);
-  assert.equal(diagnostic.sourceSuccessorBindingMatched,
-    realFinal.replayDigest===e.finalStateBinding.replayDigest &&
-    realFinal.durableFingerprint===e.finalStateBinding.durableFingerprint);
+  }),{code:"moodle_source_evidence_invalid"});
+  assert.deepEqual(fs.readFileSync(f.dbPath+".acq-access/owner.json"),savedOwner);
+  assert.equal(fs.existsSync(barrierPath),savedBarrier!==null);
+  if(savedBarrier!==null)assert.deepEqual(fs.readFileSync(barrierPath),savedBarrier);
+  assert.ok(beforeAccess.owner);
+  assert.equal(result.moodleSourceEvidence.records[0].state,"verified");
+  assert.equal(result.moodleSourceEvidence.records[1].state,"verified");
 
   // A foreign changed owner must NEVER be mistaken for the original
   // generation; the adapter must refuse without deleting or fixing residue.
