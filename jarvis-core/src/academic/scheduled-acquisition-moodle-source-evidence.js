@@ -65,6 +65,34 @@ function same(a,b) {
 function arrayEqual(a,b) {
   return Array.isArray(a) && a.length === b.length && a.every((x,i)=>x===b[i]);
 }
+// The planning diagnostic is caller-visible untrusted data. Compare descriptor
+// values against the freshly derived, branded result; never JSON-serialize
+// caller arrays/objects before ruling out executable accessors and keys.
+function sameClosedData(candidate, expected) {
+  const seen=new WeakSet();
+  let nodes=0;
+  function visit(a,b,depth) {
+    if (++nodes>2048 || depth>32) return false;
+    if (b===null || typeof b!=="object") return Object.is(a,b);
+    const array=Array.isArray(b);
+    if (!a || typeof a!=="object" || Array.isArray(a)!==array ||
+      Object.getPrototypeOf(a)!==(array?Array.prototype:Object.prototype) ||
+      seen.has(a)) return false;
+    seen.add(a);
+    const expectedKeys=Reflect.ownKeys(b);
+    const actualKeys=Reflect.ownKeys(a);
+    if (expectedKeys.length!==actualKeys.length ||
+      actualKeys.some(k=>typeof k!=="string" || !expectedKeys.includes(k))) return false;
+    for(const key of expectedKeys) {
+      const descriptor=Object.getOwnPropertyDescriptor(a,key);
+      const trusted=Object.getOwnPropertyDescriptor(b,key);
+      if (!descriptor || !Object.hasOwn(descriptor,"value") ||
+        !Object.hasOwn(trusted,"value") || !visit(descriptor.value,trusted.value,depth+1)) return false;
+    }
+    return true;
+  }
+  return visit(candidate,expected,0);
+}
 function orderedSelection(sourceKeys,scopes) {
   if (!Array.isArray(sourceKeys) || !Array.isArray(scopes) ||
     sourceKeys.length === 0 || sourceKeys.length > DEPENDENCY_ORDER.length ||
@@ -229,7 +257,7 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
       initialStateBinding:evidence.initialStateBinding,
     });
     if (!plain(sourcePlanning.planBinding) ||
-      canonicalJson(sourcePlanning.planBinding) !== canonicalJson(verifiedPlanBinding) ||
+      !sameClosedData(sourcePlanning.planBinding,verifiedPlanBinding) ||
       schedulerContext.candidatePlanDigest !== verifiedPlanBinding.schedulerCandidatePlanDigest ||
       schedulerContext.effectivePlanDigest !== verifiedPlanBinding.schedulerEffectivePlanDigest ||
       schedulerContext.runtimeEpoch !== sourcePlanning.reconciliation.singleFlightLease.runtimeEpoch ||
