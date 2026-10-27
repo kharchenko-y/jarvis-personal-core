@@ -121,7 +121,23 @@ export function createOfflineScheduledMoodlePrepaidBudget(input={}) {
   const due=reconciliation.effectivePlan.units.filter(u=>u.disposition==="due").map(u=>u.unitId);
   const selected=SCHEDULED_ACQUISITION_UNIT_ORDER.filter(u=>cap.selectedUnits.includes(u));
   const runtime=journal.runs.filter(r=>r.state==="reserved" || r.state==="started");
-  if (claimedCapabilities.has(cap) || runtime.length!==1 ||
+  // The journal bytes alone do not bind a path. The in-process reconciliation
+  // must supply the same single-flight lease and its existing lock record.
+  const lease=reconciliation.singleFlightLease;
+  let locked=false;
+  try {
+    const lock=JSON.parse(fs.readFileSync(lease.lockPath,"utf8"));
+    locked=Object.isFrozen(lease) &&
+      lease.version==="scheduled-acquisition-single-flight-lease-v1" &&
+      lease.journalPath===path.resolve(input.journalPath) &&
+      lease.lockPath===lease.journalPath+".scheduler-lock" &&
+      lease.runId===cap.schedulerRunId &&
+      lease.runtimeEpoch===cap.runtimeEpoch &&
+      lock.version==="scheduled-acquisition-single-flight-v1" &&
+      lock.journalPathHash===sha256(lease.journalPath) &&
+      lock.runId===lease.runId && lock.runtimeEpoch===lease.runtimeEpoch;
+  } catch { locked=false; }
+  if (!locked || claimedCapabilities.has(cap) || runtime.length!==1 ||
     !sameArray(cap.selectedUnits,selected) || !sameArray(due,selected) ||
     selected.length<2 || selected.some(u=>!Object.hasOwn(HTTP_FUNCTIONS,u)) ||
     !selected.every(u=>g.admittedUnits.includes(u)) ||
