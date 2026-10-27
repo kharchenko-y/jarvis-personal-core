@@ -356,13 +356,21 @@ function createMoodleOperation(config) {
         cycleId,sourceAccount:account,sourceKeys:refreshSources,scopes:refreshScopes,
         ownerId:ownerProof.ownerId,ownerGeneration:0,
       });
-      if (stopped) return Object.freeze({status:"failed",sourceEvidence:evidence});
+      // Return only the closed wire fields. The coordinator independently
+      // normalizes this untrusted result; internal "trust" presentation
+      // metadata must not become an extra wire property.
+      const wire=Object.freeze({...data,
+        sourceKeys:Object.freeze([...data.sourceKeys]),
+        scopes:Object.freeze([...data.scopes]),
+        records:Object.freeze([...data.records]),
+      });
+      if (stopped) return Object.freeze({status:"failed",sourceEvidence:wire});
       const replay = requireMatchedReplay(databasePath, "moodle_replay_unavailable");
       if (replay.actualDigest !== evidence.finalStateBinding.replayDigest) {
-        return Object.freeze({status:"failed",sourceEvidence:evidence});
+        return Object.freeze({status:"failed",sourceEvidence:wire});
       }
       return Object.freeze({
-        status:"verified_in_place",nextReplayDigest:replay.actualDigest,sourceEvidence:evidence,
+        status:"verified_in_place",nextReplayDigest:replay.actualDigest,sourceEvidence:wire,
       });
     } catch {
       return Object.freeze({status:"failed"});
