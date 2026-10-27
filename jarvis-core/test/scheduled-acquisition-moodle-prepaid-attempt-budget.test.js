@@ -251,7 +251,7 @@ test("C2C-T2 per-unit exhaustion applies independently of remaining shared budge
   const arb=make(f);
   const a=arb.createUnitTransport(source(f,CAP,{offlineReplies:[reply(),reply()]}).spec);
   const b=arb.createUnitTransport(source(f,COURSES,{offlineReplies:[reply(),reply(),reply()]}).spec);
-  assert.equal((await client(a,{},{maxRetries:0}).getSiteInfo()).userid,17);
+  assert.equal((await client(a,async()=>{},{maxRetries:0}).getSiteInfo()).userid,17);
   await denied(()=>client(a).getSiteInfo());
   assert.equal(arb.snapshot().unitAttempts[CAP],1);
   assert.equal(arb.snapshot().attemptedHttp,1);
