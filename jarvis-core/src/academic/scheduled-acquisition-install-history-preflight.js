@@ -78,7 +78,11 @@ function inspectComponents(target, fileAtEnd = false) {
     let resolved;
     try { resolved = fs.realpathSync.native(cursor); }
     catch { refuse("history_unreadable"); }
-    if (pathKey(resolved) !== pathKey(cursor)) refuse("history_path_unsafe");
+    // Windows realpath may expand 8.3 aliases or reformat a native path.
+    // lstat rejects reparse links; compare canonical ROOT to canonical FILE below.
+    if (process.platform !== "win32" && pathKey(resolved) !== pathKey(cursor)) {
+      refuse("history_path_unsafe");
+    }
     if (last) return { missing: false, stat };
   }
   refuse("history_path_unsafe");
@@ -169,6 +173,7 @@ export function inspectScheduledAcquisitionInstallationHistory({
     const root = safePath(inspectionRoot);
     const rootStat = inspectComponents(root);
     if (rootStat.missing) refuse("history_unreadable");
+    const canonicalRoot = fs.realpathSync.native(root);
     const seenPaths = new Set(), seenFiles = new Set();
     for (const candidate of candidateJournalPaths) {
       if (!exact(candidate, ["journalPath", "installationId"])
@@ -189,6 +194,9 @@ export function inspectScheduledAcquisitionInstallationHistory({
         continue;
       }
       present++;
+      // Canonical confinement is independent of Windows short-name spelling.
+      const canonicalCandidate = fs.realpathSync.native(location);
+      if (!contained(canonicalRoot, canonicalCandidate)) refuse("history_path_unsafe");
       const inode = state.stat.ino > 0 ? state.stat.dev + ":" + state.stat.ino : null;
       if (inode && seenFiles.has(inode)) refuse("ambiguous_history_paths");
       if (inode) seenFiles.add(inode);
