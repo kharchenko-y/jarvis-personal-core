@@ -433,13 +433,13 @@ test("candidate and effective arrays reject holes, symbols, extra keys and non-d
       let candidateCalls = 0;
       mutate(candidate.plan.sources[0].sourceKeys, () => { candidateCalls += 1; });
       rejects({ ...args, candidatePlan: candidate });
-      assert.equal(candidateCalls, 0, \`candidate \${label}\`);
+      assert.equal(candidateCalls, 0, label + " candidate");
 
       const effectivePlan = deepClone(reconciliation.effectivePlan);
       let effectiveCalls = 0;
       mutate(effectivePlan.units[2].dependencies, () => { effectiveCalls += 1; });
       rejects({ ...args, reconciliation: { ...reconciliation, effectivePlan } });
-      assert.equal(effectiveCalls, 0, \`effective \${label}\`);
+      assert.equal(effectiveCalls, 0, label + " effective");
     }
   });
 });
