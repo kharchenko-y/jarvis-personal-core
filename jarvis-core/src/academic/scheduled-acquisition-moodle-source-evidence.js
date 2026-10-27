@@ -236,8 +236,8 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
       schedulerContext.installationId !== sourcePlanning.reconciliation.invocationCapability.installationId ||
       schedulerContext.databaseIdentity !== sourcePlanning.reconciliation.invocationCapability.databaseIdentity ||
       schedulerContext.grantRef !== sourcePlanning.reconciliation.invocationCapability.grantRef ||
-      schedulerContext.codeIdentity !== sourcePlanning.reconciliation.invocationCapability.codeIdentity ||
-      schedulerContext.configIdentity !== sourcePlanning.reconciliation.invocationCapability.configIdentity ||
+      canonicalJson(schedulerContext.accounts) !==
+        canonicalJson(sourcePlanning.reconciliation.invocationCapability.accounts) ||
       schedulerContext.policyIdentity !== sourcePlanning.reconciliation.effectivePlan.policyIdentity ||
       !arrayEqual(verifiedPlanBinding.sourcePlanInputs.sourceKeys, evidence.sourceKeys) ||
       !arrayEqual(verifiedPlanBinding.sourcePlanInputs.scopes, evidence.scopes) ||
