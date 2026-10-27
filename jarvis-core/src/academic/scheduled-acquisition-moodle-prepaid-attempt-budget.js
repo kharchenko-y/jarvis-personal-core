@@ -54,6 +54,13 @@ function closed(x,keys) {
   return own.length===keys.length && own.every(k=>typeof k==="string" && keys.includes(k) &&
     Object.hasOwn(Object.getOwnPropertyDescriptor(x,k),"value"));
 }
+function closedInput(x) {
+  if (!object(x)) return false;
+  const own=Reflect.ownKeys(x);
+  return own.every(k=>typeof k==='string' && INPUT_KEYS.includes(k) &&
+    Object.hasOwn(Object.getOwnPropertyDescriptor(x,k),'value')) &&
+    INPUT_KEYS.filter(k=>k!=='sharedHttpCap').every(k=>own.includes(k));
+}
 function tempFile(p) {
   if (typeof p!=="string" || !path.isAbsolute(p)) return false;
   try {
@@ -78,7 +85,7 @@ const refuse = code => {throw new ScheduledMoodlePrepaidBudgetError(code);};
  * durable per-request evidence, inter-process exclusive dispatch, or a grant.
  */
 export function createOfflineScheduledMoodlePrepaidBudget(input={}) {
-  if (!closed(input,INPUT_KEYS) || input.simulationOnly!==true ||
+  if (!closedInput(input) || input.simulationOnly!==true ||
     process.env.JARVIS_OPERATION_MODE!=="halt" ||
     process.env.JARVIS_ALLOW_NETWORK!=="false" ||
     !tempFile(input.journalPath) || !DIGEST.test(input.expectedJournalDigest) ||
@@ -207,7 +214,7 @@ export function createOfflineScheduledMoodlePrepaidBudget(input={}) {
         worldStateDigest:cap.initialStateBinding.durableFingerprint,
         runtimeEpoch:cap.runtimeEpoch,unitId,
         allowedFunctions:Object.freeze([...HTTP_FUNCTIONS[unitId]]),
-        totalHttpLimit:Math.min(100,shared,byUnit[unitId]),
+        totalHttpLimit:byUnit[unitId],
         unitHttpLimit:byUnit[unitId],
         deadlineUnix:cap.expiresAtUnix,
         startedMonotonicMs:cap.monotonicIssuedMs,
