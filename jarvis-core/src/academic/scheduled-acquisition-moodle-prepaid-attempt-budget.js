@@ -124,20 +124,21 @@ export function createOfflineScheduledMoodlePrepaidBudget(input={}) {
   // The journal bytes alone do not bind a path. The in-process reconciliation
   // must supply the same single-flight lease and its existing lock record.
   const lease=reconciliation.singleFlightLease;
-  let locked=false;
-  try {
-    const lock=JSON.parse(fs.readFileSync(lease.lockPath,"utf8"));
-    locked=Object.isFrozen(lease) &&
-      lease.version==="scheduled-acquisition-single-flight-lease-v1" &&
-      lease.journalPath===path.resolve(input.journalPath) &&
-      lease.lockPath===lease.journalPath+".scheduler-lock" &&
-      lease.runId===cap.schedulerRunId &&
-      lease.runtimeEpoch===cap.runtimeEpoch &&
-      lock.version==="scheduled-acquisition-single-flight-v1" &&
-      lock.journalPathHash===sha256(lease.journalPath) &&
-      lock.runId===lease.runId && lock.runtimeEpoch===lease.runtimeEpoch;
-  } catch { locked=false; }
-  if (!locked || claimedCapabilities.has(cap) || runtime.length!==1 ||
+  const liveLease=()=>{
+    try {
+      const lock=JSON.parse(fs.readFileSync(lease.lockPath,"utf8"));
+      return Object.isFrozen(lease) &&
+        lease.version==="scheduled-acquisition-single-flight-lease-v1" &&
+        lease.journalPath===path.resolve(input.journalPath) &&
+        lease.lockPath===lease.journalPath+".scheduler-lock" &&
+        lease.runId===cap.schedulerRunId &&
+        lease.runtimeEpoch===cap.runtimeEpoch &&
+        lock.version==="scheduled-acquisition-single-flight-v1" &&
+        lock.journalPathHash===sha256(lease.journalPath) &&
+        lock.runId===lease.runId && lock.runtimeEpoch===lease.runtimeEpoch;
+    } catch { return false; }
+  };
+  if (!liveLease() || claimedCapabilities.has(cap) || runtime.length!==1 ||
     !sameArray(cap.selectedUnits,selected) || !sameArray(due,selected) ||
     selected.length<2 || selected.some(u=>!Object.hasOwn(HTTP_FUNCTIONS,u)) ||
     !selected.every(u=>g.admittedUnits.includes(u)) ||
@@ -196,8 +197,9 @@ export function createOfflineScheduledMoodlePrepaidBudget(input={}) {
   const gates=new Map();
   let attempted=0;
   const readSameReservation=()=>{
-    // Before every debit: reject mutation, loss of reservation and foreign run.
-    // A re-evaluated live producer does NOT exist: all observations are offline.
+    // Before every debit: reject revoked/lost single-flight evidence, changed
+    // journal reservation or foreign run. Still OFFLINE, not provider authority.
+    if (!liveLease()) refuse("prepaid_proof_not_available");
     let current;
     try {current=readScheduledAcquisitionJournal({
       journalPath:input.journalPath,maxBytes:g.journalPolicy.maxBytes,
