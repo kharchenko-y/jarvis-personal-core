@@ -216,6 +216,163 @@ test("C2B1 recorded real temporary World State course ingestion is untrusted and
   assert.equal(unit.finalStateBinding,null);
   assert.equal(unit.errorCode,"publication_uncertain");
 });
+test("C2B1 real offline three-unit reconciliation, ACQ-1 scoped Moodle and source diagnostics",async(t)=>{
+  const world=fixture(t,"three-domains");
+  const planning=preparePlanning(t,world,{
+    keys:["courses","assignments","capabilities"],runId:"three-domain-run",
+  });
+  assert.deepEqual(planning.planBinding.selectedUnitIds,[
+    "moodle:capabilities","moodle:courses","moodle:assignments",
+  ]);
+  assert.deepEqual(planning.planBinding.sourcePlanInputs.sourceKeys,[
+    "courses","assignments","capabilities",
+  ]);
+  const calls=[];
+  const client={
+    async getSiteInfo(){calls.push("capabilities");return siteInfo();},
+    async listCourses(){calls.push("courses");return [course()];},
+    async listAssignments(){calls.push("assignments");return {courses:[]};},
+  };
+  const result=await cycle({dbPath:world.dbPath,initialReplayDigest:world.base.replayDigest,
+    cycleId:"three-domain-run",keys:planning.planBinding.sourcePlanInputs.sourceKeys,
+    client});
+  assert.equal(result.status,"completed");
+  assert.deepEqual(calls,["capabilities","courses","assignments"]);
+  const evidence=result.moodleSourceEvidence;
+  assert.deepEqual(evidence.records.map(x=>x.sourceKey),[
+    "capabilities","courses","assignments",
+  ]);
+  assert.ok(evidence.records.every(x=>x.state==="verified"));
+  const output=buildUntrustedScheduledMoodleSourceOutcomes({
+    dbPath:world.dbPath,cycle:result,
+    schedulerContext:planning.schedulerContext,sourcePlanning:planning.sourcePlanning,
+  });
+  const digests=[
+    output.candidatePlanDigest,output.effectivePlanDigest,output.sourcePlanDigest,
+  ];
+  assert.equal(new Set(digests).size,3,"candidate/effective/source hashes are separate domains");
+  assert.equal(output.sourcePlanDigest,computeMoodleSourceEvidencePlanDigest({
+    cycleId:result.cycleId,sourceAccount:ACCOUNT,
+    sourceKeys:result.outcomes[0].sourceKeys,scopes:result.outcomes[0].scopes,
+  }));
+  assert.equal(output.sourcePlanDigest,evidence.planDigest);
+  assert.deepEqual(output.selectedUnits,planning.planBinding.selectedUnitIds);
+  assert.deepEqual(output.units.map(x=>x.unitId),output.selectedUnits);
+  assert.deepEqual(output.units.map(x=>x.errorCode),[
+    "publication_uncertain","publication_uncertain","publication_uncertain",
+  ]);
+  assert.equal(output.trust,"untrusted");
+  assert.equal(output.authoritative,false);
+  assert.equal(output.recoveryRequired,true);
+  assert.equal(output.cycleStatus,"recovery_required");
+  assert.equal(output.durableReplayVerified,true);
+  assert.equal(output.sourceSuccessorBindingMatched,true);
+  assert.equal(output.schedulerPlanBinding.providerReadAuthorized,false);
+  assert.equal(output.schedulerPlanBinding.providerWriteAuthorized,false);
+  for(const unit of output.units){
+    assert.equal(unit.httpAttempts,null);
+    assert.equal(unit.oauthAttempts,null);
+    assert.equal(unit.providerContact,"unknown");
+    assert.equal(unit.publication,"unknown");
+    assert.equal(unit.finalStateBinding,null);
+  }
+  assert.equal(inspectWorldStateAccess(world.dbPath).owner,null);
+});
+
+test("C2B1 enforces effective due-only work with candidate dependencies blocked",async(t)=>{
+  const world=fixture(t,"blocked");
+  const planning=preparePlanning(t,world,{
+    keys:["courses","assignments","capabilities"],runId:"blocked-run",
+    admittedUnits:["moodle:courses","moodle:assignments"],
+  });
+  assert.equal(planning.reconciliation.effectivePlan.units[0].disposition,"authorization_blocked");
+  assert.equal(planning.reconciliation.effectivePlan.units[2].disposition,"dependency_blocked");
+  assert.deepEqual(planning.planBinding.selectedUnitIds,["moodle:courses"]);
+  assert.deepEqual(planning.planBinding.sourcePlanInputs.sourceKeys,["courses"]);
+  const result=await cycle({
+    dbPath:world.dbPath,initialReplayDigest:world.base.replayDigest,cycleId:"blocked-run",
+    keys:planning.planBinding.sourcePlanInputs.sourceKeys,
+    client:{async listCourses(){return [course()];}},
+  });
+  assert.equal(result.status,"completed");
+  const output=buildUntrustedScheduledMoodleSourceOutcomes({
+    dbPath:world.dbPath,cycle:result,sourcePlanning:planning.sourcePlanning,
+    schedulerContext:planning.schedulerContext,
+  });
+  assert.deepEqual(output.selectedUnits,["moodle:courses"]);
+  assert.equal(output.trust,"untrusted");
+  assert.equal(output.cycleStatus,"recovery_required");
+  const forgedCycle={...result,outcomes:[{
+    ...result.outcomes[0],sourceKeys:["courses","assignments","capabilities"],
+    scopes:["active_courses","active_assignments","source_capabilities"],
+  },...result.outcomes.slice(1)]};
+  assert.throws(()=>buildUntrustedScheduledMoodleSourceOutcomes({
+    dbPath:world.dbPath,cycle:forgedCycle,sourcePlanning:planning.sourcePlanning,
+    schedulerContext:planning.schedulerContext,
+  }),{code:"moodle_source_evidence_invalid"});
+});
+
+test("C2B1 rejects forged planner, run, account, owner and publication claims",async(t)=>{
+  const world=fixture(t,"three-domain-forge");
+  const planning=preparePlanning(t,world,{
+    keys:["courses","assignments","capabilities"],runId:"forged-planner",
+  });
+  const result=await cycle({
+    dbPath:world.dbPath,initialReplayDigest:world.base.replayDigest,
+    cycleId:"forged-planner",keys:planning.planBinding.sourcePlanInputs.sourceKeys,
+    client:{async getSiteInfo(){return siteInfo();},async listCourses(){return [course()];},
+      async listAssignments(){return {courses:[]};}},
+  });
+  assert.equal(result.status,"completed");
+  const args={dbPath:world.dbPath,cycle:result,
+    sourcePlanning:planning.sourcePlanning,schedulerContext:planning.schedulerContext};
+  const reject=x=>assert.throws(()=>buildUntrustedScheduledMoodleSourceOutcomes(x),
+    {code:"moodle_source_evidence_invalid"});
+  for(const change of [
+    {authoritative:true},{trust:"trusted"},{sourcePlanDigest:"a".repeat(64)},
+    {schedulerCandidatePlanDigest:"a".repeat(64)},
+    {schedulerEffectivePlanDigest:"b".repeat(64)},
+    {selectedUnitIds:["moodle:assignments"]},
+    {sourcePlanInputs:{...planning.planBinding.sourcePlanInputs,scopes:["fake"]}},
+  ]) reject({...args,sourcePlanning:{...planning.sourcePlanning,
+    planBinding:{...planning.planBinding,...change}}});
+  reject({...args,sourcePlanning:{...planning.sourcePlanning,
+    reconciliation:{...planning.reconciliation,
+      invocationCapability:{...planning.reconciliation.invocationCapability}}}});
+  reject({...args,sourcePlanning:{...planning.sourcePlanning,
+    candidatePlan:{...planning.sourcePlanning.candidatePlan,
+      initialDurableFingerprint:"f".repeat(64)}}});
+  reject({...args,sourcePlanning:{...planning.sourcePlanning,
+    reconciliation:{...planning.reconciliation,
+      effectivePlanDigest:"f".repeat(64)}}});
+  reject({...args,schedulerContext:{...planning.schedulerContext,runId:"other-run"}});
+  reject({...args,schedulerContext:{...planning.schedulerContext,
+    accounts:{...planning.schedulerContext.accounts,moodle:"foreign"}}});
+  reject({...args,schedulerContext:{...planning.schedulerContext,
+    grantRef:"invalid-grant"}});
+  reject({...args,sourceEvidence:{...result.moodleSourceEvidence,
+    ownerGeneration:99}});
+  reject({...args,sourceEvidence:{...result.moodleSourceEvidence,
+    planDigest:"f".repeat(64)}});
+  reject({...args,sourceEvidence:{...result.moodleSourceEvidence,
+    scopes:[...result.moodleSourceEvidence.scopes].reverse()}});
+  reject({...args,sourceEvidence:{...result.moodleSourceEvidence,
+    sourceKeys:[...result.moodleSourceEvidence.sourceKeys,
+      result.moodleSourceEvidence.sourceKeys[0]]}});
+  reject({...args,sourceEvidence:{...result.moodleSourceEvidence,
+    providerContact:"none",publication:"verified"}});
+  let getterCalls=0;
+  const executable={...planning.planBinding};
+  Object.defineProperty(executable,"sourcePlanInputs",{
+    enumerable:true,get(){getterCalls++;throw new Error("secret planning getter executed");},
+  });
+  reject({...args,sourcePlanning:{...planning.sourcePlanning,planBinding:executable}});
+  assert.equal(getterCalls,0);
+  // The adapter must not rewrite any finished durable state or journal.
+  assert.equal(inspectWorldStateAccess(world.dbPath).owner,null);
+  assert.deepEqual(inspectMoodleSourceWorldBinding({dbPath:world.dbPath}).binding,
+    binding(world.dbPath));
+});
 test("C2B1 capabilities and courses evidence survives later assignments failure with future selected scopes blocked",async(t)=>{
   const f=fixture(t,"partial");
   const client={
