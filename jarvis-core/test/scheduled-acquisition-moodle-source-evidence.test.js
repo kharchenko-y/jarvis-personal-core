@@ -164,11 +164,35 @@ test("C2B1 capabilities and courses evidence survives later assignments failure 
   assert.ok(inspectWorldStateAccess(f.dbPath).owner,"partial ingest must not discard owner");
   assert.ok(!JSON.stringify(e).includes("fake-secret"));
   assert.ok(!JSON.stringify(result).includes("/student/991"));
-  // A later failure may write a failed run to the DB. In that case the
-  // last known-success binding cannot be falsely promoted to final World State.
-  assert.throws(()=>buildUntrustedScheduledMoodleSourceOutcomes({
+  // The failed run can mutate replay beyond the last verified scope.
+  // Recovery-only diagnostics retain earlier verified local source scopes,
+  // but never claim that the changed state is a published successor.
+  const diagnostic=buildUntrustedScheduledMoodleSourceOutcomes({
     dbPath:f.dbPath,cycle:result,schedulerContext:scheduler(e),
-  }),{code:"moodle_source_evidence_invalid"});
+  });
+  assert.equal(diagnostic.trust,"untrusted");
+  assert.equal(diagnostic.authoritative,false);
+  assert.equal(diagnostic.cycleStatus,"recovery_required");
+  assert.equal(diagnostic.recoveryRequired,true);
+  assert.equal(diagnostic.finalStateBinding,null);
+  assert.deepEqual(diagnostic.selectedUnits,[
+    "moodle:capabilities","moodle:courses","moodle:assignments","moodle:submissions",
+  ]);
+  assert.deepEqual(diagnostic.units.map(u=>u.disposition),[
+    "uncertain","uncertain","uncertain","blocked_pre_dispatch",
+  ]);
+  for (const row of diagnostic.units) {
+    assert.equal(row.providerContact,"unknown");
+    assert.equal(row.publication,"unknown");
+    assert.equal(row.httpAttempts,null);
+    assert.equal(row.oauthAttempts,null);
+    assert.equal(row.finalStateBinding,null);
+  }
+  const realFinal=binding(f.dbPath);
+  assert.equal(diagnostic.durableReplayVerified,true);
+  assert.equal(diagnostic.sourceSuccessorBindingMatched,
+    realFinal.replayDigest===e.finalStateBinding.replayDigest &&
+    realFinal.durableFingerprint===e.finalStateBinding.durableFingerprint);
 });
 test("C2B1 fake verified result without source-owned receipt fails closed and retains owner",async(t)=>{
   const f=fixture(t,"fake");
