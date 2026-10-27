@@ -335,6 +335,43 @@ test("C2C-T1 fail closed on forged scheduler admission, unsupported multi-unit s
   assert.equal(inspectWorldStateAccess(f.dbPath).owner,null);
 });
 
+test("C2C-T1 rejects non-disposable World State and unpaired HTTP function before synthetic fetch",async(t)=>{
+  const f=scheduledFixture(t);
+  assert.throws(()=>setup(f,{dbPath:process.cwd()}),{
+    code:"offline_moodle_transport_binding_invalid",
+  });
+  const approved=Object.freeze({
+    version:SCHEDULED_MOODLE_GATE_VERSION,operationId:f.descriptor.operationId,
+    grantRef:f.grant.grantRef,installationId:f.grant.installationId,
+    sourceAccount:ACCOUNT,runId:RUN,planDigest:f.reconciliation.effectivePlanDigest,
+    worldStateDigest:f.initialStateBinding.durableFingerprint,
+    runtimeEpoch:"synthetic-epoch",unitId:UNIT,
+    allowedFunctions:Object.freeze([FUNCTION]),
+    totalHttpLimit:2,unitHttpLimit:2,deadlineUnix:NOW+60,
+    startedMonotonicMs:10000,runtimeLimitMs:5000,
+  });
+  const gate=createScheduledAcquisitionMoodleRequestGate({
+    approved,offlineReplies:[ok()],
+    ...f.observations,
+  });
+  await gate.beforeHttpAttempt(Object.freeze({
+    kind:"api",functionName:FUNCTION,method:"POST",attemptIndex:0,
+    operationId:f.descriptor.operationId,
+  }));
+  const maliciousBody=new URLSearchParams({
+    wsfunction:"mod_assign_save_submission",
+    wstoken:"dummy-offline-no-credential",
+    moodlewsrestformat:"json",
+  });
+  await assert.rejects(()=>gate.fetchImpl(
+    "https://moodle.invalid/webservice/rest/server.php",
+    {method:"POST",body:maliciousBody},
+  ),{code:"offline_transport_unpaired"});
+  assert.equal(gate.snapshot().attemptedHttp,1,
+    "admission was charged before rejecting incorrect transport pairing");
+  assert.equal(gate.snapshot().simulatedResponses,0);
+});
+
 test("C2C-T1 distinct independent C2A unit gates do NOT establish a shared global ledger",async()=>{
   const state={spent:0,globalCeiling:1};
   const mk=unitId=>{
