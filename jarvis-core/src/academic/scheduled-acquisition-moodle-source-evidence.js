@@ -204,6 +204,16 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
       sourceWire=Object.fromEntries(EVIDENCE_KEYS.map(k=>[k,raw[k]]));
     }
     const evidence=normalizeMoodleSourceEvidence(sourceWire,exp);
+    const aggregate=cycle.outcomes[0];
+    if (aggregate.generationBefore !== evidence.ownerGeneration ||
+      aggregate.previousReplayDigest !== evidence.initialStateBinding.replayDigest ||
+      (aggregate.status === "verified") !== (evidence.status === "verified") ||
+      (cycle.status === "completed" && evidence.status !== "verified") ||
+      (aggregate.status === "verified" && (
+        aggregate.nextReplayDigest !== evidence.finalStateBinding.replayDigest ||
+        aggregate.generationAfter !== evidence.ownerGeneration +
+          (evidence.initialStateBinding.replayDigest === evidence.finalStateBinding.replayDigest ? 0 : 1)
+      ))) invalid();
     if (evidence.initialStateBinding.replayDigest !== cycle.initialReplayDigest ||
       !ident(schedulerContext.runId) ||
       schedulerContext.candidatePlanDigest !== evidence.planDigest ||
