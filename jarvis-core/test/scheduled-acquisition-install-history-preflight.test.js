@@ -430,6 +430,9 @@ test("Windows read-only descriptor and pathname metadata agreement is observable
   assert.equal(diagnosis.openedRegular, true);
   assert.equal(diagnosis.readNonempty, true);
   assert.equal(diagnosis.pathnameStable, true);
+  assert.equal(diagnosis.inodeMatches, true);
+  assert.equal(diagnosis.sizeMatches, true);
+  assert.equal(diagnosis.preflightReason, "current_journal_present");
 });
 
 test("no candidate count, source path or identity leaks through malformed operator input", () => {
