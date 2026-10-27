@@ -221,9 +221,19 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
     // Independently inspect the *current* durable state: a mocked
     // verified_in_place response does not suffice, nor does owner residue.
     const actual=inspectMoodleSourceWorldBinding({dbPath});
-    if (!same(actual.binding,evidence.finalStateBinding)) invalid();
+    const exactSuccessor=same(actual.binding,evidence.finalStateBinding);
     if (actual.ownerPresent && (actual.ownerId!==evidence.ownerId ||
       actual.generation!==evidence.ownerGeneration)) invalid();
+    if (!exactSuccessor) {
+      // A failed/unknown later scope can leave a FAILED ingestion run in
+      // World State after earlier scope checkpoints were truly verified.
+      // Retain only *untrusted* per-unit diagnostics in the exact owned
+      // recovery state; never call that changed durable state a published
+      // successor. Foreign/removed owners or stale successful claims fail.
+      if (cycle.status!=="recovery_required" ||
+        evidence.status==="verified" || !actual.ownerPresent ||
+        actual.barrierPresent) invalid();
+    }
     if (cycle.status==="completed" && (actual.ownerPresent || actual.barrierPresent ||
       cycle.finalReplayDigest !== actual.binding.replayDigest)) invalid();
     if (cycle.status!=="completed" && evidence.status==="verified" &&
@@ -254,6 +264,7 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
     });
     return Object.freeze({
       ...envelope,sourceEvidence:evidence,durableReplayVerified:true,
+      sourceSuccessorBindingMatched:exactSuccessor,
       recoveryRequired:true,trust:"untrusted",authoritative:false,
     });
   } catch { invalid(); }
