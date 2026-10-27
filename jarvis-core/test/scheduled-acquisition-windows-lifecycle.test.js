@@ -1098,8 +1098,11 @@ function b4CaptureForensics({
 function b4PreserveFailures(bodyError, cleanupErrors, forensic) {
   if(bodyError===null && cleanupErrors.length===0) return null;
   const errors=bodyError===null?[...cleanupErrors]:[bodyError,...cleanupErrors];
-  const bounded=JSON.stringify(forensic);
-  assert.ok(bounded.length<=2048,"B4 forensic diagnostic exceeded bounded envelope");
+  const serialized=JSON.stringify(forensic);
+  // This must never be allowed to replace the original failure, even if
+  // future instrumentation accidentally expands the record.
+  const bounded=serialized.length<=2048?serialized:
+    '{"version":"acq2b-b4-forensic-v1","truncated":true}';
   const result=new AggregateError(errors,
     "B4 lifecycle failure; primary="+(bodyError===null?"cleanup":"body")+
     "; cleanupFailures="+cleanupErrors.length+"; forensic="+bounded,
@@ -1108,6 +1111,89 @@ function b4PreserveFailures(bodyError, cleanupErrors, forensic) {
   Object.defineProperty(result,"forensic",{value:forensic,enumerable:false});
   return result;
 }
+
+test("B4-F primary body error and secondary cleanup error remain distinct, ordered, and failing",t=>{
+  const dir=temp(t);
+  const body=new Error("body-contender-signal-timeout private-token");
+  const cleanup=new Error("cleanup-retired-fixture-refused private-token");
+  const forensic=b4CaptureForensics({
+    iteration:1,phase:"contender-queued",cleanupPhase:"cleanup-remove",
+    timedOutSignal:"contender-queued",fixture:path.join(dir,"synthetic"),
+    retired:path.join(dir,"synthetic.retiring"),barrier:dir,
+    teardown:null,queued:null,teardownOutcome:null,queuedOutcome:null,
+    seed:{status:0},late:null,after:null,
+    cleanupInspect:{status:0},
+    cleanupRemove:{status:1,stderr:"acq2b_retired_fixture_requires_review secret=password"},
+    bodyRemoveRefusal:null,
+  });
+  const failed=b4PreserveFailures(body,[cleanup],forensic);
+  assert.ok(failed instanceof AggregateError);
+  assert.equal(failed.cause,body);
+  assert.deepEqual(failed.errors,[body,cleanup]);
+  assert.match(failed.message,/primary=body; cleanupFailures=1/);
+  assert.match(failed.message,/acq2b_retired_fixture_requires_review/);
+  assert.equal(failed.forensic.timedOutSignal,"contender-queued");
+  assert.ok(failed.message.length<2400);
+  assert.doesNotMatch(failed.message,/private-token|password|secret=/);
+  assert.throws(()=>{throw failed;},e=>e===failed);
+});
+test("B4-F cleanup-only refusal is the primary failing Error, not a pass",t=>{
+  const dir=temp(t),cleanup=new Error("cleanup failed");
+  const forensic=b4CaptureForensics({
+    iteration:0,phase:"task-absent",cleanupPhase:"cleanup-remove",
+    fixture:path.join(dir,"fixture"),retired:path.join(dir,"fixture.retiring"),barrier:dir,
+    teardown:null,queued:null,teardownOutcome:null,queuedOutcome:null,
+    seed:null,late:null,after:null,cleanupInspect:{status:0},
+    cleanupRemove:{status:1,stderr:"acq2b_retired_fixture_requires_review"},
+    bodyRemoveRefusal:null,
+  });
+  const failed=b4PreserveFailures(null,[cleanup],forensic);
+  assert.deepEqual(failed.errors,[cleanup]);
+  assert.equal(failed.cause,cleanup);
+  assert.match(failed.message,/primary=cleanup; cleanupFailures=1/);
+  assert.equal(failed.forensic.remove.cleanupExitCode,1);
+  assert.equal(failed.forensic.paths.retiredFixture,false);
+});
+test("B4-F normal body and verified cleanup preserve green result",()=>{
+  assert.equal(b4PreserveFailures(null,[],Object.freeze({
+    version:"acq2b-b4-forensic-v1",
+  })),null);
+});
+test("B4-F forensic envelope is fixed, enum-clamped, secret-free, and bounded",t=>{
+  const dir=temp(t),sensitive="Bearer-DO-NOT-LOG"+("x".repeat(20000));
+  const record=b4CaptureForensics({
+    iteration:999,phase:sensitive,cleanupPhase:sensitive,
+    timedOutSignal:sensitive,fixture:path.join(dir,"synthetic"),
+    retired:path.join(dir,"synthetic.retiring"),barrier:dir,
+    teardown:{exitCode:0,signalCode:sensitive,killed:true},
+    queued:{exitCode:null,signalCode:sensitive,killed:false},
+    teardownOutcome:{code:80000,stderr:sensitive},
+    queuedOutcome:{code:-500,stderr:sensitive},
+    seed:{status:0,error:{code:"ETIMEDOUT"}},late:{status:null},after:null,
+    cleanupInspect:{status:1,stderr:sensitive},
+    cleanupRemove:{status:1,stderr:sensitive},
+    bodyRemoveRefusal:{stderr:sensitive},
+  });
+  assert.ok(Object.isFrozen(record));
+  assert.equal(record.iteration,null);
+  assert.equal(record.phase,"unknown");
+  assert.equal(record.cleanupPhase,"unknown");
+  assert.equal(record.timedOutSignal,"unknown");
+  assert.equal(record.processes.teardown.signal,null);
+  assert.equal(record.processes.teardown.exitCode,null);
+  assert.equal(record.processes.queued.exitCode,null);
+  assert.equal(record.processes.seed.timedOut,true);
+  assert.equal(record.remove.cleanupRefusal,null);
+  assert.deepEqual(Object.keys(record.paths),[
+    "expectedFixture","retiredFixture","originalGuard","retiredGuard",
+    "gateHeld","contenderQueued","retiredSignal","releaseGateHeld","releaseRetired",
+  ]);
+  const failure=b4PreserveFailures(new Error("raw secret"),[],record);
+  assert.ok(failure.message.length<2400);
+  assert.doesNotMatch(failure.message,/Bearer-DO-NOT-LOG|raw secret/);
+  assert.ok(!JSON.stringify(record).includes(sensitive));
+  assert.equal(failure.errors.length,1);
+});
 
 test("B4: queued and late manual wakes cannot enter an atomically retired Windows fixture",
   {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
