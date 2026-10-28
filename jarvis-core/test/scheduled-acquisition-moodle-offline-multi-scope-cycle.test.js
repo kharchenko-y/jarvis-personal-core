@@ -11,6 +11,7 @@ import { computeWorldStateDurableFingerprint } from "../src/world-state-durable-
 import { inspectWorldStateAccess } from "../src/world-state-access-ownership.js";
 import { MoodleClient,READ_ONLY_FUNCTIONS } from "../../vu-moodle-connector/src/moodle-client.js";
 import { buildSupervisedAcademicAcquisitionPlan } from "../src/academic/supervised-acquisition-cycle.js";
+import { deriveUntrustedScheduledMoodlePlanBinding } from "../src/academic/scheduled-acquisition-moodle-plan-binding.js";
 import { scheduledAcquisitionUnitDescriptor,createScheduledAcquisitionGrant,SCHEDULED_ACQUISITION_POLICY_VERSION } from "../src/academic/scheduled-acquisition-grant.js";
 import { initializeScheduledAcquisitionReconciliationJournal,reconcileScheduledAcquisitionTick } from "../src/academic/scheduled-acquisition-reconciliation.js";
 import { readScheduledAcquisitionJournal,releaseScheduledAcquisitionSingleFlight } from "../src/academic/scheduled-acquisition-journal.js";
@@ -187,6 +188,39 @@ test("C2C-T3 actual two-scope E2E: branded scheduler -> prepaid C2A -> 2 MoodleC
   let touched=0;
   globalThis.fetch=()=>{touched++;throw Error("LIVE NETWORK ROUTE FORBIDDEN");};
   try{
+    const cap=f.reconciliation.invocationCapability,ctx=f.schedulerContext;
+    const bnd=deriveUntrustedScheduledMoodlePlanBinding({
+      candidatePlan:f.candidatePlan,reconciliation:f.reconciliation,
+      expectedRunId:ctx.runId,sourceAccount:ACCOUNT,
+      initialStateBinding:f.initialStateBinding,
+    });
+    const checks={
+      units:JSON.stringify(bnd.selectedUnitIds)===JSON.stringify(UNITS),
+      keys:JSON.stringify(bnd.sourcePlanInputs.sourceKeys)===JSON.stringify(["capabilities","courses"]),
+      scopes:JSON.stringify(bnd.sourcePlanInputs.scopes)===JSON.stringify(["source_capabilities","active_courses"]),
+      capUnits:JSON.stringify(cap.selectedUnits)===JSON.stringify(UNITS),
+      ops:JSON.stringify(cap.selectedOperations.map(o=>o.operationId))===
+        JSON.stringify(UNITS.map(id=>scheduledAcquisitionUnitDescriptor(id).operationId)),
+      due:JSON.stringify(f.reconciliation.effectivePlan.units.filter(u=>u.disposition==="due").map(u=>u.unitId))===
+        JSON.stringify(UNITS),
+      run:ctx.runId===cap.schedulerRunId,epoch:ctx.runtimeEpoch===cap.runtimeEpoch,
+      install:ctx.installationId===cap.installationId,
+      database:ctx.databaseIdentity===cap.databaseIdentity,
+      grant:ctx.grantRef===cap.grantRef,
+      code:ctx.codeIdentity===f.grant.codeIdentity,
+      config:ctx.configIdentity===f.grant.configIdentity,
+      policy:ctx.policyIdentity===cap.policyIdentity,
+      candidate:ctx.candidatePlanDigest===bnd.schedulerCandidatePlanDigest,
+      effective:ctx.effectivePlanDigest===bnd.schedulerEffectivePlanDigest,
+      account:ctx.accounts.moodle===ACCOUNT&&ctx.accounts.moodle===cap.accounts.moodle,
+      otherAccounts:ctx.accounts.calendar===cap.accounts.calendar&&ctx.accounts.gmail===cap.accounts.gmail,
+      binding:cap.initialStateBinding.replayDigest===f.initialStateBinding.replayDigest&&
+        cap.initialStateBinding.durableFingerprint===f.initialStateBinding.durableFingerprint,
+      trusted:bnd.trust==="untrusted"&&bnd.authoritative===false&&
+        bnd.providerReadAuthorized===false&&bnd.providerWriteAuthorized===false,
+    };
+    assert.deepEqual(Object.entries(checks).filter(([,v])=>!v).map(([k])=>k),[],
+      "all positive binding predicates must hold");
     const b=bridge(f);
     assert.equal(b.version,OFFLINE_MOODLE_TWO_SCOPE_CYCLE_VERSION);
     assert.deepEqual(b.planBinding.selectedUnitIds,UNITS);
