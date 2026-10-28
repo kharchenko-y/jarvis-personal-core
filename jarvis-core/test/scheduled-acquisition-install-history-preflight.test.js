@@ -400,6 +400,193 @@ test("malformed API scope, unbounded sets or incomplete identity never return gr
   }
 });
 
+test("security: expected identity accessors never execute, leak or modify historical files", t => {
+  const f = fixture(t);
+  createV3(f.newPath);
+  for (const field of EXPECTED_KEYS) {
+    for (const mode of ["side_effect", "throwing"]) {
+      const input = { ...EXPECTED };
+      let getterCalls = 0;
+      Object.defineProperty(input, field, {
+        enumerable: true, configurable: true,
+        get() {
+          getterCalls++;
+          if (mode === "throwing") throw new Error("secret-caller-getter");
+          fs.writeFileSync(f.newPath, "side effect must not run");
+          return EXPECTED[field];
+        },
+      });
+      assertUnchanged(f.newPath, () => {
+        const result = inspectScheduledAcquisitionInstallationHistory({
+          inspectionRoot: f.root,
+          candidateJournalPaths: [f.candidate()],
+          expectedIdentity: input,
+        });
+        refused(result, "invalid_inspection_request");
+        assert.equal(getterCalls, 0);
+        assert.doesNotMatch(JSON.stringify(result), /secret-caller-getter|side effect/);
+      });
+    }
+  }
+  const setterOnly = { ...EXPECTED };
+  Object.defineProperty(setterOnly, "installationId", {
+    enumerable: true, configurable: true,
+    set(_unused) { throw new Error("setter must not execute"); },
+  });
+  refused(inspectScheduledAcquisitionInstallationHistory({
+    inspectionRoot: f.root, candidateJournalPaths: [f.candidate()],
+    expectedIdentity: setterOnly,
+  }), "invalid_inspection_request");
+});
+
+test("security: candidate field accessors never execute or write to a valid journal", t => {
+  const f = fixture(t);
+  createV3(f.newPath);
+  for (const field of ["journalPath", "installationId"]) {
+    for (const mode of ["side_effect", "throwing"]) {
+      let getterCalls = 0;
+      const candidate = f.candidate();
+      Object.defineProperty(candidate, field, {
+        enumerable: true, configurable: true,
+        get() {
+          getterCalls++;
+          if (mode === "throwing") throw new Error("secret-candidate-getter");
+          fs.writeFileSync(f.newPath, "candidate getter mutation");
+          return field === "journalPath" ? f.newPath : EXPECTED.installationId;
+        },
+      });
+      assertUnchanged(f.newPath, () => {
+        const result = f.inspect([candidate]);
+        refused(result, "invalid_inspection_request");
+        assert.equal(getterCalls, 0);
+        assert.doesNotMatch(JSON.stringify(result), /secret-candidate-getter/);
+      });
+    }
+  }
+  const setterOnly = f.candidate();
+  Object.defineProperty(setterOnly, "journalPath", {
+    enumerable: true, configurable: true,
+    set(_unused) { throw new Error("setter must not execute"); },
+  });
+  assertUnchanged(f.newPath, () => refused(
+    f.inspect([setterOnly]), "invalid_inspection_request",
+  ));
+});
+
+test("security: candidate array indices and own iterator accessors never execute", t => {
+  const f = fixture(t);
+  createV3(f.newPath);
+  for (const mode of ["side_effect", "throwing"]) {
+    let getterCalls = 0;
+    const candidates = [f.candidate()];
+    Object.defineProperty(candidates, "0", {
+      enumerable: true, configurable: true,
+      get() {
+        getterCalls++;
+        if (mode === "throwing") throw new Error("secret-array-index-getter");
+        fs.writeFileSync(f.newPath, "array index mutation");
+        return f.candidate();
+      },
+    });
+    assertUnchanged(f.newPath, () => {
+      const result = f.inspect(candidates);
+      refused(result, "invalid_inspection_request");
+      assert.equal(getterCalls, 0);
+      assert.doesNotMatch(JSON.stringify(result), /secret-array-index-getter/);
+    });
+  }
+  let iteratorGetterCalls = 0;
+  const arrayWithIterator = [f.candidate()];
+  Object.defineProperty(arrayWithIterator, Symbol.iterator, {
+    configurable: true,
+    get() {
+      iteratorGetterCalls++;
+      throw new Error("secret-iterator-getter");
+    },
+  });
+  assertUnchanged(f.newPath, () => {
+    refused(f.inspect(arrayWithIterator), "invalid_inspection_request");
+    assert.equal(iteratorGetterCalls, 0);
+  });
+});
+
+test("security: sparse arrays, extra keys, symbols and nonenumerable properties fail before traversal", t => {
+  const f = fixture(t);
+  createV3(f.newPath);
+  const sparse = new Array(2);
+  sparse[1] = f.candidate();
+  const extra = [f.candidate()];
+  extra.unexpected = "not allowed";
+  const symbol = [f.candidate()];
+  symbol[Symbol("hidden-index")] = "not allowed";
+  const nonenumerable = [f.candidate()];
+  Object.defineProperty(nonenumerable, "0", {
+    value: f.candidate(), enumerable: false, configurable: true, writable: true,
+  });
+  const inheritedIndex = new Array(1);
+  const prototype = Object.create(Array.prototype);
+  let inheritedCalls = 0;
+  Object.defineProperty(prototype, "0", {
+    get() { inheritedCalls++; throw new Error("inherited-index-getter"); },
+  });
+  Object.setPrototypeOf(inheritedIndex, prototype);
+  for (const candidates of [sparse, extra, symbol, nonenumerable, inheritedIndex]) {
+    assertUnchanged(f.newPath, () => refused(
+      f.inspect(candidates), "invalid_inspection_request",
+    ));
+  }
+  assert.equal(inheritedCalls, 0);
+  const badRecords = [];
+  const hiddenIdentity = { ...EXPECTED };
+  Object.defineProperty(hiddenIdentity, "installationId", {
+    value: EXPECTED.installationId, enumerable: false, configurable: true,
+  });
+  const symIdentity = { ...EXPECTED, [Symbol("metadata")]: "extra" };
+  const extraIdentity = { ...EXPECTED, unexpected: true };
+  const hiddenCandidate = f.candidate();
+  Object.defineProperty(hiddenCandidate, "journalPath", {
+    value: f.newPath, enumerable: false, configurable: true,
+  });
+  const symCandidate = { ...f.candidate(), [Symbol("metadata")]: true };
+  const extraCandidate = { ...f.candidate(), unexpected: true };
+  badRecords.push(
+    { candidateJournalPaths: [f.candidate()], expectedIdentity: hiddenIdentity },
+    { candidateJournalPaths: [f.candidate()], expectedIdentity: symIdentity },
+    { candidateJournalPaths: [f.candidate()], expectedIdentity: extraIdentity },
+    { candidateJournalPaths: [hiddenCandidate], expectedIdentity: EXPECTED },
+    { candidateJournalPaths: [symCandidate], expectedIdentity: EXPECTED },
+    { candidateJournalPaths: [extraCandidate], expectedIdentity: EXPECTED },
+  );
+  for (const input of badRecords) {
+    assertUnchanged(f.newPath, () => refused(
+      inspectScheduledAcquisitionInstallationHistory({
+        inspectionRoot: f.root, ...input,
+      }), "invalid_inspection_request",
+    ));
+  }
+});
+
+test("security: valid dense data descriptors still inventory a charged v3 without mutation", t => {
+  const f = fixture(t);
+  createV3(f.newPath);
+  changeJson(f.newPath, journal => {
+    journal.budgetWindow.lastChargeAtUnix = NOW;
+    journal.budgetWindow.attempts = 1;
+    journal.budgetWindow.unitAttempts["calendar:grouped"] = 1;
+  });
+  const identity = Object.fromEntries(EXPECTED_KEYS.map(key => [key, EXPECTED[key]]));
+  const candidates = [f.candidate()];
+  assertUnchanged(f.newPath, () => {
+    const result = inspectScheduledAcquisitionInstallationHistory({
+      inspectionRoot: f.root, candidateJournalPaths: candidates,
+      expectedIdentity: identity,
+    });
+    assertUntrusted(result, "current_v3_charged_history", "charged_history_present");
+    assert.equal(result.chargedV3Count, 1);
+    assert.equal(result.declaredPathsInspected, true);
+  });
+});
+
 test("Windows read-only descriptor and pathname metadata agreement is observable", t => {
   if (process.platform !== "win32") return t.skip("Windows-hosted evidence only");
   const f = fixture(t);
