@@ -99,8 +99,8 @@ export function createOfflineScheduledMoodleTwoScopeCycle(input={}) {
   }catch{deny();}
   const cap=input.reconciliation.invocationCapability,ctx=input.schedulerContext;
   if(!equal(planBinding.selectedUnitIds,UNITS)||
-    !equal(planBinding.sourcePlanInputs.sourceKeys,["capabilities","courses"])||
-    !equal(planBinding.sourcePlanInputs.scopes,["source_capabilities","active_courses"])||
+    !equal(planBinding.sourcePlanInputs.sourceKeys,["courses","capabilities"])||
+    !equal(planBinding.sourcePlanInputs.scopes,["active_courses","source_capabilities"])||
     !equal(cap.selectedUnits,UNITS)||
     !equal(cap.selectedOperations.map(o=>o.operationId),
       UNITS.map(id=>scheduledAcquisitionUnitDescriptor(id).operationId))||
