@@ -196,8 +196,8 @@ test("C2C-T3 actual two-scope E2E: branded scheduler -> prepaid C2A -> 2 MoodleC
     });
     const checks={
       units:JSON.stringify(bnd.selectedUnitIds)===JSON.stringify(UNITS),
-      keys:JSON.stringify(bnd.sourcePlanInputs.sourceKeys)===JSON.stringify(["capabilities","courses"]),
-      scopes:JSON.stringify(bnd.sourcePlanInputs.scopes)===JSON.stringify(["source_capabilities","active_courses"]),
+      keys:JSON.stringify(bnd.sourcePlanInputs.sourceKeys)===JSON.stringify(["courses","capabilities"]),
+      scopes:JSON.stringify(bnd.sourcePlanInputs.scopes)===JSON.stringify(["active_courses","source_capabilities"]),
       capUnits:JSON.stringify(cap.selectedUnits)===JSON.stringify(UNITS),
       ops:JSON.stringify(cap.selectedOperations.map(o=>o.operationId))===
         JSON.stringify(UNITS.map(id=>scheduledAcquisitionUnitDescriptor(id).operationId)),
@@ -224,15 +224,15 @@ test("C2C-T3 actual two-scope E2E: branded scheduler -> prepaid C2A -> 2 MoodleC
     const b=bridge(f);
     assert.equal(b.version,OFFLINE_MOODLE_TWO_SCOPE_CYCLE_VERSION);
     assert.deepEqual(b.planBinding.selectedUnitIds,UNITS);
-    assert.deepEqual(b.planBinding.sourcePlanInputs.sourceKeys,["capabilities","courses"]);
-    assert.deepEqual(b.planBinding.sourcePlanInputs.scopes,["source_capabilities","active_courses"]);
+    assert.deepEqual(b.planBinding.sourcePlanInputs.sourceKeys,["courses","capabilities"]);
+    assert.deepEqual(b.planBinding.sourcePlanInputs.scopes,["active_courses","source_capabilities"]);
     assert.equal(b.planBinding.sourcePlanDigest,null);
     assert.equal(b.planBinding.providerReadAuthorized,false);
     const out=await b.runCycle();
     contract(out);
     assert.equal(out.cycle.status,"completed");
     assert.deepEqual(out.sourceOutcome.sourceEvidence.records.map(x=>x.state),["verified","verified"]);
-    assert.deepEqual(out.sourceOutcome.sourceEvidence.records.map(x=>x.scope),["source_capabilities","active_courses"]);
+    assert.deepEqual(out.sourceOutcome.sourceEvidence.records.map(x=>x.scope),["active_courses","source_capabilities"]);
     assert.equal(out.sourceOutcome.sourceSuccessorBindingMatched,true);
     assert.equal(out.sourceOutcome.durableReplayVerified,true);
     assert.equal(out.transportSimulation.shared.attemptedHttp,3);
