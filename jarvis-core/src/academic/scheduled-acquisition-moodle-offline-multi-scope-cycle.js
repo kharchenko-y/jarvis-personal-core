@@ -193,10 +193,6 @@ export function createOfflineScheduledMoodleTwoScopeCycle(input={}) {
         sourceOutcome.sourceEvidence.publication!=="unknown"||
         sourceOutcome.sourceEvidence.httpAttempts!==null||
         sourceOutcome.sourceEvidence.oauthAttempts!==null||
-        sourceOutcome.providerContact!=="unknown"||
-        sourceOutcome.publication!=="unknown"||
-        sourceOutcome.httpAttempts!==null||
-        sourceOutcome.oauthAttempts!==null||
         sourceOutcome.finalStateBinding!==null||
         !equal(sourceOutcome.selectedUnits,UNITS)||
         !sourceOutcome.units.every(u=>u.providerContact==="unknown"&&u.publication==="unknown"&&
