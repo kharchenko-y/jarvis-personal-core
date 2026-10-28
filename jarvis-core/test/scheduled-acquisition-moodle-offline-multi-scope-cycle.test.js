@@ -232,7 +232,7 @@ test("C2C-T3 actual two-scope E2E: branded scheduler -> prepaid C2A -> 2 MoodleC
     contract(out);
     assert.equal(out.cycle.status,"completed");
     assert.deepEqual(out.sourceOutcome.sourceEvidence.records.map(x=>x.state),["verified","verified"]);
-    assert.deepEqual(out.sourceOutcome.sourceEvidence.records.map(x=>x.scope),["active_courses","source_capabilities"]);
+    assert.deepEqual(out.sourceOutcome.sourceEvidence.records.map(x=>x.scope),["source_capabilities","active_courses"]);
     assert.equal(out.sourceOutcome.sourceSuccessorBindingMatched,true);
     assert.equal(out.sourceOutcome.durableReplayVerified,true);
     assert.equal(out.transportSimulation.shared.attemptedHttp,3);
