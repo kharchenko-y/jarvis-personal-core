@@ -27,9 +27,51 @@ function plain(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.getPrototypeOf(value) === Object.prototype;
 }
-function exact(value, keys) {
-  return plain(value) && Object.keys(value).length === keys.length
-    && keys.every(key => Object.hasOwn(value, key));
+// Snapshot untrusted records without resolving any caller-owned property value.
+// Object.keys()/hasOwn() alone cannot distinguish getters from data properties.
+function dataRecord(value, keys) {
+  if (!plain(value)) refuse("invalid_inspection_request");
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const ownKeys = Reflect.ownKeys(descriptors);
+  if (ownKeys.length !== keys.length
+      || ownKeys.some(key => typeof key !== "string" || !keys.includes(key))) {
+    refuse("invalid_inspection_request");
+  }
+  const snapshot = Object.create(null);
+  for (const key of keys) {
+    const descriptor = descriptors[key];
+    if (!descriptor || descriptor.enumerable !== true
+        || !Object.hasOwn(descriptor, "value")) {
+      refuse("invalid_inspection_request");
+    }
+    snapshot[key] = descriptor.value;
+  }
+  return snapshot;
+}
+
+// Read no array element via indexing, spread, iteration or inherited lookup.
+// Arrays permit precisely the intrinsic "length" and dense own data indices.
+function dataCandidates(value) {
+  if (!Array.isArray(value)) refuse("invalid_inspection_request");
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const lengthDescriptor = descriptors.length;
+  const length = lengthDescriptor?.value;
+  if (!lengthDescriptor || !Object.hasOwn(lengthDescriptor, "value")
+      || lengthDescriptor.enumerable !== false
+      || !Number.isSafeInteger(length) || length < 1
+      || length > MAX_CANDIDATES || Reflect.ownKeys(descriptors).length !== length + 1) {
+    refuse("invalid_inspection_request");
+  }
+  const snapshot = [];
+  for (let index = 0; index < length; index++) {
+    const descriptor = descriptors[String(index)];
+    if (!descriptor || descriptor.enumerable !== true
+        || !Object.hasOwn(descriptor, "value")) {
+      refuse("invalid_inspection_request");
+    }
+    snapshot.push(dataRecord(descriptor.value, ["journalPath", "installationId"]));
+  }
+  return snapshot;
 }
 function identifier(value) { return typeof value === "string" && IDENTIFIER.test(value); }
 function safePath(value) {
@@ -163,32 +205,32 @@ export function inspectScheduledAcquisitionInstallationHistory({
   let count = 0, inspected = 0, present = 0, missing = 0, v3 = 0, charged = 0;
   let recoveryOrPublicationObserved = false;
   try {
-    if (!Array.isArray(candidateJournalPaths) || candidateJournalPaths.length < 1
-        || candidateJournalPaths.length > MAX_CANDIDATES
-        || !exact(expectedIdentity, [
-          "installationId", "databaseIdentity", "policyIdentity",
-          "grantRef", "grantAccountingRef",
-        ])
-        || !identifier(expectedIdentity.installationId)
-        || !identifier(expectedIdentity.databaseIdentity)
-        || !identifier(expectedIdentity.policyIdentity)
-        || !GRANT_REF.test(expectedIdentity.grantRef)
-        || !ACCOUNTING_REF.test(expectedIdentity.grantAccountingRef)
+    // Validate and copy all caller-owned descriptors before ANY path traversal.
+    // In particular, a for...of over the unvalidated array would invoke getters.
+    const expected = dataRecord(expectedIdentity, [
+      "installationId", "databaseIdentity", "policyIdentity",
+      "grantRef", "grantAccountingRef",
+    ]);
+    const candidates = dataCandidates(candidateJournalPaths);
+    if (!identifier(expected.installationId)
+        || !identifier(expected.databaseIdentity)
+        || !identifier(expected.policyIdentity)
+        || !GRANT_REF.test(expected.grantRef)
+        || !ACCOUNTING_REF.test(expected.grantAccountingRef)
         || !Number.isSafeInteger(maxBytes) || maxBytes < 16_384
         || maxBytes > 16 * 1024 * 1024) {
       refuse("invalid_inspection_request");
     }
-    count = candidateJournalPaths.length;
+    for (const candidate of candidates) {
+      if (!identifier(candidate.installationId)) refuse("invalid_inspection_request");
+    }
+    count = candidates.length;
     const root = safePath(inspectionRoot);
     const rootStat = inspectComponents(root);
     if (rootStat.missing) refuse("history_unreadable");
     const canonicalRoot = fs.realpathSync.native(root);
     const seenPaths = new Set(), seenFiles = new Set();
-    for (const candidate of candidateJournalPaths) {
-      if (!exact(candidate, ["journalPath", "installationId"])
-          || !identifier(candidate.installationId)) {
-        refuse("invalid_inspection_request");
-      }
+    for (const candidate of candidates) {
       const location = safePath(candidate.journalPath);
       if (!contained(root, location)) refuse("history_path_unsafe");
       const key = pathKey(location);
@@ -228,11 +270,11 @@ export function inspectScheduledAcquisitionInstallationHistory({
         refuse("history_unreadable");
       }
       if (candidate.installationId !== journal.installationId
-          || journal.installationId !== expectedIdentity.installationId
-          || journal.databaseIdentity !== expectedIdentity.databaseIdentity
-          || journal.policyIdentity !== expectedIdentity.policyIdentity
-          || journal.grantRef !== expectedIdentity.grantRef
-          || journal.grantAccountingRef !== expectedIdentity.grantAccountingRef) {
+          || journal.installationId !== expected.installationId
+          || journal.databaseIdentity !== expected.databaseIdentity
+          || journal.policyIdentity !== expected.policyIdentity
+          || journal.grantRef !== expected.grantRef
+          || journal.grantAccountingRef !== expected.grantAccountingRef) {
         refuse("history_foreign_identity");
       }
       v3++;
