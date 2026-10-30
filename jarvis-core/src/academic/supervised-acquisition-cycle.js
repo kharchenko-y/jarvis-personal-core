@@ -10,7 +10,10 @@ import {
   releaseWorldStateOwnership,
 } from "../world-state-access-ownership.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
-import { normalizeMoodleSourceEvidence } from "./scheduled-acquisition-moodle-source-evidence.js";
+import {
+  normalizeMoodleSourceEvidence,isArmedOfflineMoodlePrefixSettlement,
+  verifyOfflineMoodlePrefixSettlement,
+} from "./scheduled-acquisition-moodle-source-evidence.js";
 
 export const SUPERVISED_ACQUISITION_CYCLE_VERSION = "supervised-academic-acquisition-cycle-v1";
 export const SUPERVISED_ACQUISITION_PLAN_VERSION = "supervised-academic-acquisition-plan-v1";
@@ -123,6 +126,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
   includeMoodleSourceEvidence = false,
   moodleSourceAccount = null,
   completionNowUnix = () => Math.floor(Date.now() / 1_000),
+  offlineMoodlePrefixSettlement = null,
 } = {}) {
   const databasePath = normalizeAbsolutePath(dbPath);
   requireIdentifier(cycleId, "cycleId");
@@ -140,6 +144,28 @@ export async function runSupervisedAcademicAcquisitionCycle({
       typeof completionNowUnix !== "function"
     ))) {
     throw new SupervisedAcquisitionCycleError("Source evidence instrumentation is invalid", "invalid_source_evidence");
+  }
+  // Only an in-process T3 witness, armed by real branded scheduler
+  // reconciliation, can enable this OFFLINE path; boolean/receipt is insufficient.
+  if (offlineMoodlePrefixSettlement!==null && (
+    !includeMoodleSourceEvidence ||
+    process.env.JARVIS_OPERATION_MODE!=="halt" ||
+    process.env.JARVIS_ALLOW_NETWORK!=="false" ||
+    plan.sources[0].decision!=="refresh" ||
+    plan.sources[1].decision!=="skip" || plan.sources[2].decision!=="skip" ||
+    plan.sources[0].sourceKeys.join("\0")!=="courses\0capabilities" ||
+    plan.sources[0].scopes.join("\0")!=="active_courses\0source_capabilities" ||
+    !isArmedOfflineMoodlePrefixSettlement({
+      localRunBoundary:offlineMoodlePrefixSettlement,dbPath:databasePath,
+      cycleId,sourceAccount:moodleSourceAccount,
+      sourceKeys:plan.sources[0].sourceKeys,scopes:plan.sources[0].scopes,
+      initialReplayDigest,startedAtUnix:nowUnix,
+    })
+  )) {
+    throw new SupervisedAcquisitionCycleError(
+      "Offline Moodle settlement requires genuine branded two-scope admission",
+      "offline_prefix_settlement_not_admitted",
+    );
   }
   consumeAuthority(executionAuthority);
   let collectedMoodleEvidence = null;
@@ -311,6 +337,7 @@ export async function runSupervisedAcademicAcquisitionCycle({
         publicationMaxWaitMs,
         includeMoodleSourceEvidence, moodleSourceAccount,
         recordMoodleEvidence:receipt=>{ collectedMoodleEvidence = receipt; },
+        offlineMoodlePrefixSettlement,
       });
       outcomes.push(result.outcome);
       if (!result.continueCycle) {
@@ -424,8 +451,10 @@ async function executeMoodleStep({
   includeMoodleSourceEvidence = false,
   moodleSourceAccount = null,
   recordMoodleEvidence = null,
+  offlineMoodlePrefixSettlement = null,
 }) {
   let execution;
+  let validatedMoodleEvidence=null;
   try {
     const rawExecution = await operations.moodle(Object.freeze({
       dbPath: databasePath,
@@ -450,6 +479,7 @@ async function executeMoodleStep({
         // The operation receipt is only a bounded diagnostic, never a
         // provider or publication authority.
         recordMoodleEvidence(receipt);
+        validatedMoodleEvidence=receipt;
       } catch {
         return recoveryStop(step, {
           phase:"source_evidence",
@@ -478,6 +508,52 @@ async function executeMoodleStep({
   }
 
   if (execution?.status === "failed") {
+    if (offlineMoodlePrefixSettlement!==null &&
+      validatedMoodleEvidence?.records?.[0]?.state==="verified") {
+      // Settlement is NEVER based on source claims alone. C2B1 re-reads
+      // current local run IDs, checkpoint/projection, owner G0 and replay R1;
+      // the ownership primitive independently checks replay and quiescence.
+      let advanced;
+      try {
+        const attested=verifyOfflineMoodlePrefixSettlement({
+          localRunBoundary:offlineMoodlePrefixSettlement,
+          dbPath:databasePath,cycleId,sourceAccount:moodleSourceAccount,
+          sourceKeys:step.sourceKeys,scopes:step.scopes,
+          ownerId:owner.ownerId,ownerGeneration:currentGeneration,
+          previousReplayDigest:currentReplayDigest,startedAtUnix:nowUnix,
+          sourceEvidence:validatedMoodleEvidence,
+        });
+        advanced=await advanceWorldStateOwnedGeneration({
+          dbPath:databasePath,ownerProof:owner.ownerProof,
+          previousReplayDigest:currentReplayDigest,
+          nextReplayDigest:attested.nextReplayDigest,
+          maxWaitMs:publicationMaxWaitMs,
+        });
+      } catch {
+        // The advance primitive may fail after partially changing durable
+        // records; never claim that G0 still owns the final generation.
+        return {
+          continueCycle:false,recoveryRequired:true,
+          stopReason:"recovery_required",finalReplayDigest:null,
+          finalGeneration:null,
+          outcome:freezeOutcome(step,{
+            status:"failed",phase:"generation_advance",
+            errorCode:"moodle_prefix_settlement_unverifiable",
+            previousReplayDigest:currentReplayDigest,nextReplayDigest:null,
+            generationBefore:currentGeneration,generationAfter:null,
+          }),
+        };
+      }
+      // Source evidence retains its original ownerGeneration=G0. This is
+      // a separate coordinator-owned G1/R1 lineage, not source publication.
+      return stopAfterOrdinaryFailure({
+        databasePath,step,owner,
+        currentReplayDigest:advanced.expectedReplayDigest,
+        currentGeneration:advanced.generation,
+        errorCode:"moodle_source_failed",phase:"execute",
+        publicationMaxWaitMs,
+      });
+    }
     return stopAfterOrdinaryFailure({
       databasePath,
       step,

@@ -3,6 +3,7 @@ import { ACADEMIC_FRESHNESS_POLICY } from "../freshness.js";
 import { verifyReplay } from "../replay.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
 import { inspectWorldStateAccess } from "../world-state-access-ownership.js";
+import { openReadOnlyStore } from "../read-only-store.js";
 import { SCHEDULED_ACQUISITION_UNIT_ORDER } from "./scheduled-acquisition-grant.js";
 import { deriveUntrustedScheduledMoodlePlanBinding } from "./scheduled-acquisition-moodle-plan-binding.js";
 import {
@@ -101,6 +102,263 @@ function orderedSelection(sourceKeys,scopes) {
     !arrayEqual(scopes, sourceKeys.map(x=>ACADEMIC_FRESHNESS_POLICY.sources[x]?.scope))) invalid();
   return DEPENDENCY_ORDER.filter(x=>sourceKeys.includes(x));
 }
+const localMoodleRunBoundaries = new WeakMap();
+const LOCAL_SOURCE_TYPE = 'vu_moodle';
+const RUN_ERROR = /^[a-z][a-z0-9_]{0,79}$/;
+const exactClock = unix => new Date(unix * 1000).toISOString();
+function localLatestRuns(dbPath, account, order) {
+  let read;
+  try {
+    read=openReadOnlyStore(dbPath);
+    const status=read.getStatus();
+    if (read.integrityCheck()!=="ok" || status?.activeLocks!==0) invalid();
+    return order.map(key=>{
+      const scope=ACADEMIC_FRESHNESS_POLICY.sources[key].scope;
+      const latest=read.getLatestRunForScope({
+        sourceType:LOCAL_SOURCE_TYPE,sourceAccount:account,scope,
+      });
+      return Object.freeze({sourceKey:key,scope,latestRunId:latest?.id??null});
+    });
+  } catch { invalid(); } finally {try {read?.close();} catch {invalid();}}
+}
+export function captureMoodleSourceCycleRunBoundary({
+  dbPath,cycleId,sourceAccount,sourceKeys,scopes,initialStateBinding,startedAtUnix,
+}={}) {
+  try {
+    if (typeof dbPath!=="string" || !ident(cycleId) ||
+      typeof sourceAccount!=="string" || !ACCOUNT.test(sourceAccount) ||
+      !Number.isSafeInteger(startedAtUnix) || startedAtUnix<1) invalid();
+    const order=orderedSelection(sourceKeys,scopes);
+    const initial=bind(initialStateBinding);
+    const actual=inspectMoodleSourceWorldBinding({dbPath});
+    if (actual.ownerPresent || actual.barrierPresent || !same(actual.binding,initial)) invalid();
+    const baseline=localLatestRuns(dbPath,sourceAccount,order);
+    const token=Object.freeze(Object.create(null));
+    localMoodleRunBoundaries.set(token,{
+      dbPath,cycleId,sourceAccount,startedAtUnix,
+      sourceKeys:Object.freeze([...sourceKeys]),scopes:Object.freeze([...scopes]),
+      initial,baseline:Object.freeze(baseline),consumed:false,
+    });
+    return token;
+  } catch { invalid(); }
+}
+function requireOwnerReleasedStoppedMoodleFailure({
+  dbPath, cycle, aggregate, evidence, actual, localRunBoundary,
+}) {
+  const proof=localMoodleRunBoundaries.get(localRunBoundary);
+  if (!proof || proof.consumed) invalid();
+  // Consumption is deliberate: a stale witness cannot be replayed on a
+  // different cycle or after new local writes. It provides no grant authority.
+  proof.consumed=true;
+  const rows=evidence.records;
+  const failureIndex=rows.findIndex(r=>r.state==="failed" || r.state==="unknown");
+  if (proof.dbPath!==dbPath || proof.cycleId!==cycle.cycleId ||
+    proof.sourceAccount!==evidence.sourceAccount ||
+    !arrayEqual(proof.sourceKeys,evidence.sourceKeys) ||
+    !arrayEqual(proof.scopes,evidence.scopes) ||
+    !same(proof.initial,evidence.initialStateBinding) ||
+    proof.startedAtUnix!==cycle.startedAtUnix ||
+    // ACQ-1/T3 explicitly instruments completionNowUnix as nowUnix + 1.
+    // The pre-cycle token carries the exact start; a missing, early,
+    // non-integral, unrelated or excessive completion is never accepted.
+    !Number.isSafeInteger(cycle.startedAtUnix) ||
+    !Number.isSafeInteger(cycle.completedAtUnix) ||
+    !Number.isSafeInteger(proof.startedAtUnix+1) ||
+    cycle.completedAtUnix!==proof.startedAtUnix+1 ||
+    cycle.status!=="stopped" || cycle.recoveryRequired!==false ||
+    cycle.stopReason!=="moodle_failed" || cycle.ownershipAcquired!==true ||
+    cycle.terminalErrorCode!==null ||
+    aggregate.status!=="failed" || aggregate.phase!=="execute" ||
+    aggregate.errorCode!=="moodle_source_failed" || aggregate.recoveryCode!==null ||
+    aggregate.retryCount!==0 ||
+    evidence.status==="verified" || evidence.ownerGeneration!==0 ||
+    !Array.isArray(cycle.sourceOrder) ||
+    !arrayEqual(cycle.sourceOrder,["moodle","calendar","gmail"]) ||
+    cycle.finalReplayDigest!==aggregate.nextReplayDigest ||
+    cycle.finalOwnerGeneration!==aggregate.generationAfter ||
+    // A settled *coordinator* G1 generation does not rewrite original G0
+    // source evidence. Without a verified prefix, this remains G0/R0.
+    (failureIndex===0 ? (
+      aggregate.generationBefore!==0 || aggregate.generationAfter!==0 ||
+      aggregate.nextReplayDigest!==evidence.initialStateBinding.replayDigest
+    ) : (
+      failureIndex!==1 || cycle.initialOwnerGeneration!==0 ||
+      aggregate.generationBefore!==1 || aggregate.generationAfter!==1 ||
+      aggregate.nextReplayDigest!==evidence.finalStateBinding.replayDigest ||
+      evidence.finalStateBinding.replayDigest===evidence.initialStateBinding.replayDigest
+    )) ||
+    cycle.finalReplayDigest!==actual.binding.replayDigest ||
+    actual.ownerPresent || actual.barrierPresent) invalid();
+
+  if (failureIndex<0 || failureIndex!==rows.filter(r=>r.state==="verified").length ||
+    rows[failureIndex].phase!=="entered" ||
+    !rows.slice(0,failureIndex).every(r=>r.state==="verified" && r.phase==="entered") ||
+    !rows.slice(failureIndex+1).every(r=>r.state==="blocked" &&
+      r.phase==="not_entered" && r.errorCode==="blocked_dependency")) invalid();
+  // readOnlyStore.latest is historically scoped, NOT run- or cycle-scoped.
+  // Require a NEW local row ID after the in-process pre-cycle snapshot, with
+  // matching account/scope, fixed ACQ-1 time and checkpoint (for the prefix).
+  // Timestamp alone is deliberately never sufficient proof of correlation.
+  let read;
+  try {
+    read=openReadOnlyStore(dbPath);
+    if (read.integrityCheck()!=="ok" || read.getStatus()?.activeLocks!==0) invalid();
+    for (let i=0;i<=failureIndex;i++) {
+      const row=rows[i],before=proof.baseline[i];
+      if (before.sourceKey!==row.sourceKey || before.scope!==row.scope) invalid();
+      const identity={sourceType:LOCAL_SOURCE_TYPE,
+        sourceAccount:evidence.sourceAccount,scope:row.scope};
+      const latest=read.getLatestRunForScope(identity);
+      if (!latest || !ident(latest.id) || latest.id===before.latestRunId ||
+        latest.triggerName!=="supervised_acquisition" ||
+        latest.operationMode!=="read_only" ||
+        latest.startedAt!==exactClock(proof.startedAtUnix) ||
+        latest.finishedAt!==exactClock(proof.startedAtUnix)) invalid();
+      if (i<failureIndex) {
+        const projection=read.getProjectionScope(identity);
+        const checkpoint=read.getCheckpoint(identity);
+        if (latest.status!=="verified" || latest.errorCode!==null ||
+          projection?.status!=="verified" || !checkpoint ||
+          projection.lastCompleteRunId!==latest.id ||
+          checkpoint.lastCompleteRunId!==latest.id) invalid();
+      } else if (latest.status!=="failed" ||
+        typeof latest.errorCode!=="string" ||
+        !RUN_ERROR.test(latest.errorCode)) invalid();
+    }
+  } catch { invalid(); } finally {try {read?.close();} catch {invalid();}}
+}
+
+// LOCAL EXPERIMENTAL ONLY. This text is injected into the existing C2B1
+// source module; it does not mint provider rights, durable grants, or proof of
+// provider freshness. The caller's token is an opaque pre-cycle local witness.
+export function armOfflineMoodlePrefixSettlement({
+  localRunBoundary,candidatePlan,reconciliation,planBinding,
+  expectedRunId,sourceAccount,initialStateBinding,
+}={}) {
+  const proof=localMoodleRunBoundaries.get(localRunBoundary);
+  if (!proof || proof.consumed || proof.armed ||
+    proof.cycleId!==expectedRunId || proof.sourceAccount!==sourceAccount ||
+    !same(proof.initial,bind(initialStateBinding)) ||
+    !arrayEqual(proof.sourceKeys,["courses","capabilities"]) ||
+    !arrayEqual(proof.scopes,["active_courses","source_capabilities"]) ||
+    process.env.JARVIS_OPERATION_MODE!=="halt" ||
+    process.env.JARVIS_ALLOW_NETWORK!=="false") invalid();
+  let derived;
+  try {
+    derived=deriveUntrustedScheduledMoodlePlanBinding({
+      candidatePlan,reconciliation,expectedRunId,sourceAccount,initialStateBinding,
+    });
+  } catch { invalid(); }
+  if (!sameClosedData(planBinding,derived) ||
+    !arrayEqual(derived.selectedUnitIds,["moodle:capabilities","moodle:courses"]) ||
+    !arrayEqual(derived.sourcePlanInputs.sourceKeys,proof.sourceKeys) ||
+    !arrayEqual(derived.sourcePlanInputs.scopes,proof.scopes) ||
+    derived.sourcePlanInputs.cycleId!==proof.cycleId ||
+    derived.providerReadAuthorized!==false || derived.authoritative!==false) invalid();
+  proof.armed=true;
+  return localRunBoundary;
+}
+export function isArmedOfflineMoodlePrefixSettlement({
+  localRunBoundary,dbPath,cycleId,sourceAccount,sourceKeys,scopes,
+  initialReplayDigest,startedAtUnix,
+}={}) {
+  const proof=localMoodleRunBoundaries.get(localRunBoundary);
+  return Boolean(proof && proof.armed && !proof.consumed && !proof.settlementUsed &&
+    proof.dbPath===dbPath && proof.cycleId===cycleId &&
+    proof.sourceAccount===sourceAccount &&
+    proof.startedAtUnix===startedAtUnix &&
+    proof.initial.replayDigest===initialReplayDigest &&
+    arrayEqual(proof.sourceKeys,sourceKeys) &&
+    arrayEqual(proof.scopes,scopes));
+}
+export function verifyOfflineMoodlePrefixSettlement({
+  localRunBoundary,dbPath,cycleId,sourceAccount,sourceKeys,scopes,
+  ownerId,ownerGeneration,previousReplayDigest,startedAtUnix,sourceEvidence,
+}={}) {
+  if (!isArmedOfflineMoodlePrefixSettlement({
+    localRunBoundary,dbPath,cycleId,sourceAccount,sourceKeys,scopes,
+    initialReplayDigest:previousReplayDigest,startedAtUnix,
+  })) invalid();
+  const proof=localMoodleRunBoundaries.get(localRunBoundary);
+  // A failed/ambiguous check cannot be retried with the same authority token.
+  proof.settlementUsed=true;
+  if (ownerGeneration!==0 || !ident(ownerId) ||
+    !Number.isSafeInteger(startedAtUnix) ||
+    proof.initial.replayDigest!==previousReplayDigest) invalid();
+  // executeMoodleStep already normalized the exact wire receipt using
+  // normalizeMoodleSourceEvidence before invoking this function. It carries
+  // additional untrusted presentation fields, so it is NOT a wire DTO to
+  // normalize again. Require its fully frozen, locally verified shape.
+  const evidence=sourceEvidence;
+  if (!evidence || !Object.isFrozen(evidence) ||
+    evidence.trust!=="untrusted" || evidence.authoritative!==false ||
+    evidence.cycleId!==cycleId || evidence.sourceAccount!==sourceAccount ||
+    evidence.ownerId!==ownerId || evidence.ownerGeneration!==ownerGeneration ||
+    !arrayEqual(evidence.sourceKeys,sourceKeys) ||
+    !arrayEqual(evidence.scopes,scopes) ||
+    evidence.planDigest!==computeMoodleSourceEvidencePlanDigest({
+      cycleId,sourceAccount,sourceKeys,scopes,
+    }) || !Array.isArray(evidence.records) ||
+    !Object.isFrozen(evidence.records)) invalid();
+  const records=evidence.records;
+  if (records.length!==2 || records[0].sourceKey!=="capabilities" ||
+    records[0].state!=="verified" || records[0].phase!=="entered" ||
+    records[1].sourceKey!=="courses" ||
+    !["failed","unknown"].includes(records[1].state) ||
+    records[1].phase!=="entered" || evidence.status==="verified" ||
+    !same(records[0].before,proof.initial) ||
+    !same(records[1].before,records[0].after) ||
+    !same(evidence.finalStateBinding,records[0].after) ||
+    records[0].after.replayDigest===previousReplayDigest) invalid();
+  // Local World State is independently inspected, and still MUST be owned by
+  // this coordinator's original G0/R0 generation with no barrier/lease residue.
+  const access=inspectWorldStateAccess(dbPath);
+  if (access.owner?.ownerId!==ownerId || access.owner.generation!==0 ||
+    access.owner.expectedReplayDigest!==previousReplayDigest ||
+    access.owner.initialReplayDigest!==previousReplayDigest ||
+    access.publication!==null || access.leases.length!==0) invalid();
+  const actual=inspectMoodleSourceWorldBinding({dbPath,ownerId,generation:0});
+  if (actual.binding.replayDigest!==records[0].after.replayDigest) invalid();
+  let read;
+  try {
+    read=openReadOnlyStore(dbPath);
+    if (read.integrityCheck()!=="ok" || read.getStatus()?.activeLocks!==0) invalid();
+    for (let i=0;i<2;i++) {
+      const row=records[i],boundary=proof.baseline[i];
+      if (boundary.sourceKey!==row.sourceKey || boundary.scope!==row.scope) invalid();
+      const identity={sourceType:LOCAL_SOURCE_TYPE,sourceAccount,scope:row.scope};
+      const latest=read.getLatestRunForScope(identity);
+      if (!latest || !ident(latest.id) || latest.id===boundary.latestRunId ||
+        latest.triggerName!=="supervised_acquisition" ||
+        latest.operationMode!=="read_only" ||
+        latest.startedAt!==exactClock(proof.startedAtUnix) ||
+        latest.finishedAt!==exactClock(proof.startedAtUnix)) invalid();
+      if (i===0) {
+        const projection=read.getProjectionScope(identity);
+        const checkpoint=read.getCheckpoint(identity);
+        if (latest.status!=="verified" || latest.errorCode!==null ||
+          projection?.status!=="verified" || !checkpoint ||
+          projection.lastCompleteRunId!==latest.id ||
+          checkpoint.lastCompleteRunId!==latest.id) invalid();
+      } else if (latest.status!=="failed" ||
+        typeof latest.errorCode!=="string" || !RUN_ERROR.test(latest.errorCode)) invalid();
+    }
+  } catch { invalid(); } finally {try {read?.close();} catch {invalid();}}
+  // Recheck lock/barrier after closing the observer's read lease. The existing
+  // advance primitive independently rechecks quiescence and matched replay.
+  const after=inspectWorldStateAccess(dbPath);
+  if (after.owner?.ownerId!==ownerId || after.owner.generation!==0 ||
+    after.owner.expectedReplayDigest!==previousReplayDigest ||
+    after.publication!==null || after.leases.length!==0) invalid();
+  return Object.freeze({
+    previousReplayDigest,
+    nextReplayDigest:actual.binding.replayDigest,
+    generationBefore:0,
+    verifiedPrefixSource:"capabilities",
+    trust:"untrusted",authoritative:false,
+  });
+}
+
 const freeze = x => {
   if (x && typeof x === "object") {
     for (const value of Object.values(x)) freeze(value);
@@ -208,7 +466,7 @@ export function normalizeMoodleSourceEvidence(value, expected) {
  * No applyUnitOutcome, journal mutation, grant mint, or provider transaction.
  */
 export function buildUntrustedScheduledMoodleSourceOutcomes({
-  dbPath, cycle, sourceEvidence, schedulerContext, sourcePlanning,
+  dbPath, cycle, sourceEvidence, schedulerContext, sourcePlanning, localRunBoundary,
 } = {}) {
   try {
     if (!plain(cycle) || !plain(schedulerContext) ||
@@ -238,8 +496,23 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
     }
     const evidence=normalizeMoodleSourceEvidence(sourceWire,exp);
     const aggregate=cycle.outcomes[0];
-    if (aggregate.generationBefore !== evidence.ownerGeneration ||
-      aggregate.previousReplayDigest !== evidence.initialStateBinding.replayDigest ||
+    // Do not prematurely equate coordinator G1/R1 with immutable source G0/R0.
+    // This is ONLY a structural candidate check: it confers no settlement
+    // authority. The current-run one-shot witness below MUST independently
+    // prove every G1/R1 claim before any diagnostic is returned.
+    const originalCoordinatorLineage =
+      aggregate.generationBefore === evidence.ownerGeneration &&
+      aggregate.previousReplayDigest === evidence.initialStateBinding.replayDigest;
+    const candidateG1Lineage = cycle.status === "stopped" &&
+      cycle.recoveryRequired === false && evidence.ownerGeneration === 0 &&
+      aggregate.status === "failed" && evidence.status !== "verified" &&
+      aggregate.generationBefore === 1 && aggregate.generationAfter === 1 &&
+      aggregate.previousReplayDigest === evidence.finalStateBinding.replayDigest &&
+      aggregate.nextReplayDigest === evidence.finalStateBinding.replayDigest &&
+      evidence.initialStateBinding.replayDigest !== evidence.finalStateBinding.replayDigest;
+    // For every other cycle status the original exact G0/R0 comparisons
+    // remain mandatory. A bare claimed G1/R1 is never sufficient.
+    if ((!originalCoordinatorLineage && !candidateG1Lineage) ||
       (aggregate.status === "verified") !== (evidence.status === "verified") ||
       (cycle.status === "completed" && evidence.status !== "verified") ||
       (aggregate.status === "verified" && (
@@ -286,15 +559,24 @@ export function buildUntrustedScheduledMoodleSourceOutcomes({
     const exactSuccessor=same(actual.binding,evidence.finalStateBinding);
     if (actual.ownerPresent && (actual.ownerId!==evidence.ownerId ||
       actual.generation!==evidence.ownerGeneration)) invalid();
+    // In-process pre-cycle run-ID evidence is mandatory only for a stopped
+    // owner-released ordinary Moodle failure; historical rows never suffice.
+    if (cycle.status==="stopped") {
+      // For G1 this is the *mandatory* independent authorization boundary:
+      // current-run IDs, verified prefix checkpoint, replay, clean release,
+      // exact G0 source provenance and pre-cycle one-shot witness.
+      requireOwnerReleasedStoppedMoodleFailure({
+        dbPath,cycle,aggregate,evidence,actual,localRunBoundary,
+      });
+    }
+    if (!originalCoordinatorLineage && !candidateG1Lineage) invalid();
     if (!exactSuccessor) {
-      // A failed/unknown later scope can leave a FAILED ingestion run in
-      // World State after earlier scope checkpoints were truly verified.
-      // Retain only *untrusted* per-unit diagnostics in the exact owned
-      // recovery state; never call that changed durable state a published
-      // successor. Foreign/removed owners or stale successful claims fail.
-      if (cycle.status!=="recovery_required" ||
-        evidence.status==="verified" || !actual.ownerPresent ||
-        actual.barrierPresent) invalid();
+      if (cycle.status==="recovery_required") {
+        // Preserve the original strict owner-present recovery contract.
+        if (evidence.status==="verified" || !actual.ownerPresent ||
+          actual.barrierPresent) invalid();
+      } else if (cycle.status!=="stopped") invalid();
+      // The actual durable successor is never substituted for source evidence.
     }
     if (cycle.status==="completed" && (actual.ownerPresent || actual.barrierPresent ||
       cycle.finalReplayDigest !== actual.binding.replayDigest)) invalid();
