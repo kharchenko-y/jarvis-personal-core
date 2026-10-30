@@ -4,7 +4,7 @@ import path from "node:path";
 import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { deriveUntrustedScheduledMoodlePlanBinding } from "./scheduled-acquisition-moodle-plan-binding.js";
 import { createOfflineScheduledMoodlePrepaidBudget } from "./scheduled-acquisition-moodle-prepaid-attempt-budget.js";
-import { inspectMoodleSourceWorldBinding, buildUntrustedScheduledMoodleSourceOutcomes } from "./scheduled-acquisition-moodle-source-evidence.js";
+import { inspectMoodleSourceWorldBinding, buildUntrustedScheduledMoodleSourceOutcomes, captureMoodleSourceCycleRunBoundary, armOfflineMoodlePrefixSettlement } from "./scheduled-acquisition-moodle-source-evidence.js";
 import { createExistingAcademicSourceOperations } from "./supervised-acquisition-existing-sources.js";
 import { buildSupervisedAcademicAcquisitionPlan, createSupervisedAcquisitionAuthority, runSupervisedAcademicAcquisitionCycle } from "./supervised-acquisition-cycle.js";
 import { inspectWorldStateAccess } from "../world-state-access-ownership.js";
@@ -161,6 +161,18 @@ export function createOfflineScheduledMoodleTwoScopeCycle(input={}) {
         transports[CAP].snapshot().simulatedResponses!==0||
         transports[COURSES].snapshot().simulatedResponses!==0)deny();
       cleanWorld(input.dbPath,input.initialStateBinding);
+      const localRunBoundary=captureMoodleSourceCycleRunBoundary({
+        dbPath:input.dbPath,cycleId:ctx.runId,sourceAccount:input.sourceAccount,
+        sourceKeys:planBinding.sourcePlanInputs.sourceKeys,
+        scopes:planBinding.sourcePlanInputs.scopes,
+        initialStateBinding:input.initialStateBinding,startedAtUnix:input.nowUnix,
+      });
+      armOfflineMoodlePrefixSettlement({
+        localRunBoundary,candidatePlan:input.candidatePlan,
+        reconciliation:input.reconciliation,planBinding,
+        expectedRunId:ctx.runId,sourceAccount:input.sourceAccount,
+        initialStateBinding:input.initialStateBinding,
+      });
       executed=true;
       const cycle=await runSupervisedAcademicAcquisitionCycle({
         dbPath:input.dbPath,cycleId:ctx.runId,
@@ -175,12 +187,13 @@ export function createOfflineScheduledMoodleTwoScopeCycle(input={}) {
         nowUnix:input.nowUnix,publicationMaxWaitMs:0,
         includeMoodleSourceEvidence:true,moodleSourceAccount:input.sourceAccount,
         completionNowUnix:()=>input.nowUnix+1,
+        offlineMoodlePrefixSettlement:localRunBoundary,
       });
       if(!cycle.moodleSourceEvidence)deny();
       let sourceOutcome;
       try {
         sourceOutcome=buildUntrustedScheduledMoodleSourceOutcomes({
-          dbPath:input.dbPath,cycle,schedulerContext:ctx,
+          dbPath:input.dbPath,cycle,schedulerContext:ctx,localRunBoundary,
           sourcePlanning:Object.freeze({
             candidatePlan:input.candidatePlan,reconciliation:input.reconciliation,planBinding,
           }),
