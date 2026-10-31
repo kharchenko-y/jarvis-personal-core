@@ -56,6 +56,101 @@ async function waitUntil(predicate, ms=7000) {
   assert.fail("timed out waiting for synthetic lifecycle signal");
 }
 
+// Evidence is failure-only, bounded and fixed-category: never emit raw child output,
+// paths, environment values or credential-bearing PowerShell exception messages.
+const LIFECYCLE_STDERR_CAPTURE_LIMIT = 1024;
+function lifecycleStderrEvidence(captured) {
+  const text = captured.toString("utf8");
+  const families = [
+    ["parser_error", /ParserError|ParseException|Unexpected token/i],
+    ["command_missing", /CommandNotFoundException|not recognized as the name of a cmdlet/i],
+    ["path_missing", /ItemNotFoundException|Cannot find path|FileNotFoundException/i],
+    ["permission_denied", /UnauthorizedAccessException|Access is denied|PermissionDenied/i],
+    ["native_invocation_failed", /NativeCommandError|MethodInvocationException/i],
+    ["powershell_error_record", /FullyQualifiedErrorId|CategoryInfo/i],
+  ];
+  // Only fixed, source-defined synthetic launcher error codes are permitted.
+  // Never pass through arbitrary stderr tokens, substrings or file paths.
+  const syntheticCodes = [
+    "acq2b_unsafe_environment", "acq2b_forbidden_environment",
+    "acq2b_entrypoint_missing", "acq2b_path_invalid", "acq2b_timeout_invalid",
+    "acq2b_job_create_failed", "acq2b_job_handle_inherit_invalid",
+    "acq2b_job_limit_structure_invalid", "acq2b_job_limit_failed",
+    "acq2b_job_limit_unverified", "acq2b_child_create_failed",
+    "acq2b_job_assignment_failed", "acq2b_child_resume_failed",
+    "acq2b_runtime_timeout", "acq2b_wait_failed",
+    "acq2b_child_exit_unknown", "acq2b_worker_failed",
+  ];
+  return [...families.filter(([,pattern]) => pattern.test(text)).map(([name]) => name),
+    ...syntheticCodes.filter(code => text.includes(code))];
+}
+
+async function waitForLifecycleReadiness(proc, dir, readyFiles, spawnedAt) {
+  const heartbeatFiles = ["child.heartbeat", "grandchild.heartbeat"];
+  const firstSeenMs = Object.fromEntries(heartbeatFiles.map(name => [name, null]));
+  let launchErrorCode = null, exitObserved = false, exitCode = null, exitSignal = null;
+  let stderrBytesObserved = 0, stderrKept = Buffer.alloc(0);
+  proc.once("error", error => {
+    // Only a bounded OS error CODE is safe to report, never error.message.
+    const code = error?.code;
+    launchErrorCode = typeof code === "string" && /^[A-Z0-9_]{1,24}$/.test(code)
+      ? code : "other";
+  });
+  proc.once("exit", (code, signal) => {
+    exitObserved = true;
+    exitCode = Number.isInteger(code) ? code : null;
+    exitSignal = typeof signal === "string" && /^SIG[A-Z0-9]{1,16}$/.test(signal)
+      ? signal : null;
+  });
+  // Pipe and drain stderr even when no diagnostic is emitted; cap retained bytes.
+  proc.stderr?.on("data", chunk => {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    stderrBytesObserved = Math.min(Number.MAX_SAFE_INTEGER, stderrBytesObserved + bytes.length);
+    if (stderrKept.length < LIFECYCLE_STDERR_CAPTURE_LIMIT) {
+      stderrKept = Buffer.concat([stderrKept,
+        bytes.subarray(0, LIFECYCLE_STDERR_CAPTURE_LIMIT - stderrKept.length)]);
+    }
+  });
+  const elapsedMs = () => Math.round(Number(process.hrtime.bigint() - spawnedAt) / 1e6);
+  const observe = () => {
+    const now = elapsedMs();
+    const present = Object.fromEntries(heartbeatFiles.map(name =>
+      [name, fs.existsSync(path.join(dir, name))]));
+    for (const name of heartbeatFiles) {
+      if (present[name] && firstSeenMs[name] === null) firstSeenMs[name] = now;
+    }
+    // Preserve the original readiness predicate: all required files exist NOW,
+    // not merely at some earlier point during polling.
+    return readyFiles.every(name => present[name]);
+  };
+  try {
+    // Preserve the original waitUntil default: EXACTLY 7000 ms, 100 ms polling.
+    await waitUntil(observe);
+  } catch (error) {
+    if (!(error instanceof assert.AssertionError)
+        || error.message !== "timed out waiting for synthetic lifecycle signal") throw error;
+    const presentAtTimeout = Object.fromEntries(heartbeatFiles.map(name =>
+      [name, fs.existsSync(path.join(dir, name))]));
+    const observed = Object.values(firstSeenMs).filter(ms => ms !== null);
+    const evidence = {
+      version: "acq2b-readiness-diagnostic-v1", stage: "initial_heartbeat_readiness",
+      limitMs: 7000, elapsedMs: elapsedMs(),
+      firstHeartbeatObservedMs: observed.length ? Math.min(...observed) : null,
+      firstObservedMsByFile: firstSeenMs,
+      expected: readyFiles, presentAtTimeout,
+      launcher: {errorCode: launchErrorCode, exitedBeforeReady: exitObserved,
+        exitCode: exitObserved ? exitCode : proc.exitCode,
+        signal: exitObserved ? exitSignal : proc.signalCode},
+      stderr: {observedBytes: stderrBytesObserved,
+        capturedBytes: stderrKept.length,
+        truncated: stderrBytesObserved > stderrKept.length,
+        categories: lifecycleStderrEvidence(stderrKept)},
+    };
+    assert.fail("timed out waiting for synthetic lifecycle signal; ACQ2B_READINESS "
+      + JSON.stringify(evidence));
+  }
+}
+
 function runWorker(dir, mode, more = []) {
   return runAcq2bSyntheticWorker({
     env: syntheticEnv,
@@ -315,11 +410,12 @@ test("Windows job: ordinary parent exit kills surviving synthetic descendants",
     const dir=temp(t);
     const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,
       ACQ2B_SYNTH_PARENT_EXIT:"1",ACQ2B_SYNTH_TIMEOUT_MS:"6000"};
+    const spawnedAt=process.hrtime.bigint();
     const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
-      cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+      cwd:repoRoot,env,windowsHide:true,stdio:["ignore","ignore","pipe"]
     });
     try {
-      await waitUntil(()=>fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+      await waitForLifecycleReadiness(proc,dir,["grandchild.heartbeat"],spawnedAt);
       await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
       const file=path.join(dir,"grandchild.heartbeat");
       const before=fs.readFileSync(file,"utf8");
@@ -332,11 +428,12 @@ test("Windows job: forcibly terminating launcher stops both child and grandchild
   {skip:process.platform!=="win32"},async(t)=>{
   const dir=temp(t);
   const env={...syntheticEnv,ACQ2B_CONTAINMENT_PROOF:"1",ACQ2B_SYNTH_HEARTBEAT_DIR:dir,ACQ2B_SYNTH_TIMEOUT_MS:"10000"};
+  const spawnedAt=process.hrtime.bigint();
   const proc=spawn(powershell(),["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",launcher],{
-    cwd:repoRoot,env,windowsHide:true,stdio:"ignore"
+    cwd:repoRoot,env,windowsHide:true,stdio:["ignore","ignore","pipe"]
   });
   try{
-    await waitUntil(()=>fs.existsSync(path.join(dir,"child.heartbeat"))&&fs.existsSync(path.join(dir,"grandchild.heartbeat")));
+    await waitForLifecycleReadiness(proc,dir,["child.heartbeat","grandchild.heartbeat"],spawnedAt);
     const kill=spawnSync("taskkill",["/PID",String(proc.pid),"/F"],{encoding:"utf8",windowsHide:true});
     assert.equal(kill.status,0,kill.stderr);
     // taskkill may return before the process-exit notification is delivered.
