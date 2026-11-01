@@ -785,3 +785,48 @@ test("atomic reservation validates unit block even without a caller revision dig
     assert.deepEqual(fs.readFileSync(journalPath),before);
   });
 });
+
+// T4-A1 G1: immutable historical v3 semantics coexist with the separately
+// attested disposable-only trusted Moodle terminal.
+test("G1 trusted provenance requires exact one-unit completed dimensions in existing v3 validator", async t => {
+  const { createOfflineTrustedMoodleSession, runOfflineTrustedMoodleReadOnce,
+    inspectOfflineTrustedMoodleJournal } = await import("../src/academic/scheduled-acquisition-moodle-trusted-cycle.js");
+  const { disposeTrustedMoodleDisposableWorkspace, completeTrustedMoodleVerifiedRun } =
+    await import("../src/academic/scheduled-acquisition-journal.js");
+  process.env.JARVIS_OPERATION_MODE="halt";
+  process.env.JARVIS_ALLOW_NETWORK="false";
+  const session=createOfflineTrustedMoodleSession();
+  t.after(()=>disposeTrustedMoodleDisposableWorkspace(session));
+  const r=await runOfflineTrustedMoodleReadOnce({session,nowUnix:NOW});
+  assert.equal(r.status,"completed");
+  const run=inspectOfflineTrustedMoodleJournal(session).runs[0];
+  assert.equal(run.outcomeProvenance,"trusted_moodle_verified");
+  assert.equal(run.uncertain,false);
+  assert.throws(()=>completeTrustedMoodleVerifiedRun({session,witness:{},receipt:{},
+    grant:{},nowUnix:NOW+10,cycle:{status:"completed"}}),{code:"trusted_moodle_witness_invalid"});
+  // A serialized journal record is not a witness: editing the provenance
+  // without matching verified terminal dimensions must fail closed on read.
+  const forged=JSON.parse(fs.readFileSync(r.journalPath,"utf8"));
+  forged.runs[0].unitOutcomes[0].httpAttempts=0;
+  fs.writeFileSync(r.journalPath,JSON.stringify(forged));
+  assert.throws(()=>inspectOfflineTrustedMoodleJournal(session),{code:"scheduled_acquisition_journal_corrupt"});
+});
+
+test("G1 journal mutation lock failure conserves charged unresolved started run", async t=>{
+  const { createOfflineTrustedMoodleSession, runOfflineTrustedMoodleReadOnce,
+    inspectOfflineTrustedMoodleJournal } = await import("../src/academic/scheduled-acquisition-moodle-trusted-cycle.js");
+  const { disposeTrustedMoodleDisposableWorkspace } = await import("../src/academic/scheduled-acquisition-journal.js");
+  process.env.JARVIS_OPERATION_MODE="halt";
+  process.env.JARVIS_ALLOW_NETWORK="false";
+  const session=createOfflineTrustedMoodleSession();
+  t.after(()=>disposeTrustedMoodleDisposableWorkspace(session));
+  const r=await runOfflineTrustedMoodleReadOnce({session,nowUnix:NOW,beforeJournal:({journalPath})=>{
+    fs.writeFileSync(`${journalPath}.write-lock`,"untrusted-race-lock");
+  }});
+  assert.equal(r.status,"recovery_required");
+  assert.equal(r.httpAttempts,1);
+  const journal=inspectOfflineTrustedMoodleJournal(session);
+  assert.equal(journal.runs[0].state,"started");
+  assert.equal(journal.budgetWindow.httpAttempts,1);
+  assert.equal(journal.runs[0].outcomeProvenance,null);
+});
