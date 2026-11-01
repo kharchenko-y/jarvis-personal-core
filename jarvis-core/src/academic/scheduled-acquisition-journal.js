@@ -724,12 +724,36 @@ export function captureTrustedMoodleSourceBoundary({ session, grant, runId, runt
 }
 
 /**
+ * Verify the in-process branded lease AND the durable single-flight file while
+ * holding the journal mutation lock. Neither a copied lease nor a fixture
+ * witness proves that scheduler liveness is still exclusively owned.
+ */
+function assertTrustedMoodleSingleFlight({ lease, journalPath, run, journal }) {
+  const target = normalizeAbsolutePath(journalPath);
+  if (!lease || typeof lease !== "object" || !activeLeases.has(lease) ||
+    lease.version !== "scheduled-acquisition-single-flight-lease-v1" ||
+    lease.journalPath !== target || lease.lockPath !== schedulerLockPath(target) ||
+    lease.runId !== run.runId || lease.runtimeEpoch !== run.runtimeEpoch ||
+    journal.runtimeEpoch !== run.runtimeEpoch) {
+    throw journalError("Trusted Moodle single-flight lease is not active and exactly bound", "trusted_moodle_single_flight_invalid");
+  }
+  // readSchedulerLock independently checks the exact journal path hash, shape,
+  // on-disk version, and file existence. A bad file cannot be waived by the
+  // branded in-memory lease; even a well-formed *foreign* file is refused.
+  const lock = readSchedulerLock(lease.lockPath, target);
+  if (lock.runId !== run.runId || lock.runtimeEpoch !== run.runtimeEpoch ||
+    lock.acquiredAtUnix !== run.reservedAtUnix) {
+    throw journalError("Trusted Moodle single-flight lock changed", "trusted_moodle_single_flight_mismatch");
+  }
+}
+
+/**
  * Separate trusted finalization; the untrusted C1b-J completion API is untouched.
  * The private receipt is consumed within the journal mutation lock, and durable
  * World State is independently inspected before publishing the terminal record.
  */
 export function completeTrustedMoodleVerifiedRun({ session, witness, receipt, grant, nowUnix,
-  cycle } = {}) {
+  cycle, singleFlightLease } = {}) {
   const ws = assertTrustedMoodleDisposableSession(session);
   const bound = trustedMoodleBoundaries.get(witness);
   if (!bound || consumedTrustedBoundaries.has(witness) || bound.session !== session) {
@@ -759,6 +783,11 @@ export function completeTrustedMoodleVerifiedRun({ session, witness, receipt, gr
         journal.runtimeEpoch !== bound.runtimeEpoch) {
         throw journalError("Started journal run changed", "trusted_moodle_journal_drift");
       }
+      // This assertion runs inside mutateJournal's exclusive mutation lock,
+      // before receipt consumption or any verified terminal journal write.
+      assertTrustedMoodleSingleFlight({
+        lease: singleFlightLease, journalPath: ws.journalPath, run, journal,
+      });
       const access = inspectWorldStateAccess(ws.dbPath);
       if (access.owner || access.publication || access.leases.some(l => l.kind === "write") ||
         store.integrityCheck() !== "ok" || store.getStatus().activeLocks !== 0) {

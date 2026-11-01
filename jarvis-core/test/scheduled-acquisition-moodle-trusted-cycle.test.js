@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
 import { createOfflineTrustedMoodleSession, runOfflineTrustedMoodleReadOnce, inspectOfflineTrustedMoodleJournal } from "../src/academic/scheduled-acquisition-moodle-trusted-cycle.js";
 import { disposeTrustedMoodleDisposableWorkspace } from "../src/academic/scheduled-acquisition-journal.js";
 import { verifyReplay } from "../src/replay.js";
@@ -95,3 +96,64 @@ test("source scoped run failure cannot mint trusted journal completion",async t=
   assert.equal(run.state,"started");
   assert.equal(run.outcomeProvenance,null);
 });
+
+for (const tamper of ["missing", "foreign_run", "foreign_epoch", "changed_acquisition_time", "wrong_journal_hash", "malformed"]) {
+  test(`pre-terminal ${tamper} single-flight lock refuses trusted journal completion`,async t=>{
+    const s=fixture(t);
+    const r=await runOfflineTrustedMoodleReadOnce({session:s,nowUnix:NOW,beforeJournal:({journalPath})=>{
+      const lockPath=`${journalPath}.scheduler-lock`;
+      if(tamper==="missing"){fs.unlinkSync(lockPath);return;}
+      if(tamper==="malformed"){fs.writeFileSync(lockPath,"{invalid");return;}
+      const lock=JSON.parse(fs.readFileSync(lockPath,"utf8"));
+      if(tamper==="foreign_run")lock.runId="foreign-run";
+      else if(tamper==="foreign_epoch")lock.runtimeEpoch="foreign-epoch";
+      else if(tamper==="changed_acquisition_time")lock.acquiredAtUnix+=1;
+      else lock.journalPathHash="0".repeat(64);
+      fs.writeFileSync(lockPath,JSON.stringify(lock));
+    }});
+    assert.equal(r.simulationOnly,true);
+    assert.equal(r.status,"recovery_required");
+    assert.equal(r.reason,tamper==="changed_acquisition_time"
+      ?"trusted_moodle_single_flight_mismatch":"scheduler_single_flight_release_uncertain");
+    assert.equal(r.httpAttempts,1);
+    const j=inspectOfflineTrustedMoodleJournal(s);
+    assert.equal(j.runs[0].state,"started");
+    assert.equal(j.runs[0].outcomeProvenance,null);
+    assert.equal(j.budgetWindow.httpAttempts,1);
+    assert.equal(j.units["moodle:capabilities"].lastOutcome,null);
+    const repeat=await runOfflineTrustedMoodleReadOnce({session:s,nowUnix:NOW+2});
+    assert.equal(repeat.status,"recovery_required");
+    assert.equal(repeat.httpAttempts,0);
+    assert.equal(inspectOfflineTrustedMoodleJournal(s).runs.length,1);
+  });
+}
+
+for(const releaseFault of ["malformed", "missing"]) {
+  test(`post-terminal ${releaseFault} lock-release failure returns lifecycle recovery without rewriting verified journal`,async t=>{
+    const s=fixture(t);
+    const r=await runOfflineTrustedMoodleReadOnce({session:s,nowUnix:NOW,afterJournal:({journalPath})=>{
+      const lockPath=`${journalPath}.scheduler-lock`;
+      if(releaseFault==="missing")fs.unlinkSync(lockPath);
+      else fs.writeFileSync(lockPath,"{invalid");
+    }});
+    assert.equal(r.simulationOnly,true);
+    assert.equal(r.trust,"simulation_only");
+    assert.equal(r.status,"recovery_required");
+    assert.equal(r.reason,"scheduler_single_flight_release_uncertain");
+    assert.equal(r.lifecycleRecoveryRequired,true);
+    assert.equal(r.httpAttempts,1);
+    const j=inspectOfflineTrustedMoodleJournal(s);
+    assert.equal(j.runs.length,1);
+    assert.equal(j.runs[0].state,"completed");
+    assert.equal(j.runs[0].outcomeProvenance,"trusted_moodle_verified");
+    assert.equal(j.runs[0].uncertain,false);
+    assert.equal(j.units["moodle:capabilities"].lastOutcome,"completed");
+    assert.equal(j.budgetWindow.httpAttempts,1);
+    assert.equal(j.budgetWindow.attempts,1);
+    const repeat=await runOfflineTrustedMoodleReadOnce({session:s,nowUnix:NOW+2});
+    assert.equal(repeat.status,"recovery_required");
+    assert.equal(repeat.httpAttempts,0);
+    assert.equal(inspectOfflineTrustedMoodleJournal(s).runs.length,1);
+    assert.equal(inspectOfflineTrustedMoodleJournal(s).budgetWindow.httpAttempts,1);
+  });
+}

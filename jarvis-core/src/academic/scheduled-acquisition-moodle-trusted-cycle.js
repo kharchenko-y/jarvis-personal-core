@@ -21,6 +21,9 @@ import {
 
 const UNIT="moodle:capabilities",ACCOUNT="emokymai.vu.lt";
 const sessionGrants = new WeakMap();
+// A failed post-terminal lock release needs reviewed recovery even when the
+// lock was removed, not merely malformed. Fixture sessions are in-process.
+const sessionLifecycleRecovery = new WeakSet();
 const quiet=Object.freeze({ info(){},warn(){},error(){} });
 const stages=new Set(["after_admission","after_start","after_dispatch","after_acq1","before_journal"]);
 function blocked(code){const e=new Error("T4-A1 offline fixture refused");e.code=code;throw e;}
@@ -81,16 +84,20 @@ export function createOfflineTrustedMoodleSession(){environment();return createT
 
 export async function runOfflineTrustedMoodleReadOnce(input={}) {
   environment();
-  const keys=["session","scenario","grantState","nowUnix","stopAfter","beforeJournal"];
+  const keys=["session","scenario","grantState","nowUnix","stopAfter","beforeJournal","afterJournal"];
   if(!input||typeof input!=="object"||Array.isArray(input)||
     Reflect.ownKeys(input).some(k=>!keys.includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(input,k),"value")))
     blocked("fixture_input_invalid");
   const {session,scenario="success",grantState="active",
-    nowUnix=Math.floor(Date.now()/1000),stopAfter=null,beforeJournal=null}=input;
+    nowUnix=Math.floor(Date.now()/1000),stopAfter=null,beforeJournal=null,afterJournal=null}=input;
   if(!Number.isSafeInteger(nowUnix)||nowUnix<1||!new Set(["active","paused","revoked","expired","not_yet_active","budget_exhausted"]).has(grantState)||
     (stopAfter!==null&&!stages.has(stopAfter)) ||
-    (beforeJournal!==null&&typeof beforeJournal!=="function"))blocked("fixture_input_invalid");
+    (beforeJournal!==null&&typeof beforeJournal!=="function") ||
+    (afterJournal!==null&&typeof afterJournal!=="function"))blocked("fixture_input_invalid");
   const workspace=assertTrustedMoodleDisposableSession(session);
+  if(sessionLifecycleRecovery.has(session))return Object.freeze({simulationOnly:true,
+    trust:"simulation_only",status:"recovery_required",reason:"scheduler_single_flight_release_uncertain",
+    httpAttempts:0,oauthAttempts:0,journalPath:workspace.journalPath,dbPath:workspace.dbPath});
   if(!scenario||typeof scenario!=="string")blocked("fixture_input_invalid");
   if(!globalThis.process.env.JARVIS_ALLOW_NETWORK || globalThis.process.env.JARVIS_ALLOW_NETWORK!=="false")blocked("fixture_network_denied");
   if(!await import("node:fs").then(({existsSync})=>existsSync(workspace.dbPath))){
@@ -120,9 +127,10 @@ export async function runOfflineTrustedMoodleReadOnce(input={}) {
   // A completed source projection is NOT permission to ignore an earlier
   // charged but unresolved scheduler attempt (crash after SQLite publication).
   const preceding=readScheduledAcquisitionJournal({journalPath:workspace.journalPath,maxBytes:grant.journalPolicy.maxBytes});
-  if(preceding.runs.some(r=>r.state==="reserved"||r.state==="started")) {
+  if(preceding.runs.some(r=>r.state==="reserved"||r.state==="started") ||
+    existsSync(`${workspace.journalPath}.scheduler-lock`)) {
     return Object.freeze({simulationOnly:true,trust:"simulation_only",status:"recovery_required",
-      reason:"scheduler_attempt_unresolved",httpAttempts:0,oauthAttempts:0,
+      reason:"scheduler_attempt_or_single_flight_unresolved",httpAttempts:0,oauthAttempts:0,
       journalPath:workspace.journalPath,dbPath:workspace.dbPath});
   }
   const runId=randomUUID(),runtimeEpoch="t4a1.epoch",runtimeIdentity="t4a1.fixture.runtime";
@@ -140,6 +148,11 @@ export async function runOfflineTrustedMoodleReadOnce(input={}) {
     status:receipt.status,reason:receipt.reason,httpAttempts:0,oauthAttempts:0,
     journalPath:workspace.journalPath,dbPath:workspace.dbPath,runId});
   const lease=receipt.singleFlightLease;
+  let releaseFailure=null;
+  // The inner run returns a candidate outcome. The public outcome is emitted
+  // only AFTER single-flight release has been independently checked. A failed
+  // release must override even a durably committed verified journal terminal.
+  const executeWithinLease=async()=>{
   let started=false,transport=null;
   try{
     if(stopAfter==="after_admission")blocked("fixture_injected_crash_after_admission");
@@ -176,7 +189,9 @@ export async function runOfflineTrustedMoodleReadOnce(input={}) {
     if(stopAfter==="after_acq1")blocked("fixture_injected_crash_after_acq1");
     if(beforeJournal)await beforeJournal(Object.freeze({dbPath:workspace.dbPath,journalPath:workspace.journalPath,runId}));
     if(stopAfter==="before_journal")blocked("fixture_injected_crash_before_journal");
-    const final=completeTrustedMoodleVerifiedRun({session,witness,receipt:transport.receipt,grant,nowUnix:nowUnix+1,cycle});
+    const final=completeTrustedMoodleVerifiedRun({session,witness,receipt:transport.receipt,grant,
+      nowUnix:nowUnix+1,cycle,singleFlightLease:lease});
+    if(afterJournal)await afterJournal(Object.freeze({dbPath:workspace.dbPath,journalPath:workspace.journalPath,runId}));
     const response=readSide(workspace.dbPath,nowUnix+1);
     return Object.freeze({simulationOnly:true,trust:"simulation_only",status:"completed",
       runId,dbPath:workspace.dbPath,journalPath:workspace.journalPath,
@@ -190,9 +205,24 @@ export async function runOfflineTrustedMoodleReadOnce(input={}) {
       runId,dbPath:workspace.dbPath,journalPath:workspace.journalPath,
       httpAttempts:transport?.snapshot().httpAttempts??0,oauthAttempts:0,
       reservationCharged:true,started});
-  }finally{
-    try{releaseScheduledAcquisitionSingleFlight(lease);}catch{/* ambiguous liveness remains a recovery condition */}
   }
+  };
+  let result;
+  try {
+    result=await executeWithinLease();
+  } finally {
+    try { releaseScheduledAcquisitionSingleFlight(lease); }
+    catch(cause) { releaseFailure=cause; }
+  }
+  if(releaseFailure){
+    sessionLifecycleRecovery.add(session);
+    // Do not rewrite an already committed trusted journal record, retry the
+    // reserved attempt, refund its budget, or return unqualified completed.
+    // A leftover/bad scheduler lock blocks the next invocation at preflight.
+    return Object.freeze({...result,status:"recovery_required",
+      reason:"scheduler_single_flight_release_uncertain",lifecycleRecoveryRequired:true});
+  }
+  return result;
 }
 
 export function inspectOfflineTrustedMoodleJournal(session){

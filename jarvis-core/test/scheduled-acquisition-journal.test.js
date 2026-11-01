@@ -830,3 +830,49 @@ test("G1 journal mutation lock failure conserves charged unresolved started run"
   assert.equal(journal.budgetWindow.httpAttempts,1);
   assert.equal(journal.runs[0].outcomeProvenance,null);
 });
+
+// Main HQ 8: the journal's trusted terminal must check the on-disk scheduler
+// lock inside its mutation lock; a fixture success envelope is not authority.
+test("G1 trusted journal terminal rejects malformed scheduler lock before commit", async t => {
+  const { createOfflineTrustedMoodleSession, runOfflineTrustedMoodleReadOnce,
+    inspectOfflineTrustedMoodleJournal } = await import("../src/academic/scheduled-acquisition-moodle-trusted-cycle.js");
+  const { disposeTrustedMoodleDisposableWorkspace } = await import("../src/academic/scheduled-acquisition-journal.js");
+  process.env.JARVIS_OPERATION_MODE="halt";
+  process.env.JARVIS_ALLOW_NETWORK="false";
+  const session=createOfflineTrustedMoodleSession();
+  t.after(()=>disposeTrustedMoodleDisposableWorkspace(session));
+  const outcome=await runOfflineTrustedMoodleReadOnce({session,nowUnix:NOW,beforeJournal:({journalPath})=>{
+    fs.writeFileSync(`${journalPath}.scheduler-lock`,"{invalid");
+  }});
+  assert.equal(outcome.status,"recovery_required");
+  assert.equal(outcome.reason,"scheduler_single_flight_release_uncertain");
+  assert.equal(outcome.httpAttempts,1);
+  assert.equal(outcome.lifecycleRecoveryRequired,true);
+  assert.equal(fs.readFileSync(`${outcome.journalPath}.scheduler-lock`,"utf8"),"{invalid");
+  const journal=inspectOfflineTrustedMoodleJournal(session);
+  assert.equal(journal.runs.length,1);
+  assert.equal(journal.runs[0].state,"started");
+  assert.equal(journal.runs[0].outcomeProvenance,null);
+  assert.equal(journal.budgetWindow.httpAttempts,1);
+  assert.equal(journal.budgetWindow.attempts,1);
+  assert.equal(journal.units["moodle:capabilities"].lastOutcome,null);
+  const repeat=await runOfflineTrustedMoodleReadOnce({session,nowUnix:NOW+2});
+  assert.equal(repeat.status,"recovery_required");
+  assert.equal(repeat.httpAttempts,0);
+  assert.equal(inspectOfflineTrustedMoodleJournal(session).runs.length,1);
+});
+
+// A synthetic/untrusted terminal never gains a new verified provenance just
+// because the validated on-disk journal contains that new allowed domain.
+test("G1 trusted single-flight gate does not promote legacy untrusted claims", async t => {
+  await withJournal(t,async ({journalPath,grant})=>{
+    reserve(journalPath,grant,"legacy-untrusted");
+    markScheduledAcquisitionRunStarted({journalPath,grant,runId:"legacy-untrusted",runtimeEpoch:"epoch-1",nowUnix:NOW+1});
+    completeScheduledAcquisitionRun({journalPath,grant,runId:"legacy-untrusted",outcomeCategory:"completed",
+      nowUnix:NOW+2,finalStateBinding:stateBinding()});
+    const run=readScheduledAcquisitionJournal({journalPath,maxBytes:grant.journalPolicy.maxBytes}).runs[0];
+    assert.equal(run.outcomeProvenance,"synthetic_offline");
+    assert.notEqual(run.outcomeProvenance,"trusted_moodle_verified");
+    assert.equal(run.unitOutcomes[0].publication,"unknown");
+  });
+});
