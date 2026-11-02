@@ -199,25 +199,288 @@ test('G2-A foreign/corrupt single-flight lock forbids release preparation and tr
   });
 });
 
-test('G2-A fail-closed storage: unsupported parent-directory fsync never permits mocked provider dispatch',async t=>{
+test('G2-A S0 fence uses SQLite DELETE/EXTRA, without unsupported parent-directory fsync',async t=>{
   await withSession(t,async session=>{
     const original=fs.fsyncSync;
-    let rejected=0;
-    fs.fsyncSync=function guardedDirectorySync(fd){
-      if(fs.fstatSync(fd).isDirectory()) {rejected++;const e=new Error('directory fsync unsupported');e.code='EPERM';throw e;}
+    let calls=0;
+    fs.fsyncSync=function rejectAllDirectorySync(fd){
+      if(fs.fstatSync(fd).isDirectory()) {calls++;throw new Error('S0 Windows EPERM');}
       return original(fd);
     };
     let first;
     try {first=await runG2AOfflineSimulation({session,nowUnix:NOW});}
     finally {fs.fsyncSync=original;}
-    assert.ok(rejected>0);
-    assert.equal(first.status,'recovery_required');
-    assert.equal(first.reason,'g2a_storage_durability_unverified');
-    assert.equal(first.httpAttempts,0);
-    const journal=inspectG2AOfflineSimulationJournal(session);
-    assert.equal(journal.runs[0].state,'started');
-    assert.equal(journal.budgetWindow.httpAttempts,1);
+    assert.equal(first.status,'completed_simulation',first.reason);
+    assert.equal(calls,0,'SQLite fence must not depend on directory fsync');
+    assert.equal(first.httpAttempts,1);
     const retry=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
-    assert.equal(retry.status,'recovery_required');assert.equal(retry.httpAttempts,0);
+    assert.equal(retry.status,'no_op');assert.equal(retry.httpAttempts,0);
   });
+});
+
+// S0 SQLite fence adversarial matrix. These are entirely synthetic, local-only.
+import {DatabaseSync} from 'node:sqlite';
+import {spawn} from 'node:child_process';
+import {inspectG2AOfflineSimulationWorkspace,assertG2ASqliteFenceForScheduler,
+  readScheduledAcquisitionJournal} from '../src/academic/scheduled-acquisition-journal.js';
+
+function sqliteFixture(ws,fn){
+  const db=new DatabaseSync(ws.noncePath);
+  try{
+    db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA');
+    assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'delete');
+    assert.equal(db.prepare('PRAGMA synchronous').get().synchronous,3);
+    return fn(db);
+  }finally{db.close();}
+}
+
+test('S0: pre-provisioned isolated fence is immutable identity + DELETE/EXTRA + starts unspent',async t=>{
+  await withSession(t,async session=>{
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    assert.equal(fs.existsSync(ws.noncePath),true);
+    sqliteFixture(ws,db=>{
+      const row=db.prepare('SELECT * FROM fence_identity').get();
+      assert.equal(row.version,'g2a-sqlite-attempt-fence-v1');
+      assert.equal(row.installation_id,'g2a.isolated.install');
+      assert.equal(row.database_identity,'g2a.isolated.db');
+      assert.equal(row.source_account,'emokymai.vu.lt');
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM spent_permit').get().count,0);
+    });
+    assert.equal((await runG2AOfflineSimulation({session,nowUnix:NOW})).status,'completed_simulation');
+    sqliteFixture(ws,db=>{
+      const rows=db.prepare('SELECT * FROM spent_permit').all();
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].phase,'completed_simulation');
+      assert.equal(rows[0].http_charged,1);
+      assert.equal(rows[0].oauth_charged,0);
+      assert.equal(rows[0].credential_generation,'G2A_TEST_1');
+      assert.equal(rows[0].unit_id,'moodle:capabilities');
+      assert.equal(rows[0].max_http_attempts,1);
+      assert.equal(rows[0].operation_id,'moodle.capabilities.read');
+    });
+  });
+});
+
+test('S0: missing or corrupt or replaced SQLite fence fails closed before any mock request',async t=>{
+  for(const mode of ['missing','corrupt','replaced']){
+    await withSession(t,async session=>{
+      const ws=inspectG2AOfflineSimulationWorkspace(session);
+      if(mode==='missing')fs.unlinkSync(ws.noncePath);
+      if(mode==='corrupt')fs.writeFileSync(ws.noncePath,'not sqlite');
+      if(mode==='replaced'){
+        const copied=ws.noncePath+'.replacement';
+        fs.copyFileSync(ws.noncePath,copied);
+        fs.renameSync(copied,ws.noncePath);
+      }
+      const result=await runG2AOfflineSimulation({session,nowUnix:NOW});
+      assert.equal(result.status,'recovery_required',mode);
+      assert.equal(result.httpAttempts,0,mode);
+      assert.equal(result.reason,'g2a_storage_durability_unverified',mode);
+    });
+  }
+});
+
+test('S0: WAL/OFF storage mode drift is rejected; never silently reset to DELETE',async t=>{
+  await withSession(t,async session=>{
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    sqliteFixture(ws,db=>db.exec('PRAGMA journal_mode=WAL'));
+    const result=await runG2AOfflineSimulation({session,nowUnix:NOW});
+    assert.equal(result.status,'recovery_required');
+    assert.equal(result.reason,'g2a_storage_durability_unverified');
+    assert.equal(result.httpAttempts,0);
+    // Even though the opened fence was inspected, the wrong mode persists.
+    const db=new DatabaseSync(ws.noncePath,{readOnly:true});
+    try{assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');}
+    finally{db.close();}
+  });
+});
+
+test('S0: charged SQLite fence overrules fresh JSON no-op after terminal phase rollback',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW});
+    assert.equal(first.status,'completed_simulation');
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    sqliteFixture(ws,db=>db.exec("UPDATE spent_permit SET phase='released_unresolved'"));
+    const old=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576});
+    const next=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
+    assert.equal(next.status,'recovery_required',next.reason);
+    assert.equal(next.httpAttempts,0);
+    const current=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576});
+    assert.deepEqual(current.receipts,old.receipts);
+    assert.equal(current.budgetWindow.httpAttempts,1);
+    assert.throws(()=>assertG2ASqliteFenceForScheduler({journalPath:ws.journalPath,journal:current,allowFreshNoop:true}),
+      e=>e.code==='g2a_fence_unresolved');
+  });
+});
+
+test('S0: missing/altered fence metadata denies fresh no-op even after completed JSON',async t=>{
+  for(const alter of ['delete','account']){
+    await withSession(t,async session=>{
+      const first=await runG2AOfflineSimulation({session,nowUnix:NOW});
+      assert.equal(first.status,'completed_simulation');
+      const ws=inspectG2AOfflineSimulationWorkspace(session);
+      sqliteFixture(ws,db=>{
+        if(alter==='delete')db.exec('DELETE FROM fence_identity');
+        else db.exec("UPDATE fence_identity SET installation_id='foreign'");
+      });
+      const second=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
+      assert.equal(second.status,'recovery_required');
+      assert.equal(second.httpAttempts,0);
+    });
+  }
+});
+
+test('S0: independent restarted process reads the same charged attempt fence and rejects no-op',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW,stopAfter:'after_release'});
+    assert.equal(first.status,'recovery_required');
+    const code=`import {readScheduledAcquisitionJournal,assertG2ASqliteFenceForScheduler} from ${JSON.stringify(new URL('../src/academic/scheduled-acquisition-journal.js',import.meta.url).href)};
+      const p=process.argv[1],j=readScheduledAcquisitionJournal({journalPath:p,maxBytes:1048576});
+      try {assertG2ASqliteFenceForScheduler({journalPath:p,journal:j,allowFreshNoop:true});process.exitCode=91;}
+      catch(e){process.stdout.write(e.code);process.exitCode=e.code==='g2a_fence_unresolved'?0:92;}`;
+    const child=spawnSync(process.execPath,['--input-type=module','-e',code,first.journalPath],{
+      env:{...process.env,JARVIS_OPERATION_MODE:'halt',JARVIS_ALLOW_NETWORK:'false'},encoding:'utf8',timeout:10000});
+    assert.equal(child.status,0,child.stderr);
+    assert.equal(child.stdout,'g2a_fence_unresolved');
+  });
+});
+
+function runFenceChild(ws,nonce,ms){
+  const code=`import {DatabaseSync} from 'node:sqlite';
+    const [file,nonce,wait]=process.argv.slice(1);const db=new DatabaseSync(file,{timeout:2000});
+    try{db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA; BEGIN IMMEDIATE');
+      db.prepare("INSERT INTO spent_permit(nonce,permit_digest,run_id,epoch,grant_ref,db_hash,journal_hash,installation_id,database_identity,source_account,unit_id,operation_id,function_name,max_http_attempts,max_oauth_attempts,credential_ref,credential_generation,code_identity,config_identity,policy_identity,http_charged,oauth_charged,phase) VALUES(?,?,'isolated-run','g2a.epoch','isolated-grant',?,?,'g2a.isolated.install','g2a.isolated.db','emokymai.vu.lt','moodle:capabilities','moodle.capabilities.read','core_webservice_get_site_info',1,0,'G2A_TEST_ONLY','G2A_TEST_1','g2a.test.code','g2a.test.config','scheduled-acquisition-policy-v1',1,0,'charged_unresolved')")
+        .run(nonce,'a'.repeat(64),'b'.repeat(64),'c'.repeat(64));
+      await new Promise(r=>setTimeout(r,Number(wait)));db.exec('COMMIT');process.stdout.write('WIN');}
+    catch(e){try{db.exec('ROLLBACK')}catch{}process.stdout.write('LOSE');process.exitCode=3;}
+    finally{db.close()}`;
+  return spawn(process.execPath,['--input-type=module','-e',code,ws.noncePath,nonce,String(ms)],
+    {env:{...process.env,JARVIS_OPERATION_MODE:'halt',JARVIS_ALLOW_NETWORK:'false'}});
+}
+function settled(child){return new Promise(resolve=>{
+  let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);
+  child.once('exit',(code,signal)=>resolve({code,signal,stdout,stderr}));
+});}
+
+test('S0: two independent processes compete for the same nonce; exactly one COMMIT',async t=>{
+  await withSession(t,async session=>{
+    const ws=inspectG2AOfflineSimulationWorkspace(session),nonce='1'.repeat(64);
+    const a=runFenceChild(ws,nonce,130),b=runFenceChild(ws,nonce,130);
+    const [one,two]=await Promise.all([settled(a),settled(b)]);
+    assert.equal([one,two].filter(x=>x.code===0&&x.stdout==='WIN').length,1,JSON.stringify([one,two]));
+    assert.equal([one,two].filter(x=>x.code===3&&x.stdout==='LOSE').length,1,JSON.stringify([one,two]));
+    sqliteFixture(ws,db=>assert.equal(db.prepare('SELECT COUNT(*) AS count FROM spent_permit').get().count,1));
+  });
+});
+
+test('S0: SIGKILL before COMMIT rolls back fence charge; kill after COMMIT retains spent row',async t=>{
+  await withSession(t,async session=>{
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    const code=`import {DatabaseSync} from 'node:sqlite';
+      const [file,nonce,mode]=process.argv.slice(1);
+      const db=new DatabaseSync(file,{timeout:2000});
+      db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA; BEGIN IMMEDIATE');
+      db.prepare("INSERT INTO spent_permit(nonce,permit_digest,run_id,epoch,grant_ref,db_hash,journal_hash,installation_id,database_identity,source_account,unit_id,operation_id,function_name,max_http_attempts,max_oauth_attempts,credential_ref,credential_generation,code_identity,config_identity,policy_identity,http_charged,oauth_charged,phase) VALUES(?,?,'kill-run','g2a.epoch','kill-grant',?,?,'g2a.isolated.install','g2a.isolated.db','emokymai.vu.lt','moodle:capabilities','moodle.capabilities.read','core_webservice_get_site_info',1,0,'G2A_TEST_ONLY','G2A_TEST_1','g2a.test.code','g2a.test.config','scheduled-acquisition-policy-v1',1,0,'charged_unresolved')")
+        .run(nonce,'a'.repeat(64),'b'.repeat(64),'c'.repeat(64));
+      if(mode==='after')db.exec('COMMIT');
+      process.stdout.write('READY\\n');
+      await new Promise(()=>{});`;
+    async function killAt(phase,nonce){
+      const child=spawn(process.execPath,['--input-type=module','-e',code,ws.noncePath,nonce,phase],
+        {env:{...process.env,JARVIS_OPERATION_MODE:'halt',JARVIS_ALLOW_NETWORK:'false'}});
+      const done=settled(child);
+      const ready=new Promise((resolve,reject)=>{
+        let buffer='';const timeout=setTimeout(()=>reject(new Error('child did not reach COMMIT marker')),5000);
+        child.stdout.on('data',data=>{buffer+=data;if(buffer.includes('READY')){clearTimeout(timeout);resolve();}});
+        child.once('exit',()=>{clearTimeout(timeout);reject(new Error('child exited before marker'));});
+      });
+      try{await ready;}finally{child.kill('SIGKILL');}
+      return done;
+    }
+    await killAt('before','2'.repeat(64));
+    sqliteFixture(ws,db=>assert.equal(db.prepare('SELECT COUNT(*) AS count FROM spent_permit').get().count,0));
+    await killAt('after','3'.repeat(64));
+    sqliteFixture(ws,db=>{
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM spent_permit').get().count,1);
+      assert.equal(db.prepare('SELECT nonce FROM spent_permit').get().nonce,'3'.repeat(64));
+    });
+  });
+});
+
+test('S0: restarted independent ACQ-2A reconciliation cannot mint a fresh no-op against an unresolved fence',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW,stopAfter:'after_release'});
+    assert.equal(first.status,'recovery_required');
+    const code=`import {randomUUID} from 'node:crypto';
+      import {createScheduledAcquisitionGrant,scheduledAcquisitionUnitDescriptor,SCHEDULED_ACQUISITION_POLICY_VERSION} from ${JSON.stringify(new URL('../src/academic/scheduled-acquisition-grant.js',import.meta.url).href)};
+      import {reconcileScheduledAcquisitionTick,SCHEDULED_ACQUISITION_WORLD_STATE_SAFETY_VERSION} from ${JSON.stringify(new URL('../src/academic/scheduled-acquisition-reconciliation.js',import.meta.url).href)};
+      import {buildCurrentAcademicAcquisitionPlan} from ${JSON.stringify(new URL('../src/academic/supervised-acquisition-existing-sources.js',import.meta.url).href)};
+      import {buildSupervisedAcademicAcquisitionPlan} from ${JSON.stringify(new URL('../src/academic/supervised-acquisition-cycle.js',import.meta.url).href)};
+      import {verifyReplay} from ${JSON.stringify(new URL('../src/replay.js',import.meta.url).href)};
+      import {computeWorldStateDurableFingerprint} from ${JSON.stringify(new URL('../src/world-state-durable-fingerprint.js',import.meta.url).href)};
+      import {inspectWorldStateAccess} from ${JSON.stringify(new URL('../src/world-state-access-ownership.js',import.meta.url).href)};
+      const [dbPath,journalPath,unix]=process.argv.slice(1),NOW=Number(unix), UNIT='moodle:capabilities';
+      const desc=scheduledAcquisitionUnitDescriptor(UNIT);
+      const grant=createScheduledAcquisitionGrant({installationId:'g2a.isolated.install',databaseIdentity:'g2a.isolated.db',
+        accounts:{moodle:'emokymai.vu.lt',calendar:'g2a.isolated.calendar',gmail:'g2a.isolated.gmail'},
+        admittedUnits:[UNIT],allowedOperationIds:[desc.operationId],allowedQueryIds:[desc.queryId],allowedDependencyIds:[],
+        codeIdentity:'g2a.test.code',configIdentity:'g2a.test.config',policyIdentity:SCHEDULED_ACQUISITION_POLICY_VERSION,
+        refreshMode:'on_nonfresh',activeFromUnix:NOW-62,expiresAtUnix:NOW+1798,paused:false,revoked:false,
+        unitBudgets:{[UNIT]:{attemptLimit:2,httpAttemptLimit:1,oauthAttemptLimit:0,runtimeMsLimit:10000}},
+        rollingBudget:{windowSeconds:86400,attemptLimit:2,httpAttemptLimit:2,oauthAttemptLimit:0,runtimeMsLimit:20000},
+        journalPolicy:{maxBytes:1048576,maxRuns:16,maxNoopReceipts:8}});
+      const replay=verifyReplay(dbPath),initial={replayDigest:replay.actualDigest,
+        durableFingerprint:computeWorldStateDurableFingerprint(dbPath)};
+      const original=buildCurrentAcademicAcquisitionPlan({dbPath,moodleAccount:grant.accounts.moodle,
+        calendarAccount:grant.accounts.calendar,gmailAccount:grant.accounts.gmail,nowUnix:NOW});
+      const due=original.evidence.moodle.capabilities.due;
+      const plan=buildSupervisedAcademicAcquisitionPlan({moodleRefreshSources:due?['capabilities']:[]});
+      const candidatePlan={version:original.version,plan:structuredClone(plan),
+        initialReplayDigest:initial.replayDigest,initialDurableFingerprint:initial.durableFingerprint,
+        evidence:{evaluatedAtUnix:NOW,providerContentUsedAsAuthority:false,
+          sourceFreshness:original.evidence.moodle.capabilities.state}};
+      const a=inspectWorldStateAccess(dbPath);
+      const safety={version:SCHEDULED_ACQUISITION_WORLD_STATE_SAFETY_VERSION,integrityOk:true,replayMatched:replay.matched,
+        replayDigest:initial.replayDigest,durableFingerprint:initial.durableFingerprint,
+        ownerPresent:a.owner!==null,publicationPresent:a.publication!==null,
+        writeLeasePresent:a.leases.some(l=>l.kind==='write'),recoveryRequired:false};
+      const tick=reconcileScheduledAcquisitionTick({journalPath,candidatePlan,grant,
+        schedulerRunId:randomUUID(),runtimeIdentity:'g2a.isolated.runtime',runtimeEpoch:'g2a.epoch',
+        installationId:grant.installationId,databaseIdentity:grant.databaseIdentity,accounts:grant.accounts,
+        codeIdentity:grant.codeIdentity,configIdentity:grant.configIdentity,policyIdentity:grant.policyIdentity,
+        initialStateBinding:initial,worldStateSafety:safety,wallNowUnix:NOW,monotonicNowMs:performance.now(),
+        globalStop:false,wake:{kind:'scheduled',missedTickCount:0}});
+      process.stdout.write(JSON.stringify({status:tick.status,reason:tick.reason,hasCapability:tick.invocationCapability!==null}));`;
+    const child=spawnSync(process.execPath,['--input-type=module','-e',code,
+      first.dbPath,first.journalPath,String(NOW+2)],{
+      env:{...process.env,JARVIS_OPERATION_MODE:'halt',JARVIS_ALLOW_NETWORK:'false'},
+      encoding:'utf8',timeout:15000});
+    assert.equal(child.status,0,child.stderr);
+    const output=JSON.parse(child.stdout);
+    assert.equal(output.status,'recovery_required',JSON.stringify(output));
+    assert.equal(output.reason,'g2a_fence_unresolved');
+    assert.equal(output.hasCapability,false);
+    const journal=inspectG2AOfflineSimulationJournal(session);
+    assert.equal(journal.receipts.length,0);
+    assert.equal(journal.budgetWindow.httpAttempts,1);
+  });
+});
+
+test('S0: tampered unit, credential generation or attempt binding prevents false fresh no-op',async t=>{
+  for(const [column,value] of [['unit_id','calendar:grouped'],
+    ['credential_generation','foreign-generation'],['operation_id','moodle.other.read']]){
+    await withSession(t,async session=>{
+      const result=await runG2AOfflineSimulation({session,nowUnix:NOW});
+      assert.equal(result.status,'completed_simulation');
+      const ws=inspectG2AOfflineSimulationWorkspace(session);
+      sqliteFixture(ws,db=>db.prepare(`UPDATE spent_permit SET ${column}=?`).run(value));
+      const next=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
+      assert.equal(next.status,'recovery_required',column);
+      assert.equal(next.reason,'g2a_storage_durability_unverified',column);
+      assert.equal(next.httpAttempts,0,column);
+      const old=inspectG2AOfflineSimulationJournal(session);
+      assert.equal(old.budgetWindow.httpAttempts,1);
+      assert.equal(old.receipts.length,0);
+    });
+  }
 });

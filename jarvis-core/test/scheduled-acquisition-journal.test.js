@@ -955,17 +955,20 @@ test("G2-A isolated journal: Ed25519 permit nonce is spent in exclusive sync-EXT
   const session=createG2AOfflineSimulationWorkspace();
   t.after(()=>disposeG2AOfflineSimulationWorkspace(session));
   const ws=inspectG2AOfflineSimulationWorkspace(session);
-  const grant=makeGrant({admittedUnits:["moodle:capabilities"],
+  const grant=makeGrant({installationId:"g2a.isolated.install",databaseIdentity:"g2a.isolated.db",
+    accounts:{moodle:"emokymai.vu.lt",calendar:"g2a.isolated.calendar",gmail:"g2a.isolated.gmail"},
+    codeIdentity:"g2a.test.code",configIdentity:"g2a.test.config",
+    admittedUnits:["moodle:capabilities"],
     unitBudgets:{"moodle:capabilities":{attemptLimit:1,httpAttemptLimit:1,oauthAttemptLimit:0,runtimeMsLimit:10000}}});
   initializeScheduledAcquisitionJournal({journalPath:ws.journalPath,installationId:grant.installationId,
     databaseIdentity:grant.databaseIdentity,policyIdentity:grant.policyIdentity,
-    grantRef:grant.grantRef,nowUnix:NOW-1,runtimeEpoch:"epoch-1",maxBytes:grant.journalPolicy.maxBytes});
-  const lock=acquireScheduledAcquisitionSingleFlight({journalPath:ws.journalPath,runId:"g2a-once",runtimeEpoch:"epoch-1",nowUnix:NOW});
+    grantRef:grant.grantRef,nowUnix:NOW-1,runtimeEpoch:"g2a.epoch",maxBytes:grant.journalPolicy.maxBytes});
+  const lock=acquireScheduledAcquisitionSingleFlight({journalPath:ws.journalPath,runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW});
   assert.equal(lock.acquired,true);
-  reserveScheduledAcquisitionRun({journalPath:ws.journalPath,grant,runId:"g2a-once",runtimeEpoch:"epoch-1",
+  reserveScheduledAcquisitionRun({journalPath:ws.journalPath,grant,runId:"g2a-once",runtimeEpoch:"g2a.epoch",
     unitIds:["moodle:capabilities"],candidatePlanDigest:CANDIDATE,effectivePlanDigest:EFFECTIVE,
     initialStateBinding:stateBinding(),nowUnix:NOW});
-  markScheduledAcquisitionRunStarted({journalPath:ws.journalPath,grant,runId:"g2a-once",runtimeEpoch:"epoch-1",nowUnix:NOW});
+  markScheduledAcquisitionRunStarted({journalPath:ws.journalPath,grant,runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW});
   const issuer=createEphemeralG2AOperatorTestIssuer();
   const signed=issuer.issue({approvalId:"g2a-test",installationId:grant.installationId,databaseIdentity:grant.databaseIdentity,
     dbPathHash:sha256(ws.dbPath),journalPathHash:sha256(ws.journalPath),sourceAccount:grant.accounts.moodle,
@@ -974,15 +977,15 @@ test("G2-A isolated journal: Ed25519 permit nonce is spent in exclusive sync-EXT
     siteUrl:"https://moodle.invalid",userId:17,
     credentialRef:"G2A_TEST_ONLY",credentialGeneration:"G2A_TEST_1",codeIdentity:grant.codeIdentity,
     configIdentity:grant.configIdentity,policyIdentity:grant.policyIdentity,grantRef:grant.grantRef,
-    runId:"g2a-once",runtimeEpoch:"epoch-1",notBeforeUnix:NOW,expiresAtUnix:NOW+20,
+    runId:"g2a-once",runtimeEpoch:"g2a.epoch",notBeforeUnix:NOW,expiresAtUnix:NOW+20,
     maxHttpAttempts:1,maxOauthAttempts:0});
   const receipt=redeemG2AOfflineOperatorNonce({session,operatorProof:issuer.verify(signed,NOW),grant,
-    runId:"g2a-once",runtimeEpoch:"epoch-1",nowUnix:NOW});
+    runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW});
   assert.equal(consumeG2AOfflineRedemptionReceipt(receipt,{session,runId:"g2a-once",grant}).runId,"g2a-once");
   const childNonceScript = `import {DatabaseSync} from 'node:sqlite';
     const [ledger,nonce] = process.argv.slice(1);
     const db=new DatabaseSync(ledger,{readOnly:true});
-    const row=db.prepare('SELECT COUNT(*) AS n FROM g2a_redeemed WHERE nonce=?').get(nonce);
+    const row=db.prepare('SELECT COUNT(*) AS n FROM spent_permit WHERE nonce=?').get(nonce);
     db.close();if(row?.n!==1){process.exitCode=21;}else{console.log('SPENT_NONCE_PRESENT');}`;
   const childNonce=spawnSync(process.execPath,['--input-type=module','--eval',childNonceScript,
     ws.noncePath,signed.payload.nonce],{encoding:'utf8',timeout:10000,
@@ -992,7 +995,7 @@ test("G2-A isolated journal: Ed25519 permit nonce is spent in exclusive sync-EXT
 
   assert.throws(()=>consumeG2AOfflineRedemptionReceipt(receipt,{session,runId:"g2a-once",grant}),e=>e.code==="g2a_redemption_receipt_invalid");
   assert.throws(()=>redeemG2AOfflineOperatorNonce({session,operatorProof:issuer.verify(signed,NOW),grant,
-    runId:"g2a-once",runtimeEpoch:"epoch-1",nowUnix:NOW}),e=>e.code==="g2a_nonce_spent_or_uncertain");
+    runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW}),e=>e.code==="g2a_nonce_spent_or_uncertain");
   releaseScheduledAcquisitionSingleFlight(lock.lease);
   const journal=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:grant.journalPolicy.maxBytes});
   assert.equal(journal.runs[0].state,"started");

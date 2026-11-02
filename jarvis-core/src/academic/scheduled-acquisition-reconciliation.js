@@ -8,6 +8,7 @@ import {
 } from "./scheduled-acquisition-grant.js";
 import {
   acquireScheduledAcquisitionSingleFlight,
+  assertG2ASqliteFenceForScheduler,
   initializeScheduledAcquisitionJournal,
   inspectScheduledAcquisitionBudget,
   inspectScheduledAcquisitionUnitState,
@@ -255,6 +256,23 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
         grant: validatedGrant,
         reason: safeReason(cause?.code, "scheduled_acquisition_journal_unavailable"),
         disposition: "recovery_required", wallNowUnix, wake: wakeEvidence,
+      });
+    }
+    // G2-A's pre-provisioned SQLite fence is authoritative even when the
+    // JSON run appears resolved, the scheduler lock has been released, or
+    // a fresh source would otherwise produce a no-op.
+    try {
+      assertG2ASqliteFenceForScheduler({
+        journalPath,journal,allowFreshNoop:candidateUnits.length===0,
+      });
+    } catch (cause) {
+      let reason=safeReason(cause?.code,"g2a_storage_durability_unverified");
+      try { releaseScheduledAcquisitionSingleFlight(lease); }
+      catch { reason="scheduler_single_flight_release_uncertain"; }
+      return blockedWithGrant({
+        schedulerRunId,candidatePlanDigest,canonicalPlan,candidateUnits,
+        grant:validatedGrant,reason,disposition:"recovery_required",
+        wallNowUnix,wake:wakeEvidence,
       });
     }
     // Global recovery-first barrier: this applies even when every candidate
