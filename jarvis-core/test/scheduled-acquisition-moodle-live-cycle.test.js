@@ -484,3 +484,131 @@ test('S0: tampered unit, credential generation or attempt binding prevents false
     });
   }
 });
+
+// Main HQ 8: G2-A fence ownership must not depend on mutable JSON runtimeEpoch.
+import {randomUUID as g2aTestUUID} from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import {createScheduledAcquisitionGrant,scheduledAcquisitionUnitDescriptor,
+  SCHEDULED_ACQUISITION_POLICY_VERSION} from '../src/academic/scheduled-acquisition-grant.js';
+import {initializeScheduledAcquisitionReconciliationJournal} from '../src/academic/scheduled-acquisition-reconciliation.js';
+import {recordScheduledAcquisitionNoopReceipt,reserveScheduledAcquisitionRun}
+  from '../src/academic/scheduled-acquisition-journal.js';
+
+function epochDriftGrant(unix=NOW){
+  const UNIT='moodle:capabilities',desc=scheduledAcquisitionUnitDescriptor(UNIT);
+  return createScheduledAcquisitionGrant({installationId:'g2a.isolated.install',databaseIdentity:'g2a.isolated.db',
+    accounts:{moodle:'emokymai.vu.lt',calendar:'g2a.isolated.calendar',gmail:'g2a.isolated.gmail'},
+    admittedUnits:[UNIT],allowedOperationIds:[desc.operationId],allowedQueryIds:[desc.queryId],allowedDependencyIds:[],
+    codeIdentity:'g2a.test.code',configIdentity:'g2a.test.config',policyIdentity:SCHEDULED_ACQUISITION_POLICY_VERSION,
+    refreshMode:'on_nonfresh',activeFromUnix:unix-60,expiresAtUnix:unix+1800,paused:false,revoked:false,
+    unitBudgets:{[UNIT]:{attemptLimit:2,httpAttemptLimit:1,oauthAttemptLimit:0,runtimeMsLimit:10000}},
+    rollingBudget:{windowSeconds:86400,attemptLimit:2,httpAttemptLimit:2,oauthAttemptLimit:0,runtimeMsLimit:20000},
+    journalPolicy:{maxBytes:1048576,maxRuns:16,maxNoopReceipts:8}});
+}
+function driftG2AJsonEpoch(journalPath,epoch='foreign.epoch'){
+  const json=JSON.parse(fs.readFileSync(journalPath,'utf8'));
+  json.runtimeEpoch=epoch;
+  fs.writeFileSync(journalPath,JSON.stringify(json,null,2)+'\n');
+}
+function directG2ANoop(journalPath,grant=epochDriftGrant()){
+  return recordScheduledAcquisitionNoopReceipt({journalPath,grant,runId:g2aTestUUID(),
+    candidatePlanDigest:'a'.repeat(64),effectivePlanDigest:'b'.repeat(64),
+    reason:'all_sources_fresh',nowUnix:NOW+2});
+}
+function directG2AReserve(journalPath,initialStateBinding,grant=epochDriftGrant()){
+  return reserveScheduledAcquisitionRun({journalPath,grant,runId:g2aTestUUID(),runtimeEpoch:'g2a.epoch',
+    unitIds:['moodle:capabilities'],candidatePlanDigest:'a'.repeat(64),
+    effectivePlanDigest:'b'.repeat(64),initialStateBinding,nowUnix:NOW+2});
+}
+
+test('HQ epoch drift: completed simulation -> released_unresolved fence -> foreign JSON epoch -> fresh scheduler recovery',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW});
+    assert.equal(first.status,'completed_simulation');
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    sqliteFixture(ws,db=>db.exec("UPDATE spent_permit SET phase='released_unresolved'"));
+    driftG2AJsonEpoch(ws.journalPath);
+    const before=fs.readFileSync(ws.journalPath);
+    const earlier=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576});
+    assert.equal(earlier.runs[0].runtimeEpoch,'g2a.epoch');
+    assert.equal(earlier.runtimeEpoch,'foreign.epoch');
+    const next=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
+    assert.equal(next.status,'recovery_required',JSON.stringify(next));
+    assert.equal(next.reason,'g2a_fence_binding_mismatch');
+    assert.equal(next.httpAttempts,0);assert.equal(next.oauthAttempts,0);
+    assert.deepEqual(fs.readFileSync(ws.journalPath),before,'freshness must not mint a no-op receipt');
+    assert.equal(earlier.receipts.length,0);
+    assert.equal(earlier.budgetWindow.httpAttempts,1);
+    sqliteFixture(ws,db=>assert.equal(db.prepare('SELECT phase FROM spent_permit').get().phase,'released_unresolved'));
+  });
+});
+
+test('HQ epoch drift: even completed fence cannot be unmanaged; direct no-op and reserve both deny without mutations',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW});
+    assert.equal(first.status,'completed_simulation');
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    driftG2AJsonEpoch(ws.journalPath);
+    const before=fs.readFileSync(ws.journalPath);
+    const observed=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576});
+    assert.throws(()=>assertG2ASqliteFenceForScheduler({journalPath:ws.journalPath,journal:observed,allowFreshNoop:true}),
+      e=>e.code==='g2a_fence_binding_mismatch');
+    assert.throws(()=>directG2ANoop(ws.journalPath),e=>e.code==='g2a_fence_binding_mismatch');
+    assert.throws(()=>directG2AReserve(ws.journalPath,observed.runs[0].finalStateBinding),
+      e=>e.code==='g2a_fence_binding_mismatch');
+    assert.deepEqual(fs.readFileSync(ws.journalPath),before);
+    sqliteFixture(ws,db=>assert.equal(db.prepare('SELECT phase FROM spent_permit').get().phase,'completed_simulation'));
+  });
+});
+
+test('HQ epoch drift: missing fence with G2-A journal run history must refuse direct no-op/reserve and scheduler',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW});
+    assert.equal(first.status,'completed_simulation');
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    driftG2AJsonEpoch(ws.journalPath);
+    fs.unlinkSync(ws.noncePath);
+    const before=fs.readFileSync(ws.journalPath);
+    const journal=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576});
+    assert.throws(()=>assertG2ASqliteFenceForScheduler({journalPath:ws.journalPath,journal,allowFreshNoop:true}),
+      e=>e.code==='g2a_fence_binding_mismatch');
+    assert.throws(()=>directG2ANoop(ws.journalPath),e=>e.code==='g2a_fence_binding_mismatch');
+    assert.throws(()=>directG2AReserve(ws.journalPath,journal.runs[0].finalStateBinding),
+      e=>e.code==='g2a_fence_binding_mismatch');
+    const retry=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
+    assert.equal(retry.status,'recovery_required');assert.equal(retry.httpAttempts,0);
+    assert.deepEqual(fs.readFileSync(ws.journalPath),before);
+  });
+});
+
+test('HQ epoch drift: journal history itself is authoritative when fence disappears but JSON current epoch is unchanged',async t=>{
+  await withSession(t,async session=>{
+    const first=await runG2AOfflineSimulation({session,nowUnix:NOW});
+    assert.equal(first.status,'completed_simulation');
+    const ws=inspectG2AOfflineSimulationWorkspace(session);
+    fs.unlinkSync(ws.noncePath);
+    const before=fs.readFileSync(ws.journalPath);
+    const journal=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576});
+    assert.equal(journal.runtimeEpoch,'g2a.epoch');
+    assert.throws(()=>assertG2ASqliteFenceForScheduler({journalPath:ws.journalPath,journal,allowFreshNoop:true}),
+      e=>e.code==='g2a_storage_durability_unverified');
+    const next=await runG2AOfflineSimulation({session,nowUnix:NOW+2});
+    assert.equal(next.status,'recovery_required');assert.equal(next.httpAttempts,0);
+    assert.deepEqual(fs.readFileSync(ws.journalPath),before);
+  });
+});
+
+test('HQ epoch drift: untouched legacy journal without a G2-A fence retains its direct no-op semantics',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jarvis-g2a-legacy-epoch-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const journalPath=path.join(root,'journal.json'),grant=epochDriftGrant();
+  initializeScheduledAcquisitionReconciliationJournal({journalPath,grant,nowUnix:NOW-1,runtimeEpoch:'legacy.epoch'});
+  const before=readScheduledAcquisitionJournal({journalPath,maxBytes:1048576});
+  assert.deepEqual(assertG2ASqliteFenceForScheduler({journalPath,journal:before,allowFreshNoop:true}),{managed:false});
+  assert.equal(directG2ANoop(journalPath,grant).recorded,true);
+  const after=readScheduledAcquisitionJournal({journalPath,maxBytes:1048576});
+  assert.equal(after.receipts.length,1);
+  assert.equal(after.budgetWindow.httpAttempts,0);
+  assert.equal(after.runs.length,0);
+});

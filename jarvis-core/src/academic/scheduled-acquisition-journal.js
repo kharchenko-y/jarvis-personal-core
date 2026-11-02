@@ -1794,7 +1794,22 @@ function g2aOpenFence(journalPath,{readOnly=true}={}){
  * mutator holds the journal mutation lock. Legacy epochs are unchanged.
  */
 export function assertG2ASqliteFenceForScheduler({journalPath,journal,allowFreshNoop=false}={}){
-  if(journal?.runtimeEpoch!==G2A_FENCE_EPOCH)return Object.freeze({managed:false});
+  // The JSON runtime epoch is mutable and MUST NOT decide whether a durable
+  // G2-A fence is authoritative. Identify ownership from the on-disk fence
+  // and historical run evidence before trusting the current journal epoch.
+  const fenceFile=g2aFencePath(journalPath);
+  let fencePresent=false;
+  try {fs.lstatSync(fenceFile);fencePresent=true;}
+  catch(cause){if(cause?.code!=="ENOENT")g2aDurabilityFail(cause);}
+  const g2aHistory=journal?.runtimeEpoch===G2A_FENCE_EPOCH ||
+    journal?.runs?.some(run=>run?.runtimeEpoch===G2A_FENCE_EPOCH ||
+      run?.outcomeProvenance==="g2a_moodle_simulated");
+  if(!fencePresent&&!g2aHistory)return Object.freeze({managed:false});
+  if(journal?.runtimeEpoch!==G2A_FENCE_EPOCH) {
+    throw journalError("G2-A fence or run history conflicts with journal epoch", "g2a_fence_binding_mismatch");
+  }
+  // A missing fence with G2-A history is also mandatory recovery, never
+  // unmanaged legacy mode. Open/read-back validates file, mode and identity.
   const db=g2aOpenFence(journalPath);
   try{
     const rows=db.prepare("SELECT * FROM spent_permit").all();
