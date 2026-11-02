@@ -257,6 +257,20 @@ export function reconcileScheduledAcquisitionTick(input = {}) {
         disposition: "recovery_required", wallNowUnix, wake: wakeEvidence,
       });
     }
+    // Global recovery-first barrier: this applies even when every candidate
+    // source has become fresh after an earlier ACQ-1 publication. It is checked
+    // only after single-flight acquisition and the authoritative journal re-read,
+    // and before grant transitions or any no-op/attempt mutation.
+    if (journal.runs.some((run) => run.state === "reserved" || run.state === "started")) {
+      let reason = "scheduler_attempt_unresolved";
+      try { releaseScheduledAcquisitionSingleFlight(lease); }
+      catch { reason = "scheduler_single_flight_release_uncertain"; }
+      return blockedWithGrant({
+        schedulerRunId, candidatePlanDigest, canonicalPlan, candidateUnits,
+        grant: validatedGrant, reason, disposition: "recovery_required",
+        wallNowUnix, wake: wakeEvidence,
+      });
+    }
     if (journal.lastWallUnix > wallNowUnix) {
       releaseScheduledAcquisitionSingleFlight(lease);
       return blockedWithGrant({

@@ -17,6 +17,7 @@ import {
 } from "../src/academic/scheduled-acquisition-reconciliation.js";
 import {
   completeScheduledAcquisitionRun,
+  markScheduledAcquisitionRunStarted,
   reserveScheduledAcquisitionRun,
   readScheduledAcquisitionJournal,
   releaseScheduledAcquisitionSingleFlight,
@@ -612,5 +613,63 @@ test("atomic revision comparison refuses post-selection unit mutation without de
     assert.equal(j.budgetWindow.attempts,0);
     assert.equal(fs.existsSync(journalPath+".scheduler-lock"),false);
     assert.equal(fs.existsSync(journalPath+".write-lock"),false);
+  });
+});
+
+test("G2-A recovery-first: reserved run forbids all-fresh no-op across units after restart", async t => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const first = reconcileScheduledAcquisitionTick(reconcileArgs({
+      journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "g2-reserved-calendar",
+    }));
+    assert.equal(first.status, "admitted");
+    releaseIfAdmitted(first);
+    const old = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    const raw = fs.readFileSync(journalPath);
+    const newWorkerResult = reconcileScheduledAcquisitionTick(reconcileArgs({
+      journalPath, grant, plan: candidatePlan(), runId: "g2-fresh-restart", now: NOW + 1, epoch: "epoch-2",
+    }));
+    assert.equal(newWorkerResult.status, "recovery_required");
+    assert.equal(newWorkerResult.reason, "scheduler_attempt_unresolved");
+    assert.equal(newWorkerResult.invocationCapability, null);
+    assert.equal(newWorkerResult.singleFlightLease, null);
+    const current = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    assert.deepEqual(current, old, "recovery inspection must not change the prepaid reservation or receipts");
+    assert.deepEqual(fs.readFileSync(journalPath), raw);
+    assert.equal(fs.existsSync(`${journalPath}.scheduler-lock`), false);
+  });
+});
+
+test("G2-A recovery-first: started run after durable publication rejects a fresh and different-unit no-op", async t => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const first = reconcileScheduledAcquisitionTick(reconcileArgs({
+      journalPath, grant, plan: candidatePlan({ moodle: ["capabilities"] }), runId: "g2-started-moodle",
+    }));
+    assert.equal(first.status, "admitted");
+    markScheduledAcquisitionRunStarted({
+      journalPath, grant, runId: "g2-started-moodle", runtimeEpoch: "epoch-1", nowUnix: NOW,
+    });
+    releaseIfAdmitted(first);
+    const journalBefore = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+    for (const plan of [candidatePlan(), candidatePlan({ calendar: true }), candidatePlan({ gmail: true })]) {
+      const result = reconcileScheduledAcquisitionTick(reconcileArgs({
+        journalPath, grant, plan, runId: `g2-after-source-${plan.plan.sources.map(s => s.decision).join("-")}`, now: NOW + 1, epoch: "epoch-new",
+      }));
+      assert.equal(result.status, "recovery_required");
+      assert.equal(result.reason, "scheduler_attempt_unresolved");
+      assert.equal(result.invocationCapability, null);
+    }
+    assert.deepEqual(readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes }), journalBefore);
+  });
+});
+
+test("G2-A recovery-first preserves active other-lease pre-admission no-op/deferred semantics", async t => {
+  await withScheduler(t, async ({ journalPath, grant }) => {
+    const admitted = reconcileScheduledAcquisitionTick(reconcileArgs({journalPath, grant, plan: candidatePlan({ calendar: true }), runId: "active-holder"}));
+    assert.equal(admitted.status, "admitted");
+    const other = reconcileScheduledAcquisitionTick(reconcileArgs({journalPath, grant, plan: candidatePlan(), runId: "active-observer", now: NOW + 1, epoch: "epoch-2", priorLiveness: {state: "active", runId: "active-holder"}}));
+    assert.equal(other.status, "no_op");
+    assert.equal(other.reason, "scheduler_invocation_active");
+    assert.equal(other.invocationCapability, null);
+    releaseIfAdmitted(admitted);
   });
 });
