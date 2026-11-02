@@ -1,5 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { openReadOnlyStore } from "../read-only-store.js";
+import { verifyReplay } from "../replay.js";
+import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
+import { inspectWorldStateAccess } from "../world-state-access-ownership.js";
+import { consumeTrustedMoodleFixtureReceipt } from "./scheduled-acquisition-moodle-trusted-transport.js";
 import { randomUUID } from "node:crypto";
 
 import { canonicalJson, sha256 } from "../canonical.js";
@@ -103,7 +110,7 @@ const PER_UNIT_OUTCOME_KEYS = Object.freeze([
   "retryNotBeforeUnix", "httpAttempts", "oauthAttempts", "evidenceRefs",
   "initialStateBinding", "finalStateBinding",
 ]);
-const OUTCOME_PROVENANCE = new Set(["synthetic_offline", "untrusted_claim", "recovery_recorded"]);
+const OUTCOME_PROVENANCE = new Set(["synthetic_offline", "untrusted_claim", "recovery_recorded", "trusted_moodle_verified"]);
 const CLAIM_RECOVERY_ERRORS = new Set([
   "provider_contact_uncertain", "publication_uncertain", "clock_uncertain",
   "recovery_required", "unknown",
@@ -126,6 +133,9 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const ARTIFACT_REF = /^sha256:[a-f0-9]{64}$/;
 const GRANT_ACCOUNTING_REF = /^sacct\.[a-f0-9]{32}$/;
 const activeLeases = new WeakSet();
+const disposableWorkspaces = new WeakMap();
+const trustedMoodleBoundaries = new WeakMap();
+const consumedTrustedBoundaries = new WeakSet();
 const outcomeSet = new Set(SCHEDULED_ACQUISITION_OUTCOME_CATEGORIES);
 const unitSet = new Set(SCHEDULED_ACQUISITION_UNIT_ORDER);
 
@@ -631,6 +641,230 @@ export function completeScheduledAcquisitionRun({
       }),
     };
   });
+}
+
+
+/** G1 fixture-only workspace: generated internally, never an injected DB or journal path. */
+export function createTrustedMoodleDisposableWorkspace() {
+  if (process.env.JARVIS_OPERATION_MODE !== "halt" || process.env.JARVIS_ALLOW_NETWORK !== "false") {
+    throw journalError("Fixture workspace requires HALT and network disabled", "fixture_boundary_denied");
+  }
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-t4a1-fixture-"));
+  const token = Object.freeze(Object.create(null));
+  disposableWorkspaces.set(token, Object.freeze({ directory,
+    dbPath: path.join(directory, "world.sqlite"),
+    journalPath: path.join(directory, "journal.json") }));
+  return token;
+}
+
+export function assertTrustedMoodleDisposableSession(session) {
+  if (process.env.JARVIS_OPERATION_MODE !== "halt" || process.env.JARVIS_ALLOW_NETWORK !== "false") {
+    throw journalError("Fixture authority cannot enter live mode", "fixture_boundary_denied");
+  }
+  const workspace = disposableWorkspaces.get(session);
+  if (!workspace || !fs.existsSync(workspace.directory) ||
+    fs.realpathSync(workspace.directory) !== workspace.directory ||
+    !fs.statSync(workspace.directory).isDirectory()) {
+    throw journalError("Unbranded or abandoned disposable workspace", "fixture_boundary_denied");
+  }
+  for (const file of [workspace.dbPath, workspace.journalPath]) {
+    if (fs.existsSync(file) && (fs.lstatSync(file).isSymbolicLink() ||
+      !fs.statSync(file).isFile() || path.dirname(fs.realpathSync(file)) !== workspace.directory)) {
+      throw journalError("Fixture path escaped disposable workspace", "fixture_boundary_denied");
+    }
+  }
+  return workspace;
+}
+
+export function disposeTrustedMoodleDisposableWorkspace(session) {
+  const workspace = disposableWorkspaces.get(session);
+  if (!workspace) throw journalError("Not a disposable fixture", "fixture_boundary_denied");
+  disposableWorkspaces.delete(session);
+  fs.rmSync(workspace.directory, { recursive: true, force: true });
+}
+
+/** Capture a private pre-cycle source-run boundary; never caller data. */
+export function captureTrustedMoodleSourceBoundary({ session, grant, runId, runtimeEpoch, sourceAccount,
+  initialStateBinding, nowUnix, candidatePlanDigest, effectivePlanDigest } = {}) {
+  const ws = assertTrustedMoodleDisposableSession(session);
+  const approved = validateScheduledAcquisitionGrant(grant);
+  if (sourceAccount !== approved.accounts.moodle) throw journalError("Account mismatch", "trusted_moodle_boundary_invalid");
+  const journal = readScheduledAcquisitionJournal({ journalPath: ws.journalPath, maxBytes: approved.journalPolicy.maxBytes });
+  assertJournalIdentity(journal, approved);
+  const run = requireRun(journal, runId);
+  if (run.state !== "started" || run.runtimeEpoch !== runtimeEpoch ||
+    run.unitIds.length !== 1 || run.unitIds[0] !== "moodle:capabilities" ||
+    run.candidatePlanDigest !== candidatePlanDigest || run.effectivePlanDigest !== effectivePlanDigest ||
+    canonicalJson(run.initialStateBinding) !== canonicalJson(initialStateBinding) ||
+    run.reservedBudget.httpAttempts !== 1 || run.reservedBudget.oauthAttempts !== 0) {
+    throw journalError("Started reservation mismatch", "trusted_moodle_boundary_invalid");
+  }
+  const access = inspectWorldStateAccess(ws.dbPath);
+  if (access.owner || access.publication || access.leases.some(l=>l.kind==="write")) {
+    throw journalError("World State not quiescent", "trusted_moodle_boundary_invalid");
+  }
+  const replay = verifyReplay(ws.dbPath);
+  const fingerprint = computeWorldStateDurableFingerprint(ws.dbPath);
+  if (!replay.matched || replay.actualDigest !== initialStateBinding.replayDigest ||
+    fingerprint !== initialStateBinding.durableFingerprint) {
+    throw journalError("Initial durable binding mismatch", "trusted_moodle_boundary_invalid");
+  }
+  const store = openReadOnlyStore(ws.dbPath);
+  let priorRunId;
+  try {
+    if (store.integrityCheck() !== "ok" || store.getStatus().activeLocks !== 0) throw new Error("unsafe state");
+    priorRunId = store.getLatestRunForScope({sourceType:"vu_moodle",sourceAccount,scope:"source_capabilities"})?.id ?? null;
+  } finally { store.close(); }
+  const witness = Object.freeze(Object.create(null));
+  trustedMoodleBoundaries.set(witness, Object.freeze({ session, grantRef: approved.grantRef,
+    runId, runtimeEpoch, sourceAccount, initialStateBinding: structuredClone(initialStateBinding),
+    nowUnix, candidatePlanDigest, effectivePlanDigest, priorRunId,
+    reservedBudget: structuredClone(run.reservedBudget) }));
+  return witness;
+}
+
+/**
+ * Verify the in-process branded lease AND the durable single-flight file while
+ * holding the journal mutation lock. Neither a copied lease nor a fixture
+ * witness proves that scheduler liveness is still exclusively owned.
+ */
+function assertTrustedMoodleSingleFlight({ lease, journalPath, run, journal }) {
+  const target = normalizeAbsolutePath(journalPath);
+  if (!lease || typeof lease !== "object" || !activeLeases.has(lease) ||
+    lease.version !== "scheduled-acquisition-single-flight-lease-v1" ||
+    lease.journalPath !== target || lease.lockPath !== schedulerLockPath(target) ||
+    lease.runId !== run.runId || lease.runtimeEpoch !== run.runtimeEpoch ||
+    journal.runtimeEpoch !== run.runtimeEpoch) {
+    throw journalError("Trusted Moodle single-flight lease is not active and exactly bound", "trusted_moodle_single_flight_invalid");
+  }
+  // readSchedulerLock independently checks the exact journal path hash, shape,
+  // on-disk version, and file existence. A bad file cannot be waived by the
+  // branded in-memory lease; even a well-formed *foreign* file is refused.
+  const lock = readSchedulerLock(lease.lockPath, target);
+  if (lock.runId !== run.runId || lock.runtimeEpoch !== run.runtimeEpoch ||
+    lock.acquiredAtUnix !== run.reservedAtUnix) {
+    throw journalError("Trusted Moodle single-flight lock changed", "trusted_moodle_single_flight_mismatch");
+  }
+}
+
+/**
+ * Separate trusted finalization; the untrusted C1b-J completion API is untouched.
+ * The private receipt is consumed within the journal mutation lock, and durable
+ * World State is independently inspected before publishing the terminal record.
+ */
+export function completeTrustedMoodleVerifiedRun({ session, witness, receipt, grant, nowUnix,
+  cycle, singleFlightLease } = {}) {
+  const ws = assertTrustedMoodleDisposableSession(session);
+  const bound = trustedMoodleBoundaries.get(witness);
+  if (!bound || consumedTrustedBoundaries.has(witness) || bound.session !== session) {
+    throw journalError("Trusted witness missing or used", "trusted_moodle_witness_invalid");
+  }
+  const approved = validateScheduledAcquisitionGrant(grant);
+  if (approved.grantRef !== bound.grantRef || !Number.isSafeInteger(nowUnix) || nowUnix < bound.nowUnix ||
+    cycle?.cycleId !== bound.runId || cycle?.status !== "completed" || cycle?.recoveryRequired !== false ||
+    cycle?.moodleSourceEvidence?.status !== "verified" || cycle?.moodleSourceEvidence?.cycleId !== bound.runId ||
+    cycle?.moodleSourceEvidence?.sourceAccount !== bound.sourceAccount ||
+    cycle?.moodleSourceEvidence?.sourceKeys?.join() !== "capabilities" ||
+    cycle?.moodleSourceEvidence?.scopes?.join() !== "source_capabilities") {
+    throw journalError("Trusted source envelope does not match", "trusted_moodle_source_invalid");
+  }
+  // Hold a read lease across verification and the existing journal atomic write.
+  const store = openReadOnlyStore(ws.dbPath);
+  try {
+    return mutateJournal({ journalPath: ws.journalPath, maxBytes: approved.journalPolicy.maxBytes }, (journal) => {
+      assertJournalIdentity(journal, approved);
+      assertWallClockMonotonic(journal, nowUnix);
+      const run = requireRun(journal, bound.runId);
+      if (run.state !== "started" || run.runtimeEpoch !== bound.runtimeEpoch ||
+        run.startedAtUnix === null || run.candidatePlanDigest !== bound.candidatePlanDigest ||
+        run.effectivePlanDigest !== bound.effectivePlanDigest ||
+        canonicalJson(run.initialStateBinding) !== canonicalJson(bound.initialStateBinding) ||
+        canonicalJson(run.reservedBudget) !== canonicalJson(bound.reservedBudget) ||
+        journal.runtimeEpoch !== bound.runtimeEpoch) {
+        throw journalError("Started journal run changed", "trusted_moodle_journal_drift");
+      }
+      // This assertion runs inside mutateJournal's exclusive mutation lock,
+      // before receipt consumption or any verified terminal journal write.
+      assertTrustedMoodleSingleFlight({
+        lease: singleFlightLease, journalPath: ws.journalPath, run, journal,
+      });
+      const access = inspectWorldStateAccess(ws.dbPath);
+      if (access.owner || access.publication || access.leases.some(l => l.kind === "write") ||
+        store.integrityCheck() !== "ok" || store.getStatus().activeLocks !== 0) {
+        throw journalError("World State not fully released", "trusted_moodle_world_state_unsafe");
+      }
+      const identity = { sourceType:"vu_moodle",sourceAccount:bound.sourceAccount,scope:"source_capabilities" };
+      const latest = store.getLatestRunForScope(identity);
+      const projection = store.getProjectionScope(identity);
+      const checkpoint = store.getCheckpoint(identity);
+      if (!latest || latest.id === bound.priorRunId || latest.status !== "verified" ||
+        latest.triggerName !== "supervised_acquisition" || latest.operationMode !== "read_only" ||
+        latest.startedAt !== new Date(bound.nowUnix*1000).toISOString() ||
+        latest.finishedAt !== latest.startedAt || latest.errorCode !== null ||
+        projection.status !== "verified" || !checkpoint ||
+        projection.lastCompleteRunId !== latest.id || checkpoint.lastCompleteRunId !== latest.id) {
+        throw journalError("No independently verified new source run", "trusted_moodle_source_invalid");
+      }
+      // Complete-scope durable commit, not merely latest-run or projection claims.
+      const db = new DatabaseSync(ws.dbPath, { readOnly:true });
+      let commit;
+      try {
+        db.exec("PRAGMA query_only=ON; BEGIN");
+        commit = db.prepare(`SELECT id,commit_kind FROM scope_commit WHERE source_type=? AND source_account=? AND scope=? AND run_id=? ORDER BY id DESC LIMIT 1`)
+          .get("vu_moodle", bound.sourceAccount,"source_capabilities",latest.id);
+        db.exec("COMMIT");
+      } finally { db.close(); }
+      if (!commit || commit.commit_kind !== "complete_scope") {
+        throw journalError("Source commit absent", "trusted_moodle_source_invalid");
+      }
+      const replay = verifyReplay(ws.dbPath);
+      const fingerprint = computeWorldStateDurableFingerprint(ws.dbPath);
+      if (!replay.matched || replay.actualDigest === bound.initialStateBinding.replayDigest ||
+        replay.actualDigest !== cycle.finalReplayDigest || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+        throw journalError("Replay/fingerprint invalid", "trusted_moodle_replay_invalid");
+      }
+      const observed = consumeTrustedMoodleFixtureReceipt(receipt, {
+        session, runId: bound.runId, account: bound.sourceAccount,
+      });
+      if (observed.attempts !== 1 || observed.oauthAttempts !== 0 || !observed.ownerId ||
+        cycle.moodleSourceEvidence?.ownerId !== observed.ownerId) {
+        throw journalError("Transport/owner not independently paired", "trusted_moodle_transport_invalid");
+      }
+      consumedTrustedBoundaries.add(witness);
+      const next = clone(journal);
+      const current = requireRun(next, bound.runId);
+      const finalBinding = { replayDigest: replay.actualDigest, durableFingerprint: fingerprint };
+      const evidenceRef = `sha256:${sha256({ version:"t4a1-fixture-verified-v1",runId:bound.runId,
+        grantRef:bound.grantRef,baseline:bound.initialStateBinding,finalBinding,latestRunId:latest.id,
+        commitId:commit.id,attempts:1,attemptLedger:observed.ledger,ownerId:observed.ownerId })}`;
+      current.state="completed";
+      current.completedAtUnix=nowUnix;
+      current.outcomeCategory="completed";
+      current.finalStateBinding=finalBinding;
+      current.artifactRefs=[evidenceRef];
+      current.unitOutcomes=[{
+        unitId:"moodle:capabilities",disposition:"completed",dispatch:"dispatched",
+        providerContact:"attempted",publication:"verified_published",errorCode:null,
+        retryNotBeforeUnix:null,httpAttempts:1,oauthAttempts:0,evidenceRefs:[evidenceRef],
+        initialStateBinding:bound.initialStateBinding,finalStateBinding:finalBinding,
+      }];
+      current.outcomeProvenance="trusted_moodle_verified";
+      current.uncertain=false;
+      next.budgetWindow.lastChargeAtUnix=nowUnix;
+      applyUnitOutcome(next.units["moodle:capabilities"],{
+        unitId:"moodle:capabilities",grantRef:approved.grantRef,outcomeCategory:"completed",nowUnix,
+        retryNotBeforeUnix:null,
+      });
+      next.updatedAtUnix=nowUnix;
+      next.lastWallUnix=Math.max(next.lastWallUnix,nowUnix);
+      compactJournal(next,approved.journalPolicy);
+      return { journal:next, result:Object.freeze({
+        simulationOnly:true,trust:"simulation_only",completed:true,runId:bound.runId,
+        outcomeProvenance:"trusted_moodle_verified",evidenceRef,sourceRunId:latest.id,
+        httpAttempts:1,oauthAttempts:0,
+      }) };
+    });
+  } finally { store.close(); }
 }
 
 function syntheticOfflineUnitOutcomes(run, category) {
@@ -1153,7 +1387,26 @@ function validateRun(run) {
         throw journalError("Synthetic unit fabricates provider authority", "scheduled_acquisition_journal_corrupt");
       }
     }
-    if (run.outcomeProvenance !== "synthetic_offline" && run.uncertain !== true) {
+    if (run.outcomeProvenance === "trusted_moodle_verified") {
+      const unit = run.unitOutcomes[0];
+      if (run.uncertain !== false || run.outcomeCategory !== "completed" ||
+        run.startedAtUnix === null || run.completedAtUnix === null ||
+        run.completedAtUnix < run.startedAtUnix ||
+        run.unitIds.length !== 1 || run.unitIds[0] !== "moodle:capabilities" ||
+        run.unitOutcomes.length !== 1 || !unit || unit.disposition !== "completed" ||
+        unit.httpAttempts !== 1 || unit.oauthAttempts !== 0 ||
+        unit.dispatch !== "dispatched" || unit.providerContact !== "attempted" ||
+        unit.publication !== "verified_published" ||
+        run.reservedBudget.httpAttempts !== 1 || run.reservedBudget.oauthAttempts !== 0 ||
+        run.reservedBudget.unitAttempts["moodle:capabilities"] !== 1 ||
+        run.finalStateBinding === null ||
+        canonicalJson(unit.finalStateBinding) !== canonicalJson(run.finalStateBinding) ||
+        canonicalJson(unit.initialStateBinding) !== canonicalJson(run.initialStateBinding) ||
+        run.artifactRefs.length !== 1 || unit.evidenceRefs.length !== 1 ||
+        run.artifactRefs[0] !== unit.evidenceRefs[0]) {
+        throw journalError("Trusted Moodle terminal invariants invalid", "scheduled_acquisition_journal_corrupt");
+      }
+    } else if (run.outcomeProvenance !== "synthetic_offline" && run.uncertain !== true) {
       throw journalError("Untrusted producer cannot clear recovery state", "scheduled_acquisition_journal_corrupt");
     }
   }
