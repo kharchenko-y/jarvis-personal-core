@@ -1073,7 +1073,11 @@ test("Windows synthetic task install inspect idempotent update remove never affe
     primaryError=error;
     throw error;
   }finally{
-    if(installed){
+    if(installed && primaryError!==null){
+      // A failing body still gets only the ORIGINAL conditional Inspect/Remove.
+      // Forensics must never replace its Error, and uncertain residue stays put.
+      b3CaptureFailedCleanup({run});
+    }else if(installed){
       const exists=run("Inspect");
       if(exists.status!==0){
         if(!primaryError) assert.fail("synthetic task disappeared before verified teardown");
@@ -1100,6 +1104,107 @@ test("Windows synthetic task install inspect idempotent update remove never affe
   }
 });
 
+
+// CI-R1 B3: failure-only, read-only post-cleanup evidence for the exact CI
+// synthetic task. The task name/path are fixed in source; a present task is
+// explicitly UNVERIFIED (Get-ScheduledTask does not attest action/principal).
+function b3SafeTaskRegistration(value) {
+  const registration=["absent","present_unverified"].includes(value?.registration)
+    ?value.registration:"unavailable";
+  return Object.freeze({registration,
+    state:registration==="present_unverified" && B4_TASK_STATES.has(value?.state)
+      ?value.state:"unavailable",identityVerified:false});
+}
+function b3ReadOnlyTaskRegistration() {
+  if(process.platform!=="win32" || process.env.GITHUB_ACTIONS!=="true" ||
+    process.env.RUNNER_ENVIRONMENT!=="github-hosted") return null;
+  const script=[
+    "$ErrorActionPreference='Stop';",
+    "try { $t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\' -ErrorAction Stop; "+
+      "[pscustomobject]@{registration='present_unverified';state=[string]$t.State} | ConvertTo-Json -Compress }",
+    "catch { if ([string]$_.FullyQualifiedErrorId -like 'NoMatchingMSFT_ScheduledTaskObjectsFound*') { "+
+      "[pscustomobject]@{registration='absent';state='unavailable'} | ConvertTo-Json -Compress } }",
+  ].join(" ");
+  const r=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",script],{
+    cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15000,
+  });
+  if(r.status!==0 || typeof r.stdout!=="string" || r.stdout.length>256) return null;
+  try { return JSON.parse(r.stdout); } catch { return null; }
+}
+function b3SafeFixtureStatus(root) {
+  try {
+    const stat=fs.lstatSync(root);
+    if(!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    return Object.freeze({status:"present",kinds:b4SafeFixtureKinds(root)});
+  } catch(error) {
+    if(error?.code==="ENOENT") return Object.freeze({status:"absent",kinds:null});
+    return null;
+  }
+}
+function b3ReadOnlyFixtureStatus() {
+  if(process.platform!=="win32" || process.env.GITHUB_ACTIONS!=="true" ||
+    process.env.RUNNER_ENVIRONMENT!=="github-hosted") return null;
+  // The worker and Node process can use different TEMP roots. Never emit paths,
+  // names, contents or file ownership claims based solely on a directory name.
+  const roots=[...new Set([os.tmpdir(),process.env.TEMP].filter(Boolean))]
+    .map(root=>path.join(root,"jarvis-acq2b-default"));
+  const samples=roots.map(b3SafeFixtureStatus);
+  if(samples.some(s=>s===null || (s.status==="present" &&
+      Object.values(s.kinds).some(v=>v===null)))) return null;
+  if(samples.every(s=>s.status==="absent")) return {status:"absent",kinds:null};
+  const kinds={active:0,lock:0,guard:0,unknown:0};
+  for(const sample of samples) if(sample.status==="present") for(const key of Object.keys(kinds))
+    kinds[key]=Math.min(999,kinds[key]+sample.kinds[key]);
+  return {status:"present",kinds};
+}
+function b3SafeFixtureObservation(raw) {
+  const status=["present","absent"].includes(raw?.status)?raw.status:"unavailable";
+  const kinds={};
+  for(const key of ["active","lock","guard","unknown"]){
+    const n=raw?.kinds?.[key];
+    kinds[key]=status==="present" && Number.isSafeInteger(n) && n>=0 && n<=999?n:null;
+  }
+  return Object.freeze({status,kinds:Object.freeze(kinds)});
+}
+function b3SafeCleanupOutcome(result,attempted) {
+  return Object.freeze({attempted:attempted===true,
+    exitCode:attempted===true?b4SafeCode(result?.status):null,
+    refusal:attempted===true?b4SafeRefusal(result?.stderr):null});
+}
+function b3CaptureFailedCleanup({run,observeTask=b3ReadOnlyTaskRegistration,
+  observeFixture=b3ReadOnlyFixtureStatus,emit=message=>console.error(message)}) {
+  let inspect=null,remove=null,inspectAttempted=false,removeAttempted=false;
+  try {
+    inspectAttempted=true;
+    inspect=run("Inspect");
+    if(inspect?.status===0){
+      removeAttempted=true;
+      remove=run("Remove");
+    }
+  } catch {
+    // A failed diagnostic/manager subprocess never replaces the primary Error.
+  }
+  let task=null,fixture=null;
+  try {task=observeTask();} catch {}
+  try {fixture=observeFixture();} catch {}
+  let safeInspect,safeRemove,safeTask,safeFixture;
+  try {safeInspect=b3SafeCleanupOutcome(inspect,inspectAttempted);} catch {
+    safeInspect=b3SafeCleanupOutcome(null,inspectAttempted);
+  }
+  try {safeRemove=b3SafeCleanupOutcome(remove,removeAttempted);} catch {
+    safeRemove=b3SafeCleanupOutcome(null,removeAttempted);
+  }
+  try {safeTask=b3SafeTaskRegistration(task);} catch {safeTask=b3SafeTaskRegistration(null);}
+  try {safeFixture=b3SafeFixtureObservation(fixture);} catch {
+    safeFixture=b3SafeFixtureObservation(null);
+  }
+  const record=Object.freeze({version:"acq2b-b3-cleanup-failure-v1",
+    inspect:safeInspect,remove:safeRemove,
+    post:Object.freeze({task:safeTask,fixture:safeFixture}),
+  });
+  try {emit("CI_R1_B3_CLEANUP_FAILURE "+JSON.stringify(record));} catch {}
+  return record;
+}
 
 // B4-F: Do not render child stderr/stdout, file contents, process environment,
 // arbitrary error messages or paths as forensic telemetry. Only enum/boolean/
@@ -1330,6 +1435,125 @@ test("CI-R1 B3 diagnostic keeps original failure and is failure-only (static bou
   assert.match(proof,/Get-ScheduledTaskInfo/);
   assert.match(proof,/CI_R1_IGNORE_NEW_FAILURE/);
   assert.doesNotMatch(proof,/Stop-ScheduledTask|Unregister-ScheduledTask|Remove-Item|Invoke-WebRequest/);
+});
+test("CI-R1 B3 failed Remove records exact attempt, refusal and uncertain task ownership",t=>{
+  const dir=temp(t),fixture=path.join(dir,"fixture"),calls=[],emitted=[];
+  fs.mkdirSync(fixture);
+  fs.writeFileSync(path.join(fixture,"active-acq2b-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json"),
+    "SECRET_MARKER_CONTENT");
+  fs.writeFileSync(path.join(fixture,"foreign-SECRET_NAME.txt"),"SECRET_FILE_CONTENT");
+  const primary=new Error("PRIMARY_SECRET_VALUE");
+  const receipt=b3CaptureFailedCleanup({
+    run:mode=>{calls.push(mode);return mode==="Inspect"?{status:0}:
+      {status:1,stderr:"acq2b_task_running SECRET_STDERR_VALUE"};},
+    observeTask:()=>({registration:"present_unverified",state:"Running",
+      token:"SECRET_TOKEN_VALUE"}),
+    observeFixture:()=>b3SafeFixtureStatus(fixture),emit:message=>emitted.push(message),
+  });
+  assert.deepEqual(calls,["Inspect","Remove"]);
+  assert.deepEqual(receipt.inspect,{attempted:true,exitCode:0,refusal:null});
+  assert.deepEqual(receipt.remove,{attempted:true,exitCode:1,refusal:"acq2b_task_running"});
+  assert.deepEqual(receipt.post.task,{registration:"present_unverified",
+    state:"Running",identityVerified:false});
+  assert.deepEqual(receipt.post.fixture,{status:"present",kinds:{active:1,lock:0,guard:0,unknown:1}});
+  assert.equal(Object.isFrozen(receipt),true);
+  assert.equal(Object.isFrozen(receipt.post.task),true);
+  assert.equal(Object.isFrozen(receipt.post.fixture.kinds),true);
+  assert.equal(emitted.length,1);
+  assert.match(emitted[0],/^CI_R1_B3_CLEANUP_FAILURE /);
+  assert.ok(emitted[0].length<1024);
+  assert.doesNotMatch(emitted[0],/SECRET_|PRIMARY_SECRET_VALUE|\/tmp\/|foreign-/);
+  assert.equal(primary.message,"PRIMARY_SECRET_VALUE");
+});
+test("CI-R1 B3 completed Remove stays diagnostic only; original Error and stack survive",()=>{
+  const primary=new Error("primary-with-secret-value"),stack=primary.stack,emitted=[];
+  const calls=[];
+  let caught=null,receipt;
+  try {
+    try {throw primary;} catch(error) {throw error;} finally {
+      receipt=b3CaptureFailedCleanup({
+        run:mode=>{calls.push(mode);return {status:0,stdout:"sensitive manager output"};},
+        observeTask:()=>({registration:"absent",state:"Ready"}),
+        observeFixture:()=>({status:"absent"}),emit:msg=>emitted.push(msg),
+      });
+    }
+  } catch(error) {caught=error;}
+  assert.equal(caught,primary);
+  assert.equal(caught.stack,stack);
+  assert.deepEqual(calls,["Inspect","Remove"]);
+  assert.equal(receipt.remove.exitCode,0);
+  assert.equal(receipt.post.task.registration,"absent");
+  assert.equal(receipt.post.task.state,"unavailable");
+  assert.equal(receipt.post.fixture.status,"absent");
+  assert.doesNotMatch(emitted.join(""),/sensitive|secret-value/);
+});
+test("CI-R1 B3 unavailable or throwing observations never mask primary or imply removal",()=>{
+  const primary=new Error("primary must win"),calls=[];
+  const silent=b3CaptureFailedCleanup({
+    run:mode=>{calls.push(mode);throw new Error("SENSITIVE_RUN_ERROR");},
+    observeTask:()=>{throw new Error("SECRET_REGISTRATION_ERROR");},
+    observeFixture:()=>{throw new Error("SECRET_FIXTURE_ERROR");},
+    emit:()=>{throw new Error("SECRET_OUTPUT_ERROR");},
+  });
+  assert.deepEqual(calls,["Inspect"]);
+  assert.deepEqual(silent.inspect,{attempted:true,exitCode:null,refusal:null});
+  assert.deepEqual(silent.remove,{attempted:false,exitCode:null,refusal:null});
+  assert.equal(silent.post.task.registration,"unavailable");
+  assert.equal(silent.post.fixture.status,"unavailable");
+  const denied=[];
+  const receipt=b3CaptureFailedCleanup({run:mode=>{denied.push(mode);return {
+    status:1,stderr:"acq2b_task_identity_mismatch SECRET_INSPECT"};},
+    observeTask:()=>null,observeFixture:()=>null,emit:()=>{},
+  });
+  assert.deepEqual(denied,["Inspect"]);
+  assert.equal(receipt.inspect.refusal,"acq2b_task_identity_mismatch");
+  assert.equal(receipt.remove.attempted,false);
+  let caught;
+  try {try {throw primary;} finally {b3CaptureFailedCleanup({run:()=>{throw new Error("cleanup");},
+    emit:()=>{throw new Error("emitter");},observeTask:()=>null,observeFixture:()=>null});}}
+  catch(error) {caught=error;}
+  assert.equal(caught,primary);
+  const hostile=b3CaptureFailedCleanup({
+    run:()=>({get status(){throw new Error("SECRET_BAD_STATUS");}}),
+    observeTask:()=>({get registration(){throw new Error("SECRET_BAD_TASK");}}),
+    observeFixture:()=>({get status(){throw new Error("SECRET_BAD_FIXTURE");}}),
+    emit:()=>{throw new Error("SECRET_BAD_EMIT");},
+  });
+  assert.equal(hostile.inspect.attempted,true);
+  assert.equal(hostile.inspect.exitCode,null);
+  assert.equal(hostile.remove.attempted,false);
+  assert.equal(hostile.post.task.registration,"unavailable");
+  assert.equal(hostile.post.fixture.status,"unavailable");
+});
+test("CI-R1 B3 diagnostic bounds hostile values, fixture types and read-only source boundary",t=>{
+  const secret="VERY_PRIVATE_TOKEN"+"X".repeat(18000),dir=temp(t);
+  const record=b3CaptureFailedCleanup({
+    run:mode=>mode==="Inspect"?{status:0,stderr:secret}:
+      {status:1000000,stderr:secret,stdout:secret},
+    observeTask:()=>({registration:secret,state:secret}),
+    observeFixture:()=>({status:"present",kinds:{active:900000,lock:-1,
+      guard:secret,unknown:3}}),
+    emit:()=>{},
+  });
+  const serialized=JSON.stringify(record);
+  assert.equal(record.remove.exitCode,null);
+  assert.equal(record.remove.refusal,null);
+  assert.equal(record.post.task.registration,"unavailable");
+  assert.deepEqual(record.post.fixture.kinds,{active:null,lock:null,guard:null,unknown:3});
+  assert.ok(serialized.length<1024);
+  assert.doesNotMatch(serialized,/VERY_PRIVATE_TOKEN|XXXX/);
+  assert.equal(b3SafeFixtureStatus(path.join(dir,"absent")).status,"absent");
+  fs.writeFileSync(path.join(dir,"file"),"secret");
+  assert.equal(b3SafeFixtureStatus(path.join(dir,"file")),null);
+  // The hosted B3 catch still throws the ORIGINAL error; successful B3 retains
+  // its existing strict Inspect, Remove, verified output and task-absence asserts.
+  const source=fs.readFileSync(fileURLToPath(import.meta.url),"utf8");
+  assert.match(source,/primaryError=error;\s*throw error;\s*}finally\{\s*if\(installed && primaryError!==null\)/);
+  assert.match(source,/else if\(installed\)\{\s*const exists=run\("Inspect"\)/);
+  assert.match(source,/assert\.equal\(last\.status,0,last\.stderr\|\|last\.stdout\)/);
+  const probeSource=b3ReadOnlyTaskRegistration.toString();
+  assert.match(probeSource,/Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle'/);
+  assert.doesNotMatch(probeSource,/Start-ScheduledTask|Stop-ScheduledTask|Unregister-ScheduledTask|Remove-Item/);
 });
 test("CI-R1 install failure captures only bounded refusal, verified task state and fixture kinds",t=>{
   const dir=temp(t),fixture=path.join(dir,"fixture");
