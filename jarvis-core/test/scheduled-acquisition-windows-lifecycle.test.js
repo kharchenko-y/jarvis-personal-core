@@ -1119,6 +1119,26 @@ const B4_KNOWN_REFUSALS=Object.freeze([
   "acq2b_task_running",
   "acq2b_closed_teardown_incomplete_task_absent",
   "acq2b_remove_unverified",
+  // Install-specific refusals were not represented in the old B4-F envelope.
+  "acq2b_fixture_residue",
+  "acq2b_fixture_directory_untrusted",
+  "acq2b_fixture_file_untrusted",
+  "acq2b_fixture_not_installed",
+  "acq2b_journal_provenance_invalid",
+  "acq2b_journal_unresolved_or_uncertain",
+  "acq2b_journal_nested_shape_invalid",
+  "acq2b_journal_nested_value_invalid",
+  "acq2b_receipt_provenance_invalid",
+  "acq2b_task_identity_mismatch",
+  "acq2b_task_action_mismatch",
+  "acq2b_task_provenance_mismatch",
+  "acq2b_task_settings_mismatch",
+  "acq2b_task_principal_user_mismatch",
+  "acq2b_task_principal_logon_mismatch",
+  "acq2b_task_trigger_type_mismatch",
+  "acq2b_task_repetition_mismatch",
+  "acq2b_task_ambiguous",
+  "acq2b_production_task_inventory_changed",
 ]);
 function b4SafeRefusal(text) {
   if(typeof text!=="string") return null;
@@ -1143,10 +1163,70 @@ function b4ChildForensics(child, result, timeoutObserved=false) {
 function b4PathPresent(location) {
   try { return fs.existsSync(location); } catch { return null; }
 }
+// All fields come from the fixed synthetic task only. This does not certify an
+// individual Task Scheduler instance or that a Running task has naturally exited.
+function b4TaskSnapshotAtInstallFailure() {
+  if(process.platform!=="win32" || process.env.GITHUB_ACTIONS!=="true" ||
+    process.env.RUNNER_ENVIRONMENT!=="github-hosted") return null;
+  const inspected=runPowerShell(manager,["-Mode","Inspect"]);
+  const identityVerified=inspected.status===0;
+  if(!identityVerified) return Object.freeze({identityVerified:false,state:"unavailable",
+    lastResult:null,lastRunUnixMs:null,nextRunUnixMs:null});
+  const script=[
+    "$ErrorActionPreference='Stop'",
+    "$t=Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\\'",
+    "$i=$t | Get-ScheduledTaskInfo",
+    "[pscustomobject]@{state=[string]$t.State;lastResult=[int]$i.LastTaskResult;"+
+      "lastRunUnixMs=([DateTimeOffset]$i.LastRunTime).ToUnixTimeMilliseconds();"+
+      "nextRunUnixMs=([DateTimeOffset]$i.NextRunTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress",
+  ].join("; ");
+  const probe=spawnSync(powershell(),["-NoProfile","-NonInteractive","-Command",script],{
+    cwd:repoRoot,env:syntheticEnv,encoding:"utf8",windowsHide:true,timeout:15_000,
+  });
+  if(probe.status!==0 || typeof probe.stdout!=="string" || probe.stdout.length>1024)
+    return Object.freeze({identityVerified:true,state:"unavailable",
+      lastResult:null,lastRunUnixMs:null,nextRunUnixMs:null});
+  try {
+    return b4SafeTaskSnapshot(JSON.parse(probe.stdout),true);
+  } catch {
+    return Object.freeze({identityVerified:true,state:"unavailable",
+      lastResult:null,lastRunUnixMs:null,nextRunUnixMs:null});
+  }
+}
+const B4_TASK_STATES=new Set(["Ready","Running","Queued","Disabled"]);
+function b4SafeTaskSnapshot(value,identityVerified=false) {
+  const boundedTime=x=>Number.isSafeInteger(x) && x>=-62135596800000 &&
+    x<=253402300799999 ? x : null;
+  return Object.freeze({
+    identityVerified:identityVerified===true,
+    state:identityVerified===true && B4_TASK_STATES.has(value?.state)?value.state:"unavailable",
+    lastResult:identityVerified===true && Number.isSafeInteger(value?.lastResult) &&
+      value.lastResult>=-2147483648 && value.lastResult<=2147483647?value.lastResult:null,
+    lastRunUnixMs:identityVerified===true?boundedTime(value?.lastRunUnixMs):null,
+    nextRunUnixMs:identityVerified===true?boundedTime(value?.nextRunUnixMs):null,
+  });
+}
+function b4SafeFixtureKinds(fixture) {
+  try {
+    if(!fs.existsSync(fixture)) return Object.freeze({active:0,lock:0,guard:0,unknown:0});
+    const entries=fs.readdirSync(fixture,{withFileTypes:true});
+    let active=0,lock=0,guard=0,unknown=0;
+    for(const e of entries){
+      if(e.isFile() && /^active-acq2b-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/.test(e.name)) active++;
+      else if(e.isFile() && /^scheduler-journal\.json\.(scheduler-lock|mutation-lock|write-lock)$/.test(e.name)) lock++;
+      else if(e.isDirectory() && e.name===".lifecycle-guard") guard++;
+      else if(!((e.isFile() && (e.name==="scheduler-journal.json" ||
+        /^receipt-acq2b-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/.test(e.name))))) unknown++;
+    }
+    return Object.freeze({active:Math.min(active,999),lock:Math.min(lock,999),
+      guard:Math.min(guard,999),unknown:Math.min(unknown,999)});
+  } catch { return Object.freeze({active:null,lock:null,guard:null,unknown:null}); }
+}
 function b4CaptureForensics({
   iteration, phase, cleanupPhase, timedOutSignal, fixture, retired, barrier,
   teardown, queued, teardownOutcome, queuedOutcome,
   seed, late, after, cleanupInspect, cleanupRemove, bodyRemoveRefusal,
+  installResult=null, installTaskSnapshot=null,
 }) {
   const safePhase=value=>B4_FORENSIC_PHASES.has(value)?value:"unknown";
   const paths=Object.freeze({
@@ -1166,6 +1246,14 @@ function b4CaptureForensics({
     phase:safePhase(phase),
     cleanupPhase:safePhase(cleanupPhase),
     timedOutSignal:safePhase(timedOutSignal??"unknown"),
+    install:Object.freeze({
+      attempted:installResult!==null,
+      exitCode:b4SafeCode(installResult?.status),
+      timedOut:installResult?.error?.code==="ETIMEDOUT",
+      refusal:b4SafeRefusal(installResult?.stderr),
+      task:installTaskSnapshot??null,
+      fixtureKinds:b4SafeFixtureKinds(fixture),
+    }),
     paths,
     taskInspect:Object.freeze({
       attempted:cleanupInspect!==null,
@@ -1233,6 +1321,46 @@ test("B4-F primary body error and secondary cleanup error remain distinct, order
   assert.ok(failed.message.length<2400);
   assert.doesNotMatch(failed.message,/private-token|password|secret=/);
   assert.throws(()=>{throw failed;},e=>e===failed);
+});
+test("CI-R1 B3 diagnostic keeps original failure and is failure-only (static boundary)",()=>{
+  // Linux can check the instrumentation boundary, not execute Windows PowerShell.
+  const proof=fs.readFileSync(path.join(repoRoot,"scripts/acq2b-windows/prove-ignore-new.ps1"),"utf8");
+  assert.match(proof,/if \(-not \$ready\) \{\s*Write-CiR1IgnoreNewFailureEvidence\s*throw 'acq2b_scheduled_worker_not_active'/);
+  assert.match(proof,/taskIdentityVerifiedAtFailure=\$identityVerified/);
+  assert.match(proof,/Get-ScheduledTaskInfo/);
+  assert.match(proof,/CI_R1_IGNORE_NEW_FAILURE/);
+  assert.doesNotMatch(proof,/Stop-ScheduledTask|Unregister-ScheduledTask|Remove-Item|Invoke-WebRequest/);
+});
+test("CI-R1 install failure captures only bounded refusal, verified task state and fixture kinds",t=>{
+  const dir=temp(t),fixture=path.join(dir,"fixture");
+  fs.mkdirSync(fixture);
+  fs.writeFileSync(path.join(fixture,"active-acq2b-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json"),"secret");
+  fs.writeFileSync(path.join(fixture,"foreign-SECRET.txt"),"private");
+  const snapshot=b4SafeTaskSnapshot({state:"Running",lastResult:267009,
+    lastRunUnixMs:1793600000000,nextRunUnixMs:1793600300000,privateToken:"SECRET"},true);
+  const record=b4CaptureForensics({iteration:0,phase:"install",cleanupPhase:"cleanup-teardown",
+    fixture,retired:fixture+".retiring",barrier:dir,teardown:null,queued:null,
+    teardownOutcome:null,queuedOutcome:null,seed:null,late:null,after:null,
+    cleanupInspect:null,cleanupRemove:null,bodyRemoveRefusal:null,
+    installResult:{status:1,stderr:"acq2b_fixture_unexpected_entry secret=SECRET /root/private"},
+    installTaskSnapshot:snapshot});
+  assert.equal(record.install.attempted,true);
+  assert.equal(record.install.exitCode,1);
+  assert.equal(record.install.refusal,"acq2b_fixture_unexpected_entry");
+  assert.deepEqual(record.install.fixtureKinds,{active:1,lock:0,guard:0,unknown:1});
+  assert.deepEqual(record.install.task,snapshot);
+  const failed=b4PreserveFailures(new Error("sensitive primary"),[],record);
+  assert.deepEqual(failed.errors.map(e=>e.message),["sensitive primary"]);
+  assert.match(failed.message,/phase":"install"/);
+  assert.ok(failed.message.length<2400);
+  assert.doesNotMatch(failed.message,/SECRET|private|sensitive primary/);
+  const malicious=b4SafeTaskSnapshot({state:"Bearer SECRET",lastResult:Infinity,
+    lastRunUnixMs:"SECRET",nextRunUnixMs:Infinity},true);
+  assert.deepEqual(malicious,{identityVerified:true,state:"unavailable",lastResult:null,
+    lastRunUnixMs:null,nextRunUnixMs:null});
+  assert.deepEqual(b4SafeTaskSnapshot({state:"Running",lastResult:0},false),{
+    identityVerified:false,state:"unavailable",lastResult:null,
+    lastRunUnixMs:null,nextRunUnixMs:null});
 });
 test("B4-F cleanup-only refusal is the primary failing Error, not a pass",t=>{
   const dir=temp(t),cleanup=new Error("cleanup failed");
@@ -1313,6 +1441,7 @@ test("B4: queued and late manual wakes cannot enter an atomically retired Window
     const cleanupErrors=[];
     let teardownOutcome=null, queuedOutcome=null, seed=null, late=null, after=null;
     let cleanupInspect=null, cleanupRemove=null, bodyRemoveRefusal=null;
+    let installResult=null,installTaskSnapshot=null;
     const waitB4Signal=async(signal,predicate)=>{
       phase=signal;
       try { await waitUntil(predicate,15000); }
@@ -1323,6 +1452,12 @@ test("B4: queued and late manual wakes cannot enter an atomically retired Window
     };
     try {
       const initial=run("Install");
+      installResult=initial;
+      if(initial.status!==0) {
+        // Telemetry must never replace the original failing Install assertion.
+        try { installTaskSnapshot=b4TaskSnapshotAtInstallFailure(); }
+        catch { installTaskSnapshot=null; }
+      }
       assert.equal(initial.status,0,initial.stderr);
       installed=true;
       phase="seed-worker";
@@ -1445,6 +1580,7 @@ test("B4: queued and late manual wakes cannot enter an atomically retired Window
       iteration,phase,cleanupPhase,timedOutSignal,fixture,retired,barrier,
       teardown,queued,teardownOutcome,queuedOutcome,
       seed,late,after,cleanupInspect,cleanupRemove,bodyRemoveRefusal,
+      installResult,installTaskSnapshot,
     });
     const failed=b4PreserveFailures(bodyError,cleanupErrors,forensic);
     if(failed) throw failed;
