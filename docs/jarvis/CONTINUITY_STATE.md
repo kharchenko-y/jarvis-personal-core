@@ -1,5 +1,7 @@
 # Jarvis — Continuity State
 
+> **Current-status override, 2026-10-21:** This accumulated YAML snapshot is historical as of its own stored updated_at. The current ACQ-2 state and merge/CI truth are in [CURRENT_OPERATION_STATE.md](CURRENT_OPERATION_STATE.md) and [WORKSTREAM_COORDINATION.md](WORKSTREAM_COORDINATION.md); the [2026-10-17 checkpoint](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md) is dated history. GitHub verified main at this note was 55ffcf1840b9b18fcd4d60cd5ed7382790076136, C0 Issues #136/#138/#141 CLOSED after Gate #870 PASS; C1a Draft PR #145 requires Main HQ semantic corrections despite Gate #873 4/4 PASS. Re-fetch current GitHub before action. Historical "fresh" provider/CI/branch claims below are not live data or authority.
+
 ```yaml
 project: Jarvis
 updated_at: 2026-10-01

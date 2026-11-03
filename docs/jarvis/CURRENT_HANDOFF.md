@@ -1,6 +1,8 @@
 # Jarvis — Current Handoff
 
-Updated: **2026-10-01**
+Updated: **2026-10-21 (current-pointer update; historical detailed body dated 2026-10-01)**
+
+> **ACTIVE CONTINUITY OVERRIDE:** Before relying on the older material below, read [CURRENT_OPERATION_STATE.md](CURRENT_OPERATION_STATE.md) and [WORKSTREAM_COORDINATION.md](WORKSTREAM_COORDINATION.md), independently live-sync GitHub main and review active PRs. The [Main HQ ACQ-2 checkpoint dated 2026-10-17](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md) is historical, NOT today's integration state. Latest GitHub main at this pointer: 55ffcf1840b9b18fcd4d60cd5ed7382790076136; ACQ-2C-0 CLOSED after Gate #870 4/4; pure-contract PR #145 remains Draft with Main HQ 6 semantic changes requested. No recurring provider read or operator-local Windows task authority follows.
 
 GitHub is the source of truth; chat memory is secondary. For a new primary Jarvis development chat, read in this order:
 

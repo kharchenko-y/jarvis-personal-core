@@ -1,6 +1,6 @@
 # Jarvis — Workstream Coordination
 
-Updated: **2026-10-03**
+Updated: **2026-10-21**
 
 Status: **canonical coordination map**.
 
@@ -158,91 +158,62 @@ When a workstream chat migrates, disappears or loses context, the replacement ch
 
 Chat number/name is never authority. If GitHub and chat memory disagree, GitHub wins unless the operator explicitly reports a newer local uncommitted action.
 
-## Current workstream register
+## Current workstream register — 2026-10-21
 
-### `primary-development` / Main HQ
+This section supersedes prior dated workstream queue statements. Exact source-of-truth state is [CURRENT_OPERATION_STATE.md](CURRENT_OPERATION_STATE.md), with historical October 17 context in [MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md](MAIN_HQ_ACQ2_CONTINUITY_2026-10-17.md). Every developer or reviewer must first independently LIVE-SYNC current main/PRs/CI/issue decisions.
 
-- current canonical main at ACQ-2 architecture review: `06e8303bd688512196c234b81f05ab59b05af570`;
-- latest substantive acquisition runtime/proof baseline remains `1eeb6523a0cfd8e2cd0d8f5aca47022c0f083043`;
-- Academic Refresh v2 and deadline-review surface are integrated through PR #108;
-- ACQ-1A/1B foundations, failure-evidence hardening, Gmail credential/query recovery fixes, and canonical due/skip proof correction are integrated through PR #119;
-- the final authorized ACQ-1 provider-backed two-cycle proof is verified and complete;
-- durable ACQ-1 proof: `docs/jarvis/proofs/ACQ1_FINAL_TWO_CYCLE_LIVE_PROOF_2026-10-01.md`;
-- independent Astra post-ACQ-1 architecture review returned `PASS_WITH_REQUIRED_CHANGES` for scheduled acquisition;
-- Main-HQ ratified `docs/jarvis/ACQ2_SCHEDULED_ACQUISITION_CONTRACT_V1.md` on branch `docs/acq2-contract-checkpoint-v1`;
-- final architecture, integration order, canonical docs and merge authority remain reserved to Main HQ.
+### primary-development / Main HQ
 
-### `Jarvis Control Room 2`
+- Last GitHub-confirmed protected main: **55ffcf1840b9b18fcd4d60cd5ed7382790076136**, PR #143 merged.
+- C0 **Issues #136/#138/#141 CLOSED** following **postmerge Gate #870 4/4 PASS** (run 39034648605). Previous Gates #861/#868 failed and remain historical reliability evidence, not unresolved C0 merge blockers.
+- Open ACQ-2C work is now C1a: Issue #144 implementation delivered in Draft PR #145 HEAD 5350aeb8ef5ecc1d59aab1c5a0831513c4eb9c58. Gate #873 4/4 PASS, but Main HQ 6 explicitly issued **REQUEST CHANGES** on source semantics (PR #145 comment 6319337465): ambiguous provider contact/publication must force uncertainty/recovery; independently null HTTP/OAuth counters must be handled properly. No merge until corrected exact-head review/CI.
+- Separate #142 remains open for C1b/C1c design, explicit journal compatibility decision, per-unit producer trust, and independent clock integration. No C1b/C1c code authorized.
+- Main HQ retains exclusive authority for exact-file ownership, code review, integration, merge, CI acceptance, protected operational runbooks and future operator grants.
 
-- historical/standby operational recovery surface, not a second architecture authority;
-- the 2026-09-27 Calendar/Moodle provider-freshness recovery is closed successfully;
-- Academic Refresh clean-logon Secure MCP Tunnel autostart is proven on 2026-09-28 and Issue #105 is closed;
-- the final ACQ-1 provider-backed two-cycle proof is completed and must not be repeated merely to refresh evidence;
-- ACQ-2 recurring provider activation is **not** authorized by the architecture contract or docs branch;
-- any future bounded recurring provider activation requires the separate ACQ-2C operator gate;
-- stale-by-age source state does not itself grant standing refresh authority;
-- may consume Main-HQ handoffs and exact repository state but must not weaken source-specific gates.
+### dev-lab-2 / reliability-lab — DEV LAB 6
 
-### `dev-lab-2` / `reliability-lab`
+- Last assigned code authorization **#144**, branch feature/acq2c1a-pure-outcome-clock-contracts-v1, owned exactly four NEW contract/test files:
+  - jarvis-core/src/academic/scheduled-acquisition-unit-outcome-contract.js
+  - jarvis-core/test/scheduled-acquisition-unit-outcome-contract.test.js
+  - jarvis-core/src/academic/scheduled-acquisition-clock-contract.js
+  - jarvis-core/test/scheduled-acquisition-clock-contract.test.js
+- Existing Draft PR #145 still the only C1a implementation package; corrections to P1/P2 are explicitly authorized **within the same four files** by PR #145 review and Issue #144 comment. Preserve branch, request fresh exact-head CI. Do not start a substitute PR or touch runtime/journal/World State/Windows/OAuth code.
+- No implementation work outside this bounded scope, no independent merge or changes to protected local Scheduled Tasks.
+- Other reliability work Issue #132 remains open; it does not grant permission to edit Windows lifecycle concurrently while working on C1a.
 
-- next intended package after ACQ-2 contract integration: provider-free ACQ-2A admission/reconciliation reliability work;
-- owns narrowly scoped authority/accounting/crash/backoff hostile testing when dispatched;
-- must not load provider credentials, install Windows tasks or perform provider access under ACQ-2A;
-- must return exact-base/head, changed-file scope, tests and limitations to Main HQ;
-- does not independently redefine recurring authority or merge substantial runtime work.
+### research/security review — Codex Astra and independent reviewers
 
-### `feature-lab-1`
+- ACQ-2C whole-program architectural/security review: Issue #135 comment #6215934798.
+- C1a correctness has a current independent Main HQ 6 review in PR #145 comment #6319337465. Remediation must not be treated as accepted merely because CI green on previous HEAD.
+- Future C1b/C1c integration is a separate architectural decision: whether to use journal-v3, a versioned attested sidecar or isolated production journal. No silent redefinition of journal-v2; old v1 still fail-closed.
+- Security review may read/recommend but does not grant provider reads, credentials, operator local tasks or merge decisions.
 
-- no active ACQ-2 package in this checkpoint;
-- remains available for later isolated Morning/product work after Main-HQ dispatch.
+### operator-local / Control Room
 
-### `research` / `security-review` / `docs-watchtower`
+- Local ACQ-1 provider proof historical complete 2026-10-01; no standing recurring read grant.
+- Task **Jarvis Academic Refresh MCP** is a protected production read-only transport and must not be touched by ACQ-2 development.
+- Distinct synthetic task **Jarvis ACQ2B Synthetic Lifecycle** was last operator-reported Disabled/False, not recently re-queried. No operator machine changes approved.
+- Sleep/S3, reboot/logon, synthetic disabled teardown #129 remain open. GitHub-hosted Test Scheduler green is not operator hardware proof.
+- Local OAuth, credential/source binding and current provider readiness for autonomous recurring use remain unproven; ChatGPT connectors are separate identities.
 
-- Astra post-ACQ-1 autonomy-boundary review is complete;
-- maintains independent coordination/security/continuity review;
-- future separate review boundaries include semantic Gmail/Teams, notification/action authority, model/action broker and 24/7 topology;
-- does not own final merges.
+### docs/continuity
 
-## Integration queue
+- Main HQ docs-only PR #140 is OPEN/DRAFT and owns canonical operational docs. Reconcile old Oct17 checkpoint as historical with current October21 status. No CI bypass or opportunistic merging.
+- Old draft PR #48 overlaps CURRENT_HANDOFF.md; not authorized as a parallel merge. Preserve older content as historical until explicitly reconciled.
 
-The ACQ-1 recovery/proof queue is complete. The active sequence is now:
+## Integration order, not authority
 
-1. integrate `ACQ2_SCHEDULED_ACQUISITION_CONTRACT_V1.md` through the protected docs PR/CI workflow;
-2. open and implement **ACQ-2A — Offline admission/reconciliation** from the exact integrated contract baseline;
-3. separately review/fix only cross-cutting prerequisites required by ACQ-2A findings, such as monotonic bounded waits, retry-after interaction and process-containment support;
-4. complete **ACQ-2B — Windows lifecycle** with synthetic workers and no live academic-provider activation;
-5. request a separate explicit operator gate for **ACQ-2C — Finite recurring-read activation**;
-6. after scheduled acquisition is safe, proceed independently with **MORNING-1** deterministic snapshot/orchestration binding;
-7. keep MORNING-2 model execution, NOTIFY-1 delivery authority and semantic Gmail/Teams outside ACQ-2.
+1. **Now:** DEV LAB 6 fixes PR #145 outcome P1/P2, new HEAD + full gate, Main HQ independent review/merge/postmerge.
+2. Complete independent design for **C1b/C1c** (trusted producer, per-unit durable records, actual completion UTC/monotonic waits, journal-v3/sidecar migration safety). Explicit exact ownership and approval required before edits.
+3. C2 bounded closed provider transport, per-request OAuth/HTTP accounting, retry-after, pause/revoke; C3 installation/account/OAuth identity readiness; C4 closed ACQ-1 production one-cycle bridge; C5 meaningful source provenance/status.
+4. W1/R1 containment and CI reliability, remaining real-machine ACQ-2B #129 proofs; C6 fixed disabled-first production Windows task with independent finite operator live authorization; C7 release evidence/runbook.
+5. User product goal: local autonomous Moodle, Calendar, Gmail health/query refresh with honest status. ChatGPT scheduled brief, notifications, semantic Gmail and model execution are not substitutes or implicitly authorized.
 
-No live provider operation is authorized merely by appearing in this queue.
+## Shared invariants
 
-## ACQ-2 architectural boundaries
-
-Current Main-HQ ratification requires:
-
-- fixed local reconciliation tick for v1; cadence configurable and not equivalent to polling frequency;
-- freshness TTL remains evidence-age policy;
-- `on_nonfresh` is the initial refresh-candidate mode;
-- attempt eligibility/backoff/budgets remain separate from freshness;
-- explicit recurring operator grant before autonomous provider reads;
-- fresh single-use plan/state-bound invocation capability per admitted provider execution;
-- scheduler single-flight before ACQ ownership;
-- separate operational scheduler journal; journal state is not academic evidence;
-- zero coordinator retries; later attempts are new invocations;
-- missed ticks collapse to one current reconciliation;
-- recovery-required state blocks recurrence until explicit recovery;
-- dedicated one-cycle runner; never schedule the ACQ-1 proof CLI;
-- no model, notification, semantic-email, provider-write or external-write authority.
-
-## Model / reasoning dispatch
-
-- routine implementation/tests/docs/CI: Sol-class model;
-- complex debugging or architecture: high-reasoning Sol/Astra-class model;
-- major cross-cutting security/final adversarial architecture review: Astra-class review when justified.
-
-Model choice never grants additional authority.
-
-## Coordination success criterion
-
-Parallelism is useful only while workstreams own different problem surfaces and return bounded, reviewable integration packages. More chats are not progress if they increase architectural divergence or make Main HQ the manual dispatcher of every implementation detail.
+- Provider-free tests use JARVIS_OPERATION_MODE=halt and JARVIS_ALLOW_NETWORK=false.
+- Scheduler wake/TTL expiry do not authorize HTTP/OAuth. Real local provider read needs separate time-limited, revocable, account/installation/DB-bound operator approval.
+- A parsed string "verified_published", "zero_attested" or "clock consistent" is NOT a locally trusted proof. Unknown contact/publication requires recovery rather than ordinary stopped/safe completion.
+- C0 journal-v2 is strict, legacy v1 remains untrusted/fail-closed; no silent migration, counter reset, evidence deletion or collateral fixture cleanup.
+- No provider/external writes, model invocation, semantic email, notifications or arbitrary shell access.
+- Parallel workstreams must not modify overlapping files without Main HQ review; checks and PR comments are not permission to merge.
