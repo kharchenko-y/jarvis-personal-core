@@ -446,6 +446,60 @@ function Assert-C0NestedJournal($j) {
     }
 }
 
+# CI-R1 observation ONLY. This diagnostic does not authorize any additional
+# fixture or task operation; the original refusal still occurs unconditionally.
+# The sentinel is deliberately process-local and prevents duplicate events.
+$script:ciR1B4RejectedEntryEmitted = $false
+function Get-CiR1B4RejectedEntryKind($item) {
+    # Classify the ORIGINAL rejected Get-ChildItem object: no re-enumeration,
+    # Get-Item, Test-Path, file content, PID or run-id lookup.
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        return 'reparse_point'
+    }
+    if ([string]$item.Name -ceq '.lifecycle-guard') { return 'lifecycle_guard' }
+    if ($item.PSIsContainer) { return 'directory' }
+    $name = [string]$item.Name
+    if ($name -cmatch '^active-acq2b-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$') {
+        return 'active_marker'
+    }
+    if ($name -ceq 'scheduler-journal.json.scheduler-lock') { return 'scheduler_lock' }
+    if ($name -ceq 'scheduler-journal.json.write-lock' -or
+        $name -ceq 'scheduler-journal.json.mutation-lock') {
+        return 'journal_write_or_mutation_lock'
+    }
+    if ($item -is [IO.FileInfo]) { return 'other_unrecognized_file' }
+    return 'other_unrecognized_object'
+}
+function Write-CiR1B4RejectedEntry($item, [string]$sourceBranch) {
+    try {
+        if ($Mode -cne 'Install' -or $env:GITHUB_ACTIONS -cne 'true' -or
+            $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+            $env:JARVIS_OPERATION_MODE -cne 'halt' -or
+            $env:JARVIS_ALLOW_NETWORK -cne 'false' -or
+            $script:ciR1B4RejectedEntryEmitted) { return }
+        if ($sourceBranch -cnotin @('directory_or_reparse', 'unwhitelisted_entry')) { return }
+        $script:ciR1B4RejectedEntryEmitted = $true
+        $kind = Get-CiR1B4RejectedEntryKind $item
+        $record = [ordered]@{
+            version = 'ci-r1-b4-rejected-entry-v1'
+            observedAtUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ',
+                [Globalization.CultureInfo]::InvariantCulture)
+            installationId = 'acq2b.synthetic.local'
+            sourceBranch = $sourceBranch
+            entryKind = $kind
+            workerIdentity = 'unavailable'
+            createdAtUtc = $null
+            lastWriteAtUtc = $null
+        }
+        $json = ConvertTo-Json -InputObject $record -Depth 3 -Compress -ErrorAction Stop
+        if ($json.Length -le 512) {
+            [Console]::Error.WriteLine('CI_R1_B4_REJECTED_ENTRY ' + $json)
+        }
+    } catch {
+        # Emission is best-effort and must never shadow the original refusal.
+    }
+}
+
 function Get-ValidatedSyntheticArtifacts([string]$gate) {
     Assert-PlainDirectory $syntheticRoot
     $validated = [Collections.Generic.List[string]]::new()
@@ -459,6 +513,7 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
         # temporary file, junction or unknown artifact blocks teardown.
         if ($item.PSIsContainer -or
             ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Write-CiR1B4RejectedEntry $item 'directory_or_reparse'
             throw 'acq2b_fixture_unexpected_entry'
         }
         if ($item.Name -eq 'scheduler-journal.json') {
@@ -528,6 +583,7 @@ function Get-ValidatedSyntheticArtifacts([string]$gate) {
         } else {
             # In particular active-*.json and scheduler-journal.json.* locks
             # may never be interpreted as removable inactive artifacts.
+            Write-CiR1B4RejectedEntry $item 'unwhitelisted_entry'
             throw 'acq2b_fixture_unexpected_entry'
         }
         $validated.Add($item.FullName)

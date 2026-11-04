@@ -1245,6 +1245,37 @@ const B4_KNOWN_REFUSALS=Object.freeze([
   "acq2b_task_ambiguous",
   "acq2b_production_task_inventory_changed",
 ]);
+// The PowerShell manager emits a single event into the Install child's captured
+// stderr. This strict, reconstituted witness is forwarded to hosted TAP stderr;
+// raw child stderr must NEVER be forwarded into the CI log.
+const B4_REJECTED_ENTRY_PREFIX="CI_R1_B4_REJECTED_ENTRY ";
+const B4_REJECTED_ENTRY_KINDS=new Set([
+  "active_marker","scheduler_lock","journal_write_or_mutation_lock",
+  "lifecycle_guard","directory","reparse_point","other_unrecognized_file",
+  "other_unrecognized_object",
+]);
+function b4SafeRejectedEntryWitness(stderr) {
+  if(typeof stderr!=="string" || stderr.length>8192) return null;
+  const lines=stderr.split(/\r?\n/).filter(line=>line.startsWith(B4_REJECTED_ENTRY_PREFIX));
+  if(lines.length!==1 || lines[0].length>600) return null;
+  try {
+    const value=JSON.parse(lines[0].slice(B4_REJECTED_ENTRY_PREFIX.length));
+    if(value===null || Array.isArray(value) || typeof value!=="object") return null;
+    const keys=["version","observedAtUtc","installationId","sourceBranch",
+      "entryKind","workerIdentity","createdAtUtc","lastWriteAtUtc"];
+    if(Object.keys(value).sort().join("|")!==keys.sort().join("|")) return null;
+    if(value.version!=="ci-r1-b4-rejected-entry-v1" ||
+      value.installationId!=="acq2b.synthetic.local" ||
+      !["directory_or_reparse","unwhitelisted_entry"].includes(value.sourceBranch) ||
+      !B4_REJECTED_ENTRY_KINDS.has(value.entryKind) ||
+      value.workerIdentity!=="unavailable" ||
+      value.createdAtUtc!==null || value.lastWriteAtUtc!==null ||
+      typeof value.observedAtUtc!=="string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.observedAtUtc) ||
+      !Number.isFinite(Date.parse(value.observedAtUtc))) return null;
+    return Object.freeze(Object.fromEntries(keys.map(key=>[key,value[key]])));
+  } catch {return null;}
+}
 function b4SafeRefusal(text) {
   if(typeof text!=="string") return null;
   return B4_KNOWN_REFUSALS.find(code=>text.includes(code))??null;
@@ -1678,7 +1709,12 @@ test("B4: queued and late manual wakes cannot enter an atomically retired Window
       const initial=run("Install");
       installResult=initial;
       if(initial.status!==0) {
-        // Telemetry must never replace the original failing Install assertion.
+        // Forward only a strictly validated fixed-schema event generated at the
+        // manager's refusal decision, never raw Install stderr or file names.
+        try {
+          const rejected=b4SafeRejectedEntryWitness(initial.stderr);
+          if(rejected!==null) console.error(B4_REJECTED_ENTRY_PREFIX+JSON.stringify(rejected));
+        } catch {} // Telemetry must never replace the original Install error.
         try { installTaskSnapshot=b4TaskSnapshotAtInstallFailure(); }
         catch { installTaskSnapshot=null; }
       }
@@ -1809,4 +1845,213 @@ test("B4: queued and late manual wakes cannot enter an atomically retired Window
     const failed=b4PreserveFailures(bodyError,cleanupErrors,forensic);
     if(failed) throw failed;
   }
+});
+
+
+// CI-R1 B4 rejected-entry witness: fixed diagnostics only, no manager execution.
+// The Linux checks enforce source seams. On Windows, the isolated PowerShell
+// harness evaluates ONLY extracted pure helper/validator functions on throwaway
+// files; it never sources the complete manager or contacts Task Scheduler.
+const b4ManagerSource = fs.readFileSync(manager, "utf8");
+const b4WitnessHeader = b4ManagerSource.indexOf("$script:ciR1B4RejectedEntryEmitted = $false");
+const b4ValidatorHeader = b4ManagerSource.indexOf("function Get-ValidatedSyntheticArtifacts([string]$gate) {");
+const b4ValidatorEnd = b4ManagerSource.indexOf("function Remove-VerifiedSyntheticFixture(");
+function b4ExtractIsolatedPowerShell() {
+  assert.ok(b4WitnessHeader>0 && b4ValidatorHeader>b4WitnessHeader &&
+    b4ValidatorEnd>b4ValidatorHeader);
+  return {
+    witness:b4ManagerSource.slice(b4WitnessHeader,b4ValidatorHeader),
+    validator:b4ManagerSource.slice(b4ValidatorHeader,b4ValidatorEnd),
+  };
+}
+function b4WitnessStaticThrowSite(site) {
+  const source=b4ExtractIsolatedPowerShell().validator;
+  const lines=source.split(/\r?\n/);
+  const calls=lines.map((line,i)=>line.includes("Write-CiR1B4RejectedEntry $item '"+site+"'")?i:-1)
+    .filter(i=>i!==-1);
+  assert.equal(calls.length,1);
+  assert.equal(lines[calls[0]+1].trim(),"throw 'acq2b_fixture_unexpected_entry'");
+  return source;
+}
+test("CI-R1 B4 rejection witness hooks precisely the two existing unconditional throw sites",()=>{
+  const source=b4WitnessStaticThrowSite("directory_or_reparse");
+  b4WitnessStaticThrowSite("unwhitelisted_entry");
+  assert.equal((source.match(/throw 'acq2b_fixture_unexpected_entry'/g)||[]).length,2);
+  assert.equal((source.match(/Get-ChildItem -LiteralPath \$syntheticRoot/g)||[]).length,1);
+  assert.match(source,/if \(\$item\.PSIsContainer -or[\s\S]*?Write-CiR1B4RejectedEntry \$item 'directory_or_reparse'/);
+  assert.match(source,/\} else \{\s*# In particular active-[\s\S]*?Write-CiR1B4RejectedEntry \$item 'unwhitelisted_entry'/);
+});
+test("CI-R1 B4 witness emission requires exact hosted HALT/false synthetic Install gate",()=>{
+  const {witness}=b4ExtractIsolatedPowerShell();
+  for(const pattern of [
+    /\$Mode -cne 'Install'/,
+    /\$env:GITHUB_ACTIONS -cne 'true'/,
+    /\$env:RUNNER_ENVIRONMENT -cne 'github-hosted'/,
+    /\$env:JARVIS_OPERATION_MODE -cne 'halt'/,
+    /\$env:JARVIS_ALLOW_NETWORK -cne 'false'/,
+    /\$script:ciR1B4RejectedEntryEmitted/,
+    /\$script:ciR1B4RejectedEntryEmitted = \$true/,
+  ]) assert.match(witness,pattern);
+  assert.match(witness,/\$sourceBranch -cnotin @\('directory_or_reparse', 'unwhitelisted_entry'\)/);
+});
+test("CI-R1 B4 witness precedences use the rejected object with no rescan",()=>{
+  const {witness}=b4ExtractIsolatedPowerShell();
+  const order=["ReparsePoint", "'.lifecycle-guard'", "if ($item.PSIsContainer)",
+    "'^active-acq2b-", "'scheduler-journal.json.scheduler-lock'",
+    "'scheduler-journal.json.write-lock'", "[IO.FileInfo]", "other_unrecognized_object"];
+  let last=-1;
+  for(const label of order) {const at=witness.indexOf(label);assert.ok(at>last,`${label} precedence`);last=at;}
+  const withoutComments=witness.split(/\r?\n/).filter(l=>!l.trim().startsWith("#")).join("\n");
+  assert.doesNotMatch(withoutComments,/\b(Get-ChildItem|Get-Item|Test-Path|Get-ScheduledTask|Start-ScheduledTask|Set-ScheduledTask|Register-ScheduledTask|Unregister-ScheduledTask|Remove-Item|New-Item)\b/);
+  assert.match(witness,/return 'journal_write_or_mutation_lock'/);
+  assert.match(witness,/return 'other_unrecognized_file'/);
+});
+test("CI-R1 B4 witness output uses only fixed fields and a single bounded caught stderr write",()=>{
+  const {witness}=b4ExtractIsolatedPowerShell();
+  assert.match(witness,/\bversion = 'ci-r1-b4-rejected-entry-v1'/);
+  assert.match(witness,/\binstallationId = 'acq2b.synthetic.local'/);
+  assert.match(witness,/\bworkerIdentity = 'unavailable'/);
+  assert.match(witness,/\bcreatedAtUtc = \$null/);
+  assert.match(witness,/\blastWriteAtUtc = \$null/);
+  assert.match(witness,/\[DateTime\]::UtcNow/);
+  assert.match(witness,/if \(\$json.Length -le 512\)/);
+  assert.equal((witness.match(/\[Console\]::Error.WriteLine\(/g)||[]).length,1);
+  assert.match(witness,/\} catch \{\s*# Emission is best-effort/);
+  const record=witness.slice(witness.indexOf("$record = [ordered]@{"),witness.indexOf("$json = ConvertTo-Json"));
+  assert.doesNotMatch(record,/\$item\.(Name|FullName|Length|Content)|\$env:|\$_.Exception/);
+});
+test("CI-R1 B4 witness is self-contained: rejected-entry diagnostics do not alter Remove or task policy",()=>{
+  const {witness,validator}=b4ExtractIsolatedPowerShell();
+  assert.equal((validator.match(/Get-ValidatedSyntheticArtifacts/g)||[]).length,1);
+  assert.equal((validator.match(/Write-CiR1B4RejectedEntry \$item/g)||[]).length,2);
+  assert.doesNotMatch(witness,/Start-Sleep|\.Wait\(|-Retry|Continue\s*\}|Remove-Item|Stop-ScheduledTask/);
+  assert.match(b4ManagerSource,/'Remove' \{[\s\S]*?acq2b_task_running/);
+  assert.match(b4ManagerSource,/'Install' \{[\s\S]*?Get-ValidatedSyntheticArtifacts \$null/);
+});
+
+test("CI-R1 B4 witness forwarding accepts exactly one complete sanitized decision event",()=>{
+  const good={version:"ci-r1-b4-rejected-entry-v1",observedAtUtc:"2026-11-04T17:12:07.123Z",
+    installationId:"acq2b.synthetic.local",sourceBranch:"unwhitelisted_entry",
+    entryKind:"scheduler_lock",workerIdentity:"unavailable",createdAtUtc:null,lastWriteAtUtc:null};
+  const event=B4_REJECTED_ENTRY_PREFIX+JSON.stringify(good);
+  const safe=b4SafeRejectedEntryWitness("PowerShell synthetic error\n"+event+"\n");
+  assert.deepEqual(safe,good);
+  assert.ok(Object.isFrozen(safe));
+  assert.deepEqual(b4SafeRejectedEntryWitness(event),good);
+  for(const invalid of [
+    event+"\n"+event,
+    event+"\nCI_R1_B4_REJECTED_ENTRY {not-json}",
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,rawName:"SECRET"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,sourceBranch:"SECRET"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,entryKind:"Bearer SECRET"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,workerIdentity:"secret-pid"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,createdAtUtc:"PRIVATE"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,observedAtUtc:"PRIVATE"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,installationId:"user task"}),
+    B4_REJECTED_ENTRY_PREFIX+JSON.stringify({...good,entryKind:undefined}),
+    event+"x".repeat(9000),
+    "private raw error with no witness",
+  ]) assert.equal(b4SafeRejectedEntryWitness(invalid),null);
+  assert.doesNotMatch(JSON.stringify(safe),/SECRET|PRIVATE|Bearer|rawName|secret-pid/);
+  const ownSource=fs.readFileSync(fileURLToPath(import.meta.url),"utf8");
+  assert.match(ownSource,/const rejected=b4SafeRejectedEntryWitness\(initial.stderr\)/);
+  assert.match(ownSource,/if\(rejected!==null\) console.error\(B4_REJECTED_ENTRY_PREFIX\+JSON.stringify\(rejected\)\)/);
+  assert.doesNotMatch(ownSource,/console\.error\(initial\.stderr\)/);
+});
+
+// Windows-only isolated execution test. This does NOT run the manager's top-level
+// setup or any Task Scheduler operation. No task is registered/started/removed.
+function b4QuotePs(value) {return "'"+value.replaceAll("'","''")+"'";}
+function b4RunIsolatedWitness(fixture,{mode="Install",envOverrides={},failEmitter=false,
+  extraCheck=""}={}) {
+  const {witness,validator}=b4ExtractIsolatedPowerShell();
+  const script=[
+    "$ErrorActionPreference='Stop'", "Set-StrictMode -Version Latest",
+    "$Mode="+b4QuotePs(mode),"$syntheticRoot="+b4QuotePs(fixture),
+    witness,
+    // Only the validator's isolated filesystem predicate is stubbed. This
+    // script NEVER calls actual manager setup or Scheduled Task APIs.
+    "function Assert-PlainDirectory([string]$value) { if (-not (Test-Path -LiteralPath $value -PathType Container)) {throw 'fixture_missing'} }",
+    validator,
+    ...(failEmitter?["function ConvertTo-Json {throw 'emitter_fault'}"]:[]),
+    "try { [void](Get-ValidatedSyntheticArtifacts $null); [Console]::Out.WriteLine('ACCEPTED') } catch { [Console]::Out.WriteLine('REFUSAL:'+ [string]$_.Exception.Message) }",
+    extraCheck,
+  ].join("\n");
+  return spawnSync(powershell(),["-NoProfile","-NonInteractive","-EncodedCommand",
+    Buffer.from(script,"utf16le").toString("base64")],{
+    cwd:repoRoot,env:{...syntheticEnv,GITHUB_ACTIONS:"true",RUNNER_ENVIRONMENT:"github-hosted",
+      ...envOverrides},encoding:"utf8",timeout:20_000,windowsHide:true,
+  });
+}
+function b4VerifyWitnessResponse(result,{category,site,emitted=true}={}) {
+  assert.equal(result.status,0,`PowerShell isolated harness exit=${result.status}`);
+  assert.match(result.stdout,/REFUSAL:acq2b_fixture_unexpected_entry/);
+  const events=result.stderr.split(/\r?\n/).filter(l=>l.includes("CI_R1_B4_REJECTED_ENTRY "));
+  assert.equal(events.length,emitted?1:0);
+  if(!emitted) return;
+  const line=events[0];
+  assert.ok(line.length<=600);
+  const receipt=JSON.parse(line.slice(line.indexOf("CI_R1_B4_REJECTED_ENTRY ")+"CI_R1_B4_REJECTED_ENTRY ".length));
+  assert.deepEqual(Object.keys(receipt).sort(),["version","observedAtUtc","installationId",
+    "sourceBranch","entryKind","workerIdentity","createdAtUtc","lastWriteAtUtc"].sort());
+  assert.equal(receipt.version,"ci-r1-b4-rejected-entry-v1");
+  assert.equal(receipt.installationId,"acq2b.synthetic.local");
+  assert.equal(receipt.sourceBranch,site);
+  assert.equal(receipt.entryKind,category);
+  assert.equal(receipt.workerIdentity,"unavailable");
+  assert.equal(receipt.createdAtUtc,null);
+  assert.equal(receipt.lastWriteAtUtc,null);
+  assert.match(receipt.observedAtUtc,/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  assert.doesNotMatch(line,/SECRET|private|TOKEN/);
+}
+test("CI-R1 B4 Windows isolated PowerShell actual refusal, categories, hosted guards and emitter failure",{
+  skip:process.platform!=="win32",
+},t=>{
+  const originalEnv={...syntheticEnv};
+  const items=[
+    ["directory",true,"directory","directory_or_reparse"],
+    [".lifecycle-guard",true,"lifecycle_guard","directory_or_reparse"],
+    ["active-acq2b-00000000-0000-4000-8000-000000000000.json",false,"active_marker","unwhitelisted_entry"],
+    ["scheduler-journal.json.scheduler-lock",false,"scheduler_lock","unwhitelisted_entry"],
+    ["scheduler-journal.json.write-lock",false,"journal_write_or_mutation_lock","unwhitelisted_entry"],
+    ["scheduler-journal.json.mutation-lock",false,"journal_write_or_mutation_lock","unwhitelisted_entry"],
+    ["SECRET_private_TOKEN.bin",false,"other_unrecognized_file","unwhitelisted_entry"],
+  ];
+  for(const [name,directory,category,site] of items){
+    const dir=temp(t),entry=path.join(dir,name);
+    if(directory) fs.mkdirSync(entry);
+    else fs.writeFileSync(entry,"SECRET_private_TOKEN");
+    const result=b4RunIsolatedWitness(dir);
+    b4VerifyWitnessResponse(result,{category,site});
+    assert.doesNotMatch(result.stderr,/SECRET_private_TOKEN/);
+  }
+  const cleanDir=temp(t);
+  const clean=b4RunIsolatedWitness(cleanDir);
+  assert.equal(clean.status,0);
+  assert.match(clean.stdout,/ACCEPTED/);
+  assert.doesNotMatch(clean.stderr,/CI_R1_B4_REJECTED_ENTRY/);
+  const dir=temp(t);fs.writeFileSync(path.join(dir,"SECRET_private_TOKEN.bin"),"private");
+  for(const change of [
+    {mode:"Remove"},{envOverrides:{GITHUB_ACTIONS:"false"}},
+    {envOverrides:{RUNNER_ENVIRONMENT:"self-hosted"}},
+    {envOverrides:{JARVIS_OPERATION_MODE:"read_only"}},
+    {envOverrides:{JARVIS_ALLOW_NETWORK:"true"}},
+    {failEmitter:true},
+  ]) b4VerifyWitnessResponse(b4RunIsolatedWitness(dir,change),{emitted:false});
+  const extra=`$o=Get-Item -LiteralPath ${b4QuotePs(path.join(dir,"SECRET_private_TOKEN.bin"))}; `+
+    "Write-CiR1B4RejectedEntry $o 'unwhitelisted_entry'; " +
+    "Write-CiR1B4RejectedEntry $o 'unwhitelisted_entry'";
+  b4VerifyWitnessResponse(b4RunIsolatedWitness(dir,{extraCheck:extra}),{
+    category:"other_unrecognized_file",site:"unwhitelisted_entry"});
+  const precedence=`$r=[pscustomobject]@{Name='.lifecycle-guard'; PSIsContainer=$true; `+
+    `Attributes=[IO.FileAttributes]::ReparsePoint}; `+
+    `[Console]::Out.WriteLine('CLASS:'+ (Get-CiR1B4RejectedEntryKind $r)); `+
+    `$o=[pscustomobject]@{Name='SECRET';PSIsContainer=$false; `+
+    `Attributes=[IO.FileAttributes]::Normal}; `+
+    `[Console]::Out.WriteLine('CLASS:'+ (Get-CiR1B4RejectedEntryKind $o))`;
+  const precedenceResult=b4RunIsolatedWitness(dir,{extraCheck:precedence});
+  b4VerifyWitnessResponse(precedenceResult,{category:"other_unrecognized_file",site:"unwhitelisted_entry"});
+  assert.match(precedenceResult.stdout,/CLASS:reparse_point/);
+  assert.match(precedenceResult.stdout,/CLASS:other_unrecognized_object/);
+  assert.deepEqual(syntheticEnv,originalEnv);
 });
