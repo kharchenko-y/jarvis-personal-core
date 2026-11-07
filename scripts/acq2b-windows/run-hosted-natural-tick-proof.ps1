@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 
 if ($env:OS -cne 'Windows_NT' -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/acq2b-natural-tick-proof-history' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+    $env:GITHUB_REF -cne 'refs/heads/codex/acq2b-natural-tick-proof-exact-absence' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:JARVIS_OPERATION_MODE -cne 'halt' -or $env:JARVIS_ALLOW_NETWORK -cne 'false') {
     throw 'acq2b_hosted_tick_not_admitted'
 }
@@ -13,14 +13,12 @@ $manager = Join-Path $PSScriptRoot 'manage-synthetic-task.ps1'
 $observer = Join-Path $PSScriptRoot 'observe-natural-tick.ps1'
 . (Join-Path $PSScriptRoot 'scheduler-history-preflight.ps1')
 
-function Assert-ExactTaskAbsent {
-    try {
-        $task = @(Get-ScheduledTask -TaskName 'Jarvis ACQ2B Synthetic Lifecycle' -TaskPath '\' -ErrorAction Stop)
-    } catch {
-        if ($_.FullyQualifiedErrorId -clike 'CmdletizationQuery_NotFound_TaskName,*') { return }
-        throw
-    }
-    if ($task.Count -ne 0) { throw 'acq2b_task_already_exists' }
+function Test-ExactTaskAbsent {
+    # Query the same local CIM class with two fixed keys. A successful empty
+    # result establishes absence. Provider errors still stop the proof.
+    $task = @(Get-CimInstance -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName 'MSFT_ScheduledTask' `
+        -Filter "TaskName = 'Jarvis ACQ2B Synthetic Lifecycle' AND TaskPath = '\\'" -ErrorAction Stop)
+    return $task.Count -eq 0
 }
 
 $result = [ordered]@{
@@ -47,7 +45,12 @@ try {
     $lead = 300 - ($now.TimeOfDay.TotalSeconds % 300)
     if ($lead -lt 30) { Start-Sleep -Milliseconds ([int][Math]::Ceiling(($lead + 2) * 1000)) }
 
-    Assert-ExactTaskAbsent
+    $result.reason = 'task_lookup_unavailable'
+    if (!(Test-ExactTaskAbsent)) {
+        $result.reason = 'task_already_exists'
+        throw 'acq2b_task_already_exists'
+    }
+    $result.reason = 'fixture_preflight_unavailable'
     if (![IO.Path]::IsPathRooted($env:TEMP)) { throw 'acq2b_hosted_temp_unavailable' }
     $fixture = Join-Path $env:TEMP 'jarvis-acq2b-default'
     if ((Test-Path -LiteralPath $fixture) -or (Test-Path -LiteralPath ($fixture + '.retiring'))) {
@@ -96,7 +99,7 @@ try {
             if ($removed.status -cne 'removed' -or $removed.syntheticFixtureAbsent -ne $true) {
                 throw 'acq2b_cleanup_unconfirmed'
             }
-            Assert-ExactTaskAbsent
+            if (!(Test-ExactTaskAbsent)) { throw 'acq2b_cleanup_task_still_present' }
             $result.cleanup = 'removed'
         } catch {
             # No force removal or retry. The GitHub-hosted runner is disposable.
