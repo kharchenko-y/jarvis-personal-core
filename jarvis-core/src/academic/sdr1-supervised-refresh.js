@@ -431,6 +431,10 @@ export async function runSdr1SupervisedRefresh({
       writeRecoveryLatch(root, runId, postStop.reason);
       return finish({ status: "recovery_required", stopReason: postStop.reason });
     }
+    // A verified-clean ordinary stop leaves no recovery evidence to keep;
+    // without pruning here, a source failing every run (e.g. Gmail) would
+    // accumulate World State staging copies twice a day.
+    pruneArtifacts(path.join(root, SDR1_FILES.artifacts));
     return finish({ status: "stopped", stopReason: safeErrorCode({ code: result.stopReason }, "sdr1_cycle_stopped") });
   } finally {
     lock.release();

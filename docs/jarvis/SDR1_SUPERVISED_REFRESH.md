@@ -170,6 +170,15 @@ node jarvis-core\src\cli\bootstrap-gmail-readonly-oauth.js --client-json <deskto
 
 Then add `calendar` and `gmail` to the grant's `allowedSources`.
 
+Done 2026-11-07: consent screen published (In production), both credentials re-issued, grant
+widened to all three sources. Supervised run: Calendar `verified / publication_complete`;
+Gmail stopped cleanly at prepare with `response_too_large` (one Gmail API response above the
+client's 4 MB bound). Because the Gmail source account is credential-instance-bound, the new
+credential started an uninitialized account with the 7-day bootstrap window, and one message
+in that window is oversized. SDR-1 does not change the Gmail acquisition contract; as the
+last source, Gmail failing does not block Moodle or Calendar. Open item for Main HQ: how an
+oversized message should be represented (explicit partial coverage vs. fail-closed).
+
 ## Known limitations
 
 - **Open architectural issue (Main HQ):** a Moodle failure *inside* the cycle (after the

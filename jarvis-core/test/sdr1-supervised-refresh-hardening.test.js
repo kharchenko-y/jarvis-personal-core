@@ -189,6 +189,36 @@ test("SDR-1 hardening: a completed run that leaves refreshed scopes not fresh is
   assert.equal(sdr1ExitCode(receipt), 0, "warning, not failure");
 });
 
+test("SDR-1 hardening: a verified-clean ordinary stop prunes old staging artifacts; recovery never does", async (t) => {
+  const seed = (fixture) => {
+    const artifacts = path.join(fixture.stateDir, SDR1_FILES.artifacts);
+    fs.mkdirSync(artifacts);
+    for (let index = 0; index < 11; index += 1) {
+      const dir = path.join(artifacts, `gmail-sdr1-old${String(index).padStart(2, "0")}-a`);
+      fs.mkdirSync(dir);
+      const when = new Date((NOW - 100_000 + index) * 1_000);
+      fs.utimesSync(dir, when, when);
+    }
+    return artifacts;
+  };
+  const failing = (status) => async () => ({ operations: { moodle: async () => status } });
+
+  const clean = createFixture(t, "stop-prune");
+  const cleanArtifacts = seed(clean);
+  const stopped = await run(clean, { createOperations: failing({ status: "failed" }) });
+  assert.equal(stopped.receipt.status, "stopped");
+  assert.equal(stopped.receipt.postRunCheck.ok, true);
+  assert.equal(fs.readdirSync(cleanArtifacts).length, 8);
+
+  const broken = createFixture(t, "recovery-keep");
+  const brokenArtifacts = seed(broken);
+  const recovery = await run(broken, {
+    createOperations: failing({ status: "verified_in_place", nextReplayDigest: "f".repeat(64) }),
+  });
+  assert.equal(recovery.receipt.status, "recovery_required");
+  assert.equal(fs.readdirSync(brokenArtifacts).length, 11, "recovery evidence is never pruned");
+});
+
 // ------------------------------------------------------------------ warnings and locks
 
 test("SDR-1 hardening: grant nearing expiry is warned in the receipt", async (t) => {
