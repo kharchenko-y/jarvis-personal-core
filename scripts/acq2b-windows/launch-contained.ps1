@@ -88,6 +88,9 @@ public static class JarvisAcq2bJob {
   public static extern bool TerminateJobObject(IntPtr job, uint exitCode);
   [DllImport("kernel32.dll",SetLastError=true)]
   [return: MarshalAs(UnmanagedType.Bool)]
+  public static extern bool TerminateProcess(IntPtr process, uint exitCode);
+  [DllImport("kernel32.dll",SetLastError=true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
   public static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
   [DllImport("kernel32.dll",SetLastError=true)]
   [return: MarshalAs(UnmanagedType.Bool)]
@@ -105,11 +108,18 @@ $entrypoint = if ($proof) { $descendant } else { $worker }
 if (-not (Test-Path -LiteralPath $entrypoint -PathType Leaf)) { throw 'acq2b_entrypoint_missing' }
 if ($entrypoint.Contains('"') -or $node.Contains('"')) { throw 'acq2b_path_invalid' }
 
-$timeoutMs = 120000
+# Worker budget for the wait below, counted only from ResumeThread. The task's
+# OS ExecutionTimeLimit (PT2M) counts from task start. The default and the
+# maximum override (also reachable in the scheduled branch through an inherited
+# ACQ2B_SYNTH_TIMEOUT_MS) stay at 90 s, an arithmetic 30 s reserve for launch
+# before ResumeThread and teardown after TerminateJobObject. Neither duration
+# has been measured, so this does not establish which mechanism ends a hung
+# worker first.
+$timeoutMs = 90000
 if ($env:ACQ2B_SYNTH_TIMEOUT_MS) {
     if ($env:ACQ2B_SYNTH_TIMEOUT_MS -notmatch '^[0-9]{1,6}$') { throw 'acq2b_timeout_invalid' }
     $timeoutMs = [int]$env:ACQ2B_SYNTH_TIMEOUT_MS
-    if ($timeoutMs -lt 1000 -or $timeoutMs -gt 120000) { throw 'acq2b_timeout_invalid' }
+    if ($timeoutMs -lt 1000 -or $timeoutMs -gt 90000) { throw 'acq2b_timeout_invalid' }
 }
 
 $job = [JarvisAcq2bJob]::CreateJobObjectW([IntPtr]::Zero, $null)
@@ -158,6 +168,12 @@ try {
     $process = $info.process
     $thread = $info.thread
     if (-not [JarvisAcq2bJob]::AssignProcessToJobObject($job, $process)) {
+        # The child is still suspended and Job cleanup does not own it.
+        [void][JarvisAcq2bJob]::TerminateProcess($process, 1)
+        # A failed termination call can mean the child already exited. Check the handle.
+        if ([JarvisAcq2bJob]::WaitForSingleObject($process, 5000) -ne 0) {
+            throw 'acq2b_unassigned_child_cleanup_unconfirmed'
+        }
         throw 'acq2b_job_assignment_failed'
     }
     if ([JarvisAcq2bJob]::ResumeThread($thread) -eq [uint32]::MaxValue) {

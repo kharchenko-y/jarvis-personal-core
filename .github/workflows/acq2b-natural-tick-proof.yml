@@ -1,0 +1,32 @@
+name: ACQ-2B natural Windows tick proof
+
+on:
+  push:
+    branches:
+      - codex/acq2b-natural-tick-proof
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: github.event.created == true && github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      JARVIS_OPERATION_MODE: halt
+      JARVIS_ALLOW_NETWORK: "false"
+    steps:
+      - name: Checkout without push credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      - name: Observe one natural tick
+        shell: powershell
+        run: .\scripts\acq2b-windows\run-hosted-natural-tick-proof.ps1

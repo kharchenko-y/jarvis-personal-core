@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +20,11 @@ import { runAcq2bSyntheticWorker, ACQ2B_STANDALONE_RECEIPT_LIMIT } from "../src/
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const launcher = path.join(repoRoot, "scripts/acq2b-windows/launch-contained.ps1");
 const manager = path.join(repoRoot, "scripts/acq2b-windows/manage-synthetic-task.ps1");
+const hostedWindowsSchedulerSkip = process.platform === "win32"
+  && process.env.GITHUB_ACTIONS === "true"
+  && process.env.RUNNER_ENVIRONMENT === "github-hosted"
+  ? false
+  : "requires a GitHub-hosted Windows runner";
 const syntheticEnv = {
   ...process.env,
   JARVIS_OPERATION_MODE: "halt",
@@ -77,7 +83,8 @@ function lifecycleStderrEvidence(captured) {
     "acq2b_job_create_failed", "acq2b_job_handle_inherit_invalid",
     "acq2b_job_limit_structure_invalid", "acq2b_job_limit_failed",
     "acq2b_job_limit_unverified", "acq2b_child_create_failed",
-    "acq2b_job_assignment_failed", "acq2b_child_resume_failed",
+    "acq2b_job_assignment_failed", "acq2b_unassigned_child_cleanup_unconfirmed",
+    "acq2b_child_resume_failed",
     "acq2b_runtime_timeout", "acq2b_wait_failed",
     "acq2b_child_exit_unknown", "acq2b_worker_failed",
   ];
@@ -157,6 +164,20 @@ function runWorker(dir, mode, more = []) {
     argv: ["--fixture-root", dir, "--mode", mode, ...more],
   });
 }
+
+test("Windows job: assignment refusal cleans up the suspended child by its handle",
+  { skip: process.platform !== "win32" }, () => {
+    const fixture = path.join(repoRoot, "jarvis-core/test/fixtures/acq2b-assignment-failure.ps1");
+    const result = runPowerShell(fixture, ["-Launcher", launcher]);
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    const trace = "created_suspended,assignment_refused,terminate_child,wait_child,close_3,close_2,close_1";
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+      "acq2b_job_assignment_failed|" + trace,
+      "acq2b_job_assignment_failed|" + trace,
+      "acq2b_unassigned_child_cleanup_unconfirmed|" + trace,
+    ]);
+  });
 
 test("task definition is deterministic, fixed, current-user interactive and IgnoreNew", () => {
   const user = "LOCAL\\SyntheticUser";
@@ -405,6 +426,22 @@ test("B3: active-worker marker covers the complete admitted synthetic execution"
   }finally{if(child.exitCode===null)child.kill();}
 });
 
+function waitForWindowsProofExit(proc) {
+  if (proc.exitCode !== null || proc.signalCode !== null) {
+    return Promise.resolve([proc.exitCode, proc.signalCode]);
+  }
+  return once(proc, "exit");
+}
+
+test("Windows job exit wait returns already-recorded exit code or signal", async () => {
+  for (const [exitCode, signalCode] of [[7, null], [null, "SIGTERM"]]) {
+    const proc = Object.assign(new EventEmitter(), { exitCode, signalCode });
+    const exited = waitForWindowsProofExit(proc);
+    assert.equal(proc.listenerCount("exit"), 0, "an already-exited child will not emit exit again");
+    assert.deepEqual(await exited, [exitCode, signalCode]);
+  }
+});
+
 test("Windows job: ordinary parent exit kills surviving synthetic descendants",
   {skip:process.platform!=="win32"}, async(t)=>{
     const dir=temp(t);
@@ -416,7 +453,7 @@ test("Windows job: ordinary parent exit kills surviving synthetic descendants",
     });
     try {
       await waitForLifecycleReadiness(proc,dir,["grandchild.heartbeat"],spawnedAt);
-      await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
+      await waitForWindowsProofExit(proc);
       const file=path.join(dir,"grandchild.heartbeat");
       const before=fs.readFileSync(file,"utf8");
       await new Promise(r=>setTimeout(r,550));
@@ -438,11 +475,7 @@ test("Windows job: forcibly terminating launcher stops both child and grandchild
     assert.equal(kill.status,0,kill.stderr);
     // taskkill may return before the process-exit notification is delivered.
     // Judge containment only after the exact launcher parent has really exited.
-    await new Promise((resolve,reject)=>{
-      if (proc.exitCode!==null) return resolve();
-      proc.once("exit",resolve);
-      proc.once("error",reject);
-    });
+    await waitForWindowsProofExit(proc);
     // Kernel Job teardown may be observed slightly after taskkill's process-exit
     // notification. Allow a bounded 1.5s termination window, then require
     // zero continuing writes over another 750ms for BOTH real descendants.
@@ -464,17 +497,78 @@ test("Windows job: timeout terminates real child and grandchild heartbeats",
   });
   try{
     await waitUntil(()=>fs.existsSync(path.join(dir,"grandchild.heartbeat")));
-    await new Promise((resolve,reject)=>{proc.once("exit",resolve);proc.once("error",reject);});
+    await waitForWindowsProofExit(proc);
     const file=path.join(dir,"grandchild.heartbeat");
     const before=fs.readFileSync(file,"utf8");
     await new Promise(r=>setTimeout(r,550));
     assert.equal(fs.readFileSync(file,"utf8"),before);
   } finally {if(proc.exitCode===null)proc.kill();}
 });
+
+function assertB3RunningRefusal(stderr) {
+  const ids = [...stderr.matchAll(/^[ \t]*\+[ \t]*FullyQualifiedErrorId[ \t]*:[ \t]*(\S+)[ \t]*\r?$/gm)];
+  assert.ok(ids.length === 1 && ids[0][1] === "acq2b_task_running",
+    "B3 Remove did not return the exact Running error ID");
+
+  // The error message and source excerpt delimit the position. PowerShell can
+  // wrap it, omit "At", and localize the label before the column number.
+  const position = /^acq2b_task_running[ \t]*\r?\n([\s\S]+?)\r?\n\+ /m.exec(stderr)?.[1];
+  const location = /^(?:At )?(.+):([1-9]\d*) [^\s:]+:[1-9]\d*[ \t]*$/
+    .exec(position?.replace(/\r?\n/g, "") ?? "");
+  assert.ok(location && path.isAbsolute(location[1]) && path.relative(manager, location[1]) === "",
+    "B3 Running refusal has no position in the synthetic manager");
+
+  const source = fs.readFileSync(manager, "utf8").split(/\r?\n/);
+  const guard = source[Number(location[2]) - 1]?.trim();
+  assert.ok(guard === "if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }",
+    "B3 Running refusal did not originate at the manager's Running guard");
+}
+
+test("B3 Running refusal recognizes the current manager guards", () => {
+  const source = fs.readFileSync(manager, "utf8").split(/\r?\n/);
+  const guardLines = source.flatMap((line, index) =>
+    line.includes("throw 'acq2b_task_running'") ? [index + 1] : []);
+  assert.equal(guardLines.length, 2);
+  for (const line of guardLines) {
+    const wrapped = manager.replace("manage-synthetic-task.ps1", "manage-synt\r\nhetic-task.ps1");
+    for (const reportedPath of [manager, wrapped]) {
+      assertB3RunningRefusal(
+        `acq2b_task_running\r\nAt ${reportedPath}:${line} char:42\r\n` +
+        "+ if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }\r\n" +
+        "    + FullyQualifiedErrorId : acq2b_task_running\r\n"
+      );
+    }
+  }
+});
+
+test("B3 Running refusal accepts a localized Windows PowerShell source position", () => {
+  const source = fs.readFileSync(manager, "utf8").split(/\r?\n/);
+  const line = source.findIndex(text => text.includes("throw 'acq2b_task_running'")) + 1;
+  const wrapped = manager.replace("manage-synthetic-task.ps1", "manage-synt\r\nhetic-task.ps1");
+  const stderr = "acq2b_task_running\r\n" +
+    wrapped + ":" + line + " \u0437\u043d\u0430\u043a:42\r\n" +
+    "+ ... if ([string]$live.State -eq 'Running') { throw 'acq2b_task_running' }\r\n" +
+    "    + FullyQualifiedErrorId : acq2b_task_running\r\n";
+  assertB3RunningRefusal(stderr);
+});
+
+test("B3 Running refusal rejects misleading error IDs, paths and source positions", () => {
+  const source = fs.readFileSync(manager, "utf8").split(/\r?\n/);
+  const line = source.findIndex(text => text.includes("throw 'acq2b_task_running'")) + 1;
+  const record = (script, reportedLine, id) =>
+    `acq2b_task_running\nAt ${script}:${reportedLine} char:42\n+ synthetic excerpt\n` +
+    `    + FullyQualifiedErrorId : ${id}\n`;
+  assert.throws(() => assertB3RunningRefusal(record(manager, line, "acq2b_task_running_other")),
+    /exact Running error ID/);
+  const unrelated = path.join(path.dirname(manager), "unrelated", path.basename(manager));
+  assert.throws(() => assertB3RunningRefusal(record(unrelated, line, "acq2b_task_running")),
+    /no position in the synthetic manager/);
+  assert.throws(() => assertB3RunningRefusal(record(manager, line + 1, "acq2b_task_running")),
+    /did not originate at the manager's Running guard/);
+});
+
 test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
-  // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
-  if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
+  {skip:hostedWindowsSchedulerSkip},async(t)=>{
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
   let installed=false;
   let primaryError=null;
@@ -610,11 +704,10 @@ test("Windows synthetic task install inspect idempotent update remove never affe
           assert.notEqual(denied.status,null,"B3 Remove subprocess timed out: "+denied.stderr);
           assert.notEqual(denied.status,0,"Remove unregistered an active synthetic worker");
           if(/acq2b_task_running/.test(denied.stderr)){
-            // The exact manager guard at line 759/763 attests Running at the
+            // The exact manager guard attests Running at the
             // Remove decision, but does not identify the originating PID.
             // This is a typed, non-passing collision; NOT fixture-liveness proof.
-            assert.match(denied.stderr,/FullyQualifiedErrorId\s*:\s*acq2b_task_running/);
-            assert.match(denied.stderr,/manage-synthetic-task\.ps1:(759|763)/);
+            assertB3RunningRefusal(denied.stderr);
             b3Collision="manager_attested_os_running";
           }else{
             assert.match(denied.stderr,/FullyQualifiedErrorId\s*:\s*acq2b_fixture_unexpected_entry/,
@@ -1293,8 +1386,7 @@ test("B4-F forensic envelope is fixed, enum-clamped, secret-free, and bounded",t
 });
 
 test("B4: queued and late manual wakes cannot enter an atomically retired Windows fixture",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
-  if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
+  {skip:hostedWindowsSchedulerSkip},async(t)=>{
   const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
   const retired=fixture+".retiring";
   const worker=path.join(repoRoot,"jarvis-core/src/cli/scheduled-acquisition-windows-worker.js");

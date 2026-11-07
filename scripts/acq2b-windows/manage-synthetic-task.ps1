@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Install','Inspect','InspectDisabledRecovery','InspectDisabledLegacy','MigrateDisabledHeadless','Update','Remove')]
+    [ValidateSet('Install','Inspect','InspectForObservation','InspectDisabledRecovery','InspectDisabledLegacy','MigrateDisabledHeadless','Update','Remove')]
     [string]$Mode,
     [ValidateRange(1,60)]
     [int]$IntervalMinutes = 5,
@@ -11,6 +11,12 @@ param(
 # ACQ-2B ONLY. NEVER manage any existing production Scheduled Task.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if ($Mode -eq 'InspectForObservation' -and
+    ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $IntervalMinutes -ne 5 -or $ExpectedCurrentIntervalMinutes -ne 0 -or $ExpectedTaskXmlSha256 -ne '')) {
+    throw 'acq2b_observation_pin_not_admitted'
+}
 
 $taskName = 'Jarvis ACQ2B Synthetic Lifecycle'
 $description = 'Jarvis ACQ2B provider-free synthetic lifecycle v1; no production acquisition'
@@ -168,6 +174,38 @@ function Assert-SafeTask($task, [int]$expectedIntervalMinutes, [bool]$expectDisa
         throw 'acq2b_task_disabled'
     }
 }
+function Get-ExactTaskXml {
+    $xml = Export-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$xml)) { throw 'acq2b_task_xml_unavailable' }
+    return [string]$xml
+}
+function Get-XmlDigest([string]$xml) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Get-Acq2bObservationPin {
+    # Bracket the existing definition verifier with exact XML digests. A
+    # change between reads leaves the observation unadmitted.
+    $beforePin = Get-XmlDigest (Get-ExactTaskXml)
+    $task = Get-ExactTask
+    Assert-SafeTask $task 5
+    if ([string]$task.State -cne 'Ready') { throw 'acq2b_observation_task_not_ready' }
+    $afterPin = Get-XmlDigest (Get-ExactTaskXml)
+    if ($beforePin -cne $afterPin) { throw 'acq2b_observation_task_xml_changed' }
+    return [ordered]@{
+        version = 'acq2b-observation-pin-v1'
+        status = 'verified'
+        taskXmlSha256 = $beforePin
+        configuredIntervalMinutes = 5
+    }
+}
+
+if ($Mode -eq 'InspectForObservation') {
+    Get-Acq2bObservationPin | ConvertTo-Json -Compress
+    return
+}
+
 function New-ClosedTask {
     Assert-WshPolicyAvailable
     $action = New-ScheduledTaskAction -Execute $wscript -Argument $actionArguments -WorkingDirectory $repoRoot
@@ -585,16 +623,6 @@ function Wait-CiTeardownBarrier([string]$stage) {
     throw 'acq2b_ci_teardown_barrier_timeout'
 }
 
-function Get-ExactTaskXml {
-    $xml = Export-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
-    if ([string]::IsNullOrWhiteSpace([string]$xml)) { throw 'acq2b_task_xml_unavailable' }
-    return [string]$xml
-}
-function Get-XmlDigest([string]$xml) {
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml)))).Replace('-','').ToLowerInvariant() }
-    finally { $sha.Dispose() }
-}
 function Get-JournalDigest {
     $file = Join-Path $syntheticRoot 'scheduler-journal.json'
     Assert-PlainFile $file 1048576
