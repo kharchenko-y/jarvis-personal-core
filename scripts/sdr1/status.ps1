@@ -34,10 +34,17 @@ if (Test-Path $latest) {
   Line "Last run (UTC)" $r.startedAtUtc
   Line "Last status" ("{0}{1}" -f $r.status, $(if ($r.stopReason) { " ($($r.stopReason))" } else { "" }))
   if ($r.warnings -and $r.warnings.Count) { Line "Warnings" ($r.warnings -join ", ") }
+  if ($r.excludedSources -and $r.excludedSources.Count) { Line "Skipped sources" (($r.excludedSources | ForEach-Object { "$($_.source) ($($_.reason))" }) -join ", ") }
   if ($r.outcomes) { Line "Outcomes" (($r.outcomes | ForEach-Object { "$($_.source)=$($_.status)" }) -join " ") }
-  if ($r.freshnessAfter -and $r.freshnessAfter.moodle -ne "not_granted" -and $r.freshnessAfter.moodle) {
-    $states = $r.freshnessAfter.moodle.PSObject.Properties | ForEach-Object { $_.Value } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
-    Line "Moodle after run" ($states -join " ")
+  if ($r.freshnessAfter) {
+    if ($r.freshnessAfter.moodle -and $r.freshnessAfter.moodle -ne "not_granted") {
+      $states = $r.freshnessAfter.moodle.PSObject.Properties | ForEach-Object { $_.Value } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
+      Line "Moodle after run" ($states -join " ")
+    }
+    if ($r.freshnessAfter.calendar -and $r.freshnessAfter.calendar -ne "not_granted") {
+      Line "Calendar after run" ("registry={0} occurrences={1}" -f $r.freshnessAfter.calendar.registry, $r.freshnessAfter.calendar.occurrences)
+    }
+    if ($r.freshnessAfter.gmail -and $r.freshnessAfter.gmail -ne "not_granted") { Line "Gmail after run" $r.freshnessAfter.gmail }
   }
 } else { Line "Last run" "none yet" }
 

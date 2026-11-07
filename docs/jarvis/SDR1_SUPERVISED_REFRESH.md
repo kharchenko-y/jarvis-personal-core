@@ -23,7 +23,7 @@ It is **not** `run-acq1-live-two-cycle-proof.js` and never invokes it.
 | --- | --- |
 | `jarvis-core/src/academic/sdr1-supervised-refresh.js` | grant, guards, World State checks, Moodle preflight, receipts |
 | `jarvis-core/src/cli/run-sdr1-supervised-refresh.js` | live wiring (same bindings as ACQ-1) |
-| `scripts/sdr1/run-sdr1-refresh.cmd` | task wrapper; sets read_only/network for its own process only |
+| `scripts/sdr1/run-sdr1-refresh.cmd` | task wrapper; sets read_only/network for its own process only; optional 3rd argument: Calendar/Gmail credentials directory (read in place) |
 | `scripts/sdr1/register-sdr1-refresh-task.ps1` | preview by default; `-Register` creates the task |
 | `scripts/sdr1/set-moodle-token.ps1` | owner-run; hidden input, verifies the token works before saving |
 | `scripts/sdr1/status.ps1` | read-only owner status: last receipt, guards, grant, task, residue |
@@ -74,14 +74,29 @@ In this order:
    - any other ownership/barrier evidence, or malformed evidence →
      `world_state_ownership_residue`, recovery latch set. Residue is never removed
      automatically.
-7. Only when something is due, a Moodle preflight **before** World State ownership is taken
-   (one read-only site-info call, no retries):
+7. Per-source credentials and preflight **before** World State ownership is taken. A source
+   whose local credential cannot be loaded, or whose preflight fails, is **excluded alone**
+   (`excludedSources` in the receipt, warning `source_excluded`, exit code 2); the remaining
+   granted sources still refresh. If excluding leaves nothing to refresh although something
+   was due, the run is `stopped` with the exclusion reason (never reported as an all-fresh
+   no-op). Excluded sources keep their last-known state, which the freshness policy reports
+   as stale/expired on its own. Rationale: the coordinator stops the whole cycle at the
+   first failing source, so without exclusion a broken Calendar credential would also stop
+   Gmail.
+
+   Moodle preflight (one read-only site-info call, no retries):
    - credential accepted (`moodle_credential_invalid` otherwise);
    - credential belongs to the configured site host (`moodle_site_mismatch`);
    - every wsfunction the due Moodle sources need is enabled (`moodle_function_unavailable`);
    - same Moodle user as on the first successful preflight (`moodle_identity_changed`).
      The pin `moodle-identity.json` stores only a hash of host + user id; delete it only
      when intentionally switching accounts.
+   Calendar preflight: one OAuth access-token exchange, no Calendar data read
+   (`calendar_credential_invalid` / `calendar_preflight_<code>`).
+
+   Gmail has no parent-process preflight: its credentials stay inside the sanitized Gmail
+   child processes (existing ACQ-1 boundary), and Gmail is the last source, so a Gmail
+   failure in `prepare` is an ordinary clean stop (staged on a copy, production untouched).
 8. One cycle, coordinator retry count 0, no SDR-1 retries.
 9. Post-run verification after `completed`, `no_op` **and** ordinary `stopped`: ownership
    fully released and replay matched, otherwise recovery latch
@@ -129,6 +144,31 @@ nothing is pruned.
 3. Remove only `<db>.acq-access/owner.json` and `publication.json`, then verify the World
    State is unowned and replay matches.
 4. Fix the cause (e.g. re-run `set-moodle-token.ps1`), then delete `RECOVERY_REQUIRED`.
+
+## Google re-authorization (Calendar, Gmail)
+
+First three-source live run (2026-11-07): Calendar excluded at preflight
+(`calendar_credential_invalid`), Gmail stopped cleanly at prepare
+(`authentication_required`); no residue, post-run check passed. The grant was returned to
+Moodle-only until the owner re-authorizes.
+
+Recurring expiry history (2026-09-23, before 2026-10-01, 2026-11-07) is consistent with a
+Google OAuth consent screen in **Testing** publishing status, where Google expires refresh
+tokens after 7 days. Unattended refresh needs the app switched to **In production**
+(Google Cloud Console → OAuth consent screen → Publish app); an unverified personal app
+then shows a warning at consent but its refresh tokens no longer expire weekly. This is an
+owner decision and is not verified by SDR-1.
+
+Owner-run re-authorization (interactive browser consent; writes the credential env files
+in place; agents never open them):
+
+```powershell
+cd $env:USERPROFILE\Downloads\Jarvis-Phase1\Jarvis_Phase1_Checkpoint
+node jarvis-core\src\cli\bootstrap-google-calendar-oauth.js --client-json <desktop-client.json> --out-env data\credentials\google-calendar.env
+node jarvis-core\src\cli\bootstrap-gmail-readonly-oauth.js --client-json <desktop-client.json> --out-env data\credentials\gmail-readonly.env
+```
+
+Then add `calendar` and `gmail` to the grant's `allowedSources`.
 
 ## Known limitations
 

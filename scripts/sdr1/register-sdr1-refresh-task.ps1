@@ -5,7 +5,7 @@ Default is a PREVIEW: nothing is created or changed unless -Register is passed.
 The protected task "Jarvis Academic Refresh MCP" is never touched.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\register-sdr1-refresh-task.ps1 `
-    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-Morning 06:00] [-Afternoon 15:00] [-Register]
+    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-Morning 06:00] [-Afternoon 15:00] [-Register]
 
 Task properties:
   - runs only while the owner is logged on (no stored password), limited rights;
@@ -18,6 +18,8 @@ Task properties:
 param(
   [Parameter(Mandatory = $true)][string]$RepoRoot,
   [Parameter(Mandatory = $true)][string]$DbPath,
+  # Directory holding google-calendar.env and gmail-readonly.env (read in place).
+  [string]$CredentialsDir = "",
   [string]$Morning = "06:00",
   [string]$Afternoon = "15:00",
   [string]$TaskName = "Jarvis SDR-1 Academic Refresh",
@@ -39,7 +41,13 @@ $cli = Join-Path $RepoRoot "jarvis-core\src\cli\run-sdr1-supervised-refresh.js"
 foreach ($p in @($wrapper, $cli)) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing $p" } }
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 
-$argument = '/d /c ""' + $wrapper + '" "' + $node + '" "' + $DbPath + '""'
+$argument = '/d /c ""' + $wrapper + '" "' + $node + '" "' + $DbPath + '"'
+if ($CredentialsDir) {
+  if (-not (Test-Path -LiteralPath $CredentialsDir -PathType Container)) { throw "CredentialsDir does not exist." }
+  $CredentialsDir = (Resolve-Path -LiteralPath $CredentialsDir).Path.TrimEnd('\')
+  $argument += ' "' + $CredentialsDir + '"'
+}
+$argument += '"'
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument -WorkingDirectory $RepoRoot
 $triggers = @(
   (New-ScheduledTaskTrigger -Daily -At $Morning),

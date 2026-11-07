@@ -71,9 +71,9 @@ function baseRun(fixture, calls, overrides = {}) {
     dbPath: fixture.dbPath,
     nowUnix: () => NOW,
     publicationMaxWaitMs: 0,
-    resolveAccounts: async () => {
+    resolveAccount: async (source) => {
       calls.accounts += 1;
-      return { moodle: "emokymai.vu.lt" };
+      return source === "moodle" ? "emokymai.vu.lt" : "default";
     },
     createOperations: async () => {
       calls.operations += 1;
@@ -309,7 +309,7 @@ test("SDR-1 morning run executes one canonical cycle for the granted source only
 test("SDR-1 receipt carries no accounts, digests, paths or provider content", async (t) => {
   const fixture = createFixture(t, { label: "privacy" });
   const receipt = await runSdr1SupervisedRefresh(baseRun(fixture, counters(), {
-    resolveAccounts: async () => ({ moodle: "private-account.example" }),
+    resolveAccount: async () => "private-account.example",
   }));
   const text = fs.readFileSync(path.join(fixture.stateDir, SDR1_FILES.latestReceipt), "utf8");
   assert.equal(receipt.status, "completed");
@@ -374,12 +374,12 @@ test("SDR-1 credential preflight failure stops before World State ownership or o
   const calls = counters();
   let preflightPlan = null;
   const receipt = await runSdr1SupervisedRefresh(baseRun(fixture, calls, {
-    preflight: async ({ plan }) => {
+    preflights: { moodle: async ({ plan }) => {
       preflightPlan = plan;
       const error = new Error("token=abc rejected");
       error.code = "moodle_credential_invalid";
       throw error;
-    },
+    } },
   }));
   assert.equal(preflightPlan.sources[0].decision, "refresh");
   assert.equal(receipt.status, "stopped");
@@ -397,7 +397,7 @@ test("SDR-1 preflight is skipped when nothing is due", async (t) => {
   const fixture = createFixture(t, { label: "preflight-noop" });
   let preflightCalls = 0;
   const receipt = await runSdr1SupervisedRefresh(baseRun(fixture, counters(), {
-    preflight: async () => { preflightCalls += 1; },
+    preflights: { moodle: async () => { preflightCalls += 1; } },
     buildPlan: ({ dbPath }) => ({
       initialReplayDigest: verifyReplay(dbPath).actualDigest,
       evidence: {
@@ -461,7 +461,7 @@ test("SDR-1 recovery-required cycle sets the latch and the next run is blocked",
 test("SDR-1 account resolution or operation factory failure stops before the coordinator", async (t) => {
   const fixture = createFixture(t, { label: "factory" });
   const accountFail = await runSdr1SupervisedRefresh(baseRun(fixture, counters(), {
-    resolveAccounts: async () => {
+    resolveAccount: async () => {
       const error = new Error("Could not read C:/secret/path token=abc");
       error.code = "sdr1_moodle_env_unavailable";
       throw error;

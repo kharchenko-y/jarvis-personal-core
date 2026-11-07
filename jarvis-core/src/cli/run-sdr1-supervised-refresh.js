@@ -22,8 +22,10 @@ import {
   loadGoogleCalendarEnvFile,
   resolveGoogleCalendarConnectionId,
 } from "../connectors/google-calendar-runtime.js";
+import { createGoogleOAuthAccessTokenProviderFromEnv } from "../connectors/google-oauth-token-provider.js";
 import {
   SDR1_VERSION,
+  createCalendarPreflight,
   createMoodlePreflight,
   loadMoodleTokenFromEnvFile,
   runSdr1SupervisedRefresh,
@@ -71,45 +73,55 @@ try {
     dbPath: config.dbPath,
     publicationMaxWaitMs: args.publicationMaxWaitMs,
     // Credential files are read only after the kill switch, recovery latch,
-    // grant and single-flight checks passed, and only for granted sources.
-    resolveAccounts: async ({ allowedSources }) => {
-      const accounts = {};
-      if (allowedSources.includes("moodle")) {
+    // grant, single-flight and World State checks passed, only for granted
+    // sources, one source at a time (a broken source is excluded alone).
+    resolveAccount: async (source) => {
+      if (source === "moodle") {
         credentials.moodleToken = loadMoodleTokenFromEnvFile(path.resolve(args.moodleEnvFile));
-        accounts.moodle = new URL(config.moodleBaseUrl).host;
+        return new URL(config.moodleBaseUrl).host;
       }
-      if (allowedSources.includes("calendar")) {
+      if (source === "calendar") {
         const calendarCredentialEnv = loadGoogleCalendarEnvFile(path.resolve(args.calendarEnvFile));
         credentials.calendarEnv = Object.freeze({ ...process.env, ...calendarCredentialEnv });
-        accounts.calendar = resolveGoogleCalendarConnectionId(credentials.calendarEnv);
+        return resolveGoogleCalendarConnectionId(credentials.calendarEnv);
       }
-      if (allowedSources.includes("gmail")) {
-        credentials.gmailEnvFile = path.resolve(args.gmailEnvFile);
+      if (source === "gmail") {
+        const envFile = path.resolve(args.gmailEnvFile);
         const identity = runChildJson({
           cliPath: gmailAccountResolverCli,
-          childArgs: ["--env", credentials.gmailEnvFile],
+          childArgs: ["--env", envFile],
           env: sanitizedGmailStageChildEnv(process.env, { live: false }),
           phase: "gmail_account_resolver",
         });
         if (identity?.status !== "resolved" || typeof identity.sourceAccount !== "string") {
           throw errorWithCode("Gmail source account could not be resolved", "gmail_account_resolution_failed");
         }
+        credentials.gmailEnvFile = envFile;
         credentials.gmailAccount = identity.sourceAccount;
-        accounts.gmail = identity.sourceAccount;
+        return identity.sourceAccount;
       }
-      return accounts;
+      throw errorWithCode("Unknown SDR-1 source", "sdr1_unknown_source");
     },
-    // One read-only site-info call before World State ownership: credential
-    // accepted, expected site, required functions enabled, same pinned user.
-    preflight: async (input) => createMoodlePreflight({
-      getSiteInfo: () => new MoodleClient({
-        baseUrl: config.moodleBaseUrl,
-        token: credentials.moodleToken,
-        maxRetries: 0,
-      }).getSiteInfo(),
-      expectedHost: new URL(config.moodleBaseUrl).host,
-      stateDir,
-    })(input),
+    preflights: {
+      // One read-only site-info call: credential accepted, expected site,
+      // required functions enabled, same pinned user.
+      moodle: async (input) => createMoodlePreflight({
+        getSiteInfo: () => new MoodleClient({
+          baseUrl: config.moodleBaseUrl,
+          token: credentials.moodleToken,
+          maxRetries: 0,
+        }).getSiteInfo(),
+        expectedHost: new URL(config.moodleBaseUrl).host,
+        stateDir,
+      })(input),
+      // One OAuth token exchange; no Calendar data is read. Gmail has no
+      // parent-process preflight: its credentials stay inside the sanitized
+      // Gmail child processes, and as the last source a Gmail failure cannot
+      // block another source.
+      calendar: async (input) => createCalendarPreflight({
+        getAccessToken: () => createGoogleOAuthAccessTokenProviderFromEnv(credentials.calendarEnv, { maxRetries: 0 })(),
+      })(input),
+    },
     createOperations: async ({ plan, artifactRoot }) => createLiveOperations({
       plan,
       artifactRoot,

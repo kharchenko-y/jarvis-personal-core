@@ -62,9 +62,9 @@ function run(fixture, overrides = {}) {
     dbPath: fixture.dbPath,
     nowUnix: () => NOW,
     publicationMaxWaitMs: 0,
-    resolveAccounts: async () => {
+    resolveAccount: async (source) => {
       calls.accounts += 1;
-      return { moodle: "emokymai.vu.lt" };
+      return source === "moodle" ? "emokymai.vu.lt" : "default";
     },
     createOperations: async () => {
       calls.operations += 1;
@@ -281,6 +281,7 @@ test("SDR-1 hardening: Moodle preflight maps provider errors to bounded codes an
     ["network_error", "moodle_preflight_network_error"],
     ["timeout", "moodle_preflight_timeout"],
     ["Weird Code!", "moodle_preflight_failed"],
+    ["", "moodle_preflight_failed"],
   ]) {
     await assert.rejects(failing(code)({ plan: moodlePlan() }), (error) => {
       assert.equal(error.code, expected);

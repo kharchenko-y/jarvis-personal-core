@@ -206,7 +206,7 @@ export async function runSdr1SupervisedRefresh({
   stateDir,
   grantPath,
   dbPath,
-  resolveAccounts,
+  resolveAccount,
   createOperations,
   nowUnix = () => Math.floor(Date.now() / 1_000),
   createRunId = () => "sdr1-" + randomUUID(),
@@ -214,14 +214,16 @@ export async function runSdr1SupervisedRefresh({
   pid = process.pid,
   publicationMaxWaitMs = 5_000,
   buildPlan = buildCurrentAcademicAcquisitionPlan,
-  preflight = async () => {},
+  preflights = {},
 } = {}) {
   const root = requireAbsoluteDirectory(stateDir, "stateDir");
   const grantFile = requireAbsolutePath(grantPath, "grantPath");
   const databasePath = requireAbsolutePath(dbPath, "dbPath");
-  if (typeof resolveAccounts !== "function" || typeof createOperations !== "function"
+  if (typeof resolveAccount !== "function" || typeof createOperations !== "function"
     || typeof nowUnix !== "function" || typeof createRunId !== "function"
-    || typeof isProcessAlive !== "function" || typeof buildPlan !== "function" || typeof preflight !== "function") {
+    || typeof isProcessAlive !== "function" || typeof buildPlan !== "function"
+    || preflights === null || typeof preflights !== "object"
+    || Object.values(preflights).some((check) => typeof check !== "function")) {
     throw new Sdr1RefreshError("SDR-1 run dependencies are invalid", "sdr1_invalid_configuration");
   }
   const runId = createRunId();
@@ -285,12 +287,32 @@ export async function runSdr1SupervisedRefresh({
       return finish({ status: "recovery_required", stopReason: "world_state_ownership_residue" });
     }
 
-    let accounts;
-    try {
-      accounts = await resolveAccounts(Object.freeze({ allowedSources: grant.allowedSources }));
-      accounts = normalizeAccounts(accounts, grant.allowedSources);
-    } catch (error) {
-      return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_account_resolution_failed") });
+    // Per-source account resolution: a source whose local credential cannot
+    // be loaded is excluded (never contacted) while other granted sources
+    // still refresh. Excluded sources keep their last-known state, which the
+    // canonical freshness policy reports as stale/expired on its own.
+    const excluded = [];
+    const accounts = {};
+    for (const source of SDR1_SOURCES) {
+      if (!grant.allowedSources.includes(source)) {
+        accounts[source] = SDR1_NOT_GRANTED_ACCOUNT;
+        continue;
+      }
+      try {
+        const account = await resolveAccount(source);
+        if (typeof account !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(account)) {
+          throw new Sdr1RefreshError("Granted source account is unavailable", `${source}_account_unavailable`);
+        }
+        accounts[source] = account;
+      } catch (error) {
+        accounts[source] = SDR1_NOT_GRANTED_ACCOUNT;
+        excluded.push({ source, phase: "credentials", reason: safeErrorCode(error, `${source}_account_unavailable`) });
+      }
+    }
+    const usable = () => grant.allowedSources.filter((source) => !excluded.some((entry) => entry.source === source));
+    if (usable().length === 0) {
+      receipt.setExcluded(excluded);
+      return finish({ status: "stopped", stopReason: excluded[0]?.reason ?? "sdr1_account_resolution_failed" });
     }
 
     let current;
@@ -303,24 +325,46 @@ export async function runSdr1SupervisedRefresh({
         gmailAccount: accounts.gmail,
         nowUnix: startedAtUnix,
       });
-      plan = restrictPlanToGrant(current, grant.allowedSources);
+      plan = restrictPlanToGrant(current, usable());
     } catch (error) {
+      receipt.setExcluded(excluded);
       return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_planning_failed") });
     }
-    receipt.setPlanning({ current, plan, allowedSources: grant.allowedSources });
+    receipt.setPlanning({ current, plan, allowedSources: grant.allowedSources, excludedSources: excluded.map((entry) => entry.source) });
+
+    // Per-source provider preflight BEFORE World State ownership is taken.
+    // The canonical coordinator turns an in-cycle Moodle failure into
+    // ownership residue (recovery_required) that blocks every World State
+    // reader, and stops the whole cycle at the first failing source, so a
+    // broken source (expired/revoked credential) is excluded here instead.
+    for (const step of plan.sources) {
+      const check = preflights?.[step.source];
+      if (step.decision !== "refresh" || typeof check !== "function") continue;
+      try {
+        await check(Object.freeze({ plan, step }));
+      } catch (error) {
+        excluded.push({ source: step.source, phase: "preflight", reason: safeErrorCode(error, `${step.source}_preflight_failed`) });
+      }
+    }
+    receipt.setExcluded(excluded);
+    if (excluded.some((entry) => entry.phase === "preflight")) {
+      const wasRefreshing = plan.sources.some((step) => step.decision === "refresh");
+      try {
+        plan = restrictPlanToGrant(current, usable());
+      } catch (error) {
+        return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_planning_failed") });
+      }
+      receipt.setPlanning({ current, plan, allowedSources: grant.allowedSources, excludedSources: excluded.map((entry) => entry.source) });
+      if (wasRefreshing && !plan.sources.some((step) => step.decision === "refresh")) {
+        // Nothing left to do only because sources were excluded: this is a
+        // failed refresh, not an "all fresh" no-op.
+        return finish({ status: "stopped", stopReason: excluded.find((entry) => entry.phase === "preflight").reason });
+      }
+    }
+    if (excluded.length > 0) receipt.addWarning("source_excluded");
 
     let bundle = null;
     if (plan.sources.some((step) => step.decision === "refresh")) {
-      // Cheap credential/provider reachability check BEFORE World State
-      // ownership is taken. The canonical coordinator turns any in-cycle
-      // Moodle failure into ownership residue (recovery_required), which
-      // blocks every World State reader, so the most common unattended
-      // failure (expired/revoked credential) must be caught here.
-      try {
-        await preflight(Object.freeze({ plan }));
-      } catch (error) {
-        return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_preflight_failed") });
-      }
       try {
         bundle = await createOperations(Object.freeze({
           runId,
@@ -395,13 +439,16 @@ export async function runSdr1SupervisedRefresh({
 
 export function sdr1ExitCode(receipt) {
   if (!receipt || typeof receipt !== "object") return 1;
+  if (receipt.status === "recovery_required" || receipt.status === "blocked_recovery_required") return 3;
+  // A run that skipped a granted source because its credential/preflight
+  // failed still refreshed the rest, but needs owner attention.
+  if (Array.isArray(receipt.excludedSources) && receipt.excludedSources.length > 0) return 2;
   if (["completed", "no_op", "halted_kill_switch", "skipped_min_interval"].includes(receipt.status)) {
     return 0;
   }
   // Only a genuinely running sibling is benign; an unreadable lock blocks every
   // future run and must surface as a failure, not a silent skip.
   if (receipt.status === "skipped_busy" && receipt.stopReason === "run_already_in_progress") return 0;
-  if (receipt.status === "recovery_required" || receipt.status === "blocked_recovery_required") return 3;
   return 2;
 }
 
@@ -421,6 +468,7 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
     postRunCheck: null,
     telemetry: null,
     warnings: [],
+    excludedSources: [],
   };
   const addWarning = (code) => {
     const safe = safeErrorCode({ code }, "unknown_warning");
@@ -435,11 +483,18 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
         expiresInHours: Math.max(0, Math.floor((grant.expiresAtUnix - startedAtUnix) / 3_600)),
       });
     },
+    setExcluded(list) {
+      state.excludedSources = (list || []).map((entry) => Object.freeze({
+        source: SDR1_SOURCES.includes(entry.source) ? entry.source : "unknown",
+        phase: entry.phase === "credentials" ? "credentials" : "preflight",
+        reason: safeErrorCode({ code: entry.reason }, "unknown"),
+      }));
+    },
     setStaleLockCleared(value) {
       state.staleLockCleared = value === true;
     },
-    setPlanning({ current, plan, allowedSources }) {
-      state.freshnessBefore = summarizeFreshness(current, allowedSources);
+    setPlanning({ current, plan, allowedSources, excludedSources = [] }) {
+      state.freshnessBefore = summarizeFreshness(current, allowedSources, excludedSources);
       state.plan = Object.freeze(plan.sources.map((step) => Object.freeze({
         source: step.source,
         decision: step.decision,
@@ -494,6 +549,7 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
         startedAtUtc: isoUtc(startedAtUnix),
         completedAtUtc: isoUtc(completedAtUnix),
         warnings: Object.freeze([...state.warnings]),
+        excludedSources: Object.freeze([...state.excludedSources]),
         grant: state.grant,
         staleLockCleared: state.staleLockCleared,
         freshnessBefore: state.freshnessBefore,
@@ -517,21 +573,22 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
   });
 }
 
-function summarizeFreshness(current, allowedSources) {
-  const allowed = new Set(allowedSources);
+function summarizeFreshness(current, allowedSources, excludedSources = []) {
+  const excludedSet = new Set(excludedSources);
+  const allowed = new Set(allowedSources.filter((source) => !excludedSet.has(source)));
   const ev = current?.evidence ?? {};
   return Object.freeze({
     moodle: allowed.has("moodle")
       ? Object.freeze(Object.fromEntries(Object.keys(ACADEMIC_FRESHNESS_POLICY.sources)
         .map((key) => [key, safeState(ev.moodle?.[key]?.state)])))
-      : "not_granted",
+      : (excludedSet.has("moodle") ? "excluded" : "not_granted"),
     calendar: allowed.has("calendar")
       ? Object.freeze({
         registry: safeState(ev.calendar?.registry?.state),
         occurrences: safeState(ev.calendar?.occurrences?.state),
       })
-      : "not_granted",
-    gmail: allowed.has("gmail") ? safeState(ev.gmail?.state) : "not_granted",
+      : (excludedSet.has("calendar") ? "excluded" : "not_granted"),
+    gmail: allowed.has("gmail") ? safeState(ev.gmail?.state) : (excludedSet.has("gmail") ? "excluded" : "not_granted"),
   });
 }
 
@@ -698,7 +755,7 @@ export function createMoodlePreflight({ getSiteInfo, expectedHost, stateDir } = 
       if (MOODLE_CREDENTIAL_ERRORS.has(code)) {
         throw new Sdr1RefreshError("Moodle rejected the credential", "moodle_credential_invalid");
       }
-      throw new Sdr1RefreshError("Moodle preflight failed", ERROR_CODE.test("moodle_preflight_" + code)
+      throw new Sdr1RefreshError("Moodle preflight failed", code && ERROR_CODE.test("moodle_preflight_" + code)
         ? ("moodle_preflight_" + code).slice(0, 80)
         : "moodle_preflight_failed");
     }
@@ -752,6 +809,37 @@ export function createMoodlePreflight({ getSiteInfo, expectedHost, stateDir } = 
       identityHash,
       note: "Hash of the Moodle site host and user id this refresh is bound to. Delete only when intentionally switching accounts.",
     });
+  };
+}
+
+// ---------------------------------------------------------------- Calendar preflight
+
+const OAUTH_CREDENTIAL_ERRORS = new Set(["authentication_required", "permission_denied", "token_refresh_failed"]);
+
+// One OAuth access-token exchange (no Calendar API data read). A revoked or
+// expired refresh grant excludes Calendar before ownership is taken, so the
+// cycle does not stop at Calendar and still reaches Gmail.
+export function createCalendarPreflight({ getAccessToken } = {}) {
+  if (typeof getAccessToken !== "function") {
+    throw new Sdr1RefreshError("Calendar preflight configuration is invalid", "sdr1_invalid_configuration");
+  }
+  return async ({ step } = {}) => {
+    if (step && step.decision !== "refresh") return;
+    let token;
+    try {
+      token = await getAccessToken();
+    } catch (error) {
+      const code = typeof error?.code === "string" ? error.code : "";
+      if (OAUTH_CREDENTIAL_ERRORS.has(code)) {
+        throw new Sdr1RefreshError("Calendar credential was rejected", "calendar_credential_invalid");
+      }
+      throw new Sdr1RefreshError("Calendar preflight failed", code && ERROR_CODE.test("calendar_preflight_" + code)
+        ? ("calendar_preflight_" + code).slice(0, 80)
+        : "calendar_preflight_failed");
+    }
+    if (typeof token !== "string" || token.length < 8) {
+      throw new Sdr1RefreshError("Calendar preflight returned no access token", "calendar_credential_invalid");
+    }
   };
 }
 
@@ -871,22 +959,6 @@ function defaultIsProcessAlive(pid) {
 
 // ---------------------------------------------------------------- helpers
 
-function normalizeAccounts(value, allowedSources) {
-  const allowed = new Set(allowedSources);
-  const out = {};
-  for (const source of SDR1_SOURCES) {
-    if (!allowed.has(source)) {
-      out[source] = SDR1_NOT_GRANTED_ACCOUNT;
-      continue;
-    }
-    const account = value?.[source];
-    if (typeof account !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(account)) {
-      throw new Sdr1RefreshError("Granted source account is unavailable", "sdr1_account_resolution_failed");
-    }
-    out[source] = account;
-  }
-  return Object.freeze(out);
-}
 
 function readLastRun(root) {
   try {
