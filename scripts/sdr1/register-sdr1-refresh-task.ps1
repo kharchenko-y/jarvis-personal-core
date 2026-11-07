@@ -1,0 +1,76 @@
+<#
+SDR-1: registers (or previews) the twice-daily supervised read-only refresh task.
+
+Default is a PREVIEW: nothing is created or changed unless -Register is passed.
+The protected task "Jarvis Academic Refresh MCP" is never touched.
+
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\register-sdr1-refresh-task.ps1 `
+    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-Morning 06:00] [-Afternoon 15:00] [-Register]
+
+Task properties:
+  - runs only while the owner is logged on (no stored password), limited rights;
+  - StartWhenAvailable: a run missed during sleep starts after wake;
+  - never wakes the computer; 30 minute execution limit; a second instance is ignored;
+  - no retries (RestartCount 0). SDR-1 itself also enforces single-flight and a
+    minimum interval, so a late "missed" start cannot double-run.
+#>
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)][string]$RepoRoot,
+  [Parameter(Mandatory = $true)][string]$DbPath,
+  [string]$Morning = "06:00",
+  [string]$Afternoon = "15:00",
+  [string]$TaskName = "Jarvis SDR-1 Academic Refresh",
+  [switch]$Register
+)
+$ErrorActionPreference = "Stop"
+
+$protected = "Jarvis Academic Refresh MCP"
+if ($TaskName -ieq $protected -or $TaskName -notmatch '^Jarvis SDR-1 [A-Za-z0-9 ._-]{1,60}$') {
+  throw "Refusing task name '$TaskName' (protected or outside the SDR-1 namespace)."
+}
+foreach ($t in @($Morning, $Afternoon)) {
+  if ($t -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { throw "Time '$t' must be HH:mm." }
+}
+$RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
+if (-not [System.IO.Path]::IsPathRooted($DbPath)) { throw "DbPath must be absolute." }
+$wrapper = Join-Path $RepoRoot "scripts\sdr1\run-sdr1-refresh.cmd"
+$cli = Join-Path $RepoRoot "jarvis-core\src\cli\run-sdr1-supervised-refresh.js"
+foreach ($p in @($wrapper, $cli)) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing $p" } }
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+
+$argument = '/d /c ""' + $wrapper + '" "' + $node + '" "' + $DbPath + '""'
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument -WorkingDirectory $RepoRoot
+$triggers = @(
+  (New-ScheduledTaskTrigger -Daily -At $Morning),
+  (New-ScheduledTaskTrigger -Daily -At $Afternoon)
+)
+$settings = New-ScheduledTaskSettingsSet `
+  -StartWhenAvailable `
+  -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
+  -MultipleInstances IgnoreNew `
+  -RestartCount 0 `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries
+$settings.WakeToRun = $false
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+
+$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+[pscustomobject]@{
+  mode        = $(if ($Register) { "register" } else { "preview_only" })
+  taskName    = $TaskName
+  existing    = [bool]$existing
+  triggers    = "$Morning, $Afternoon daily (missed runs start after wake)"
+  execute     = "cmd.exe $argument"
+  workingDir  = $RepoRoot
+  runAs       = "$env:USERNAME (interactive only, limited)"
+} | Format-List
+
+if (-not $Register) {
+  Write-Host "Preview only. Nothing was created or changed. Re-run with -Register after owner approval."
+  return
+}
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings `
+  -Principal $principal -Description "SDR-1 supervised read-only academic refresh (owner grant required; kill switch: data\sdr1-refresh\STOP)" `
+  -Force | Out-Null
+Write-Host "Registered '$TaskName'."
