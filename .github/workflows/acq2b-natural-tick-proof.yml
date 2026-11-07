@@ -3,7 +3,7 @@ name: ACQ-2B natural Windows tick proof
 on:
   push:
     branches:
-      - codex/acq2b-natural-tick-proof
+      - codex/acq2b-natural-tick-proof-history
 
 permissions:
   contents: read

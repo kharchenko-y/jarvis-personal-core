@@ -4,13 +4,14 @@ Set-StrictMode -Version Latest
 
 if ($env:OS -cne 'Windows_NT' -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/acq2b-natural-tick-proof' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+    $env:GITHUB_REF -cne 'refs/heads/codex/acq2b-natural-tick-proof-history' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:JARVIS_OPERATION_MODE -cne 'halt' -or $env:JARVIS_ALLOW_NETWORK -cne 'false') {
     throw 'acq2b_hosted_tick_not_admitted'
 }
 
 $manager = Join-Path $PSScriptRoot 'manage-synthetic-task.ps1'
 $observer = Join-Path $PSScriptRoot 'observe-natural-tick.ps1'
+. (Join-Path $PSScriptRoot 'scheduler-history-preflight.ps1')
 
 function Assert-ExactTaskAbsent {
     try {
@@ -25,15 +26,19 @@ function Assert-ExactTaskAbsent {
 $result = [ordered]@{
     status = 'inconclusive'
     reason = 'preflight_unavailable'
+    history = 'unchecked'
     receiptBinding = 'unknown'
     cleanup = 'not_installed'
 }
 $pin = $null
 
 try {
-    $history = Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational' -ErrorAction Stop
-    if ($history.IsEnabled -ne $true) {
-        $result.reason = 'scheduler_history_disabled'
+    # Enable only the Task Scheduler Operational channel when it is off, then
+    # re-read it; any failed step stops here, before the task is installed.
+    $history = Invoke-Acq2bSchedulerHistoryPreflight
+    $result.history = $history.reason
+    if ($history.status -cne 'ready') {
+        $result.reason = $history.reason
         throw 'acq2b_history_required'
     }
 
