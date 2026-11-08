@@ -1,8 +1,85 @@
 # Jarvis — Current Operation State
 
-Updated: **2026-10-03**
+Updated: **2026-11-08**
 
 This is the highest-precedence compact operational handoff. Always live-sync GitHub `main` before substantial work. Historical implementation detail belongs in `CURRENT_HANDOFF.md`, `CONTINUITY_STATE.md`, `PHASE_3_STATUS.md`, proof documents, issues and PR history rather than being recursively duplicated here.
+
+## 2026-11-08 reset — current state (supersedes the sequence below)
+
+Sections after this one describe the state as of 2026-10-03. They stay as history. Where they
+conflict with this section, this section wins.
+
+### Authority and process
+
+- On 2026-11-08 the owner made Claude the lead engineer/architect with autonomy. PRs merge into
+  `main` on green required CI.
+- Dangerous changes need a second review (Codex, when available) or the owner's explicit yes.
+  Dangerous means World State, replay, ownership, credentials, new providers or write
+  capabilities.
+- Owner-only decisions: money, new permissions or accounts, external writes, data deletion and
+  secrets.
+- Announce before acting: deployments, Task Scheduler changes, live runs and stopping processes.
+- Repository: `kharchenko-y/jarvis-personal-core`. The old `MarilynMonroe11/...` URL redirects.
+- Quality bar: the system should survive an architecture review and a pentest (possible future
+  productization). Keep rigor on secrets, exposed MCP/tunnels, data isolation, deletion,
+  dependencies and backups. Drop ceremony that adds no protection.
+
+### What is live on the owner's laptop
+
+| Component | Runs from | Notes |
+| --- | --- | --- |
+| SDR-1 writer, task `Jarvis SDR-1 Academic Refresh`, 06:00 and 15:00 | dev clone, branch `feature/sdr1-supervised-twice-daily-refresh` at `64a8bff` | Grant `moodle,calendar` until 2026-11-21. Gmail removed from the grant (`response_too_large`). Spec: `SDR1_SUPERVISED_REFRESH.md` |
+| Academic Refresh MCP reader + tunnel | production checkout at `d9c493a` | about 248 commits behind `main` |
+| World State | production checkout `data/smoke-fallback.sqlite` | verified backup taken 2026-11-08 (first since 2026-09-04) |
+| Direct `vu-moodle` MCP + tunnel | outside git | to be stopped by the owner, duplicate path |
+
+Teams channel files reach the laptop through OneDrive sync of the VU account. Microsoft Graph is
+closed: VU IT refused admin consent.
+
+### Open PRs (stage 1)
+
+- #175 — SDR-1 into `main` (the code that is already live).
+- #176 — CI-R1: hosted Windows lifecycle proofs moved to the non-blocking
+  `windows-lifecycle.yml` lane.
+- #177 (draft, held) — Codex single-attempt Moodle transport. Lands only after the MCP serves a
+  last-good snapshot, because without retries a transient Moodle error mid-cycle leaves
+  ownership residue that blocks MCP readers.
+
+### Stage 1 — "one Jarvis, reliable"
+
+Goal: ChatGPT always gets a study answer with a clear as-of time, refresh runs by itself, and
+failures do not take the summary down.
+
+1. GitHub access — done.
+2. SDR-1 into `main` — #175. Codex single-attempt — #177, held.
+3. CI-R1 — #176.
+4. One release folder and `deploy.ps1`. Writer and reader run from the same tag. Smoke test on
+   a copy of the database, one-line switch and rollback. The data move from `Downloads` to
+   `%LOCALAPPDATA%\Jarvis\data` needs the owner's yes.
+5. The MCP always answers: last-good snapshot (`servedFrom: "last_good_snapshot"`, all
+   stale), plus `asOfLocal` and `ageMinutes`. Branch `feature/sdr1-moodle-failure-release`
+   (`7fb5d78`) stays paused until then.
+6. Automatic verified backup after each `completed` run, with rotation. Weekly integrity +
+   replay check, monthly restore drill.
+7. ChatGPT project instruction text (owner pastes it).
+8. Gmail: represent an oversized message as explicit partial coverage instead of failing the
+   source; rebind the reader to the new Gmail account at release.
+9. Security: `npm audit` (9 findings, 1 critical); MCP tunnel authorization;
+   `THREAT_MODEL.md` updated for tunnels, MCP and ChatGPT.
+
+Stage 2 (study breadth): Moodle + Teams + Outlook + Gmail. Gmail is the funnel for forwarded
+Outlook mail and Teams notifications. That coverage is evidence only, never authoritative
+Teams absence. Then an artifact store and text extraction for course files, sensitivity labels
+and a pre-MCP filter. Data rule for ChatGPT: course materials and teacher messages may go,
+classmates' messages only as minimized summaries, grades and private data only on request.
+
+Stage 3: module contract and a database per module; weather, news, transport.
+
+### Frozen (do not delete branches)
+
+ACQ-2C G2-A/G2-B, ACQ-2B natural tick, CI-R1 root-cause investigation, pinned bootstrap
+(`b10e607`, replaced by the release folder). Three things move from ACQ-2 into SDR-1 later:
+Job Object containment, per-source backoff after `429`/`503`, closed failure codes.
 
 ## Canonical repository state
 
