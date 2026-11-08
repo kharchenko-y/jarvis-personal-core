@@ -7,7 +7,6 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { ConfigurationError, loadConfig } from "../config.js";
 import { createLogger } from "../logger.js";
 import { createExistingAcademicSourceOperations } from "../academic/supervised-acquisition-existing-sources.js";
@@ -27,6 +26,7 @@ import {
   SDR1_VERSION,
   createCalendarPreflight,
   createMoodlePreflight,
+  createSdr1MoodleClient,
   loadMoodleTokenFromEnvFile,
   runSdr1SupervisedRefresh,
   sdr1ExitCode,
@@ -106,10 +106,9 @@ try {
       // One read-only site-info call: credential accepted, expected site,
       // required functions enabled, same pinned user.
       moodle: async (input) => createMoodlePreflight({
-        getSiteInfo: () => new MoodleClient({
+        getSiteInfo: () => createSdr1MoodleClient({
           baseUrl: config.moodleBaseUrl,
           token: credentials.moodleToken,
-          maxRetries: 0,
         }).getSiteInfo(),
         expectedHost: new URL(config.moodleBaseUrl).host,
         stateDir,
@@ -161,7 +160,7 @@ function createLiveOperations({ plan, artifactRoot, moodleBaseUrl, credentials, 
     if (typeof credentials.moodleToken !== "string") throw errorWithCode("Moodle credential missing", "sdr1_moodle_env_missing");
     bindings.moodle = {
       account: new URL(moodleBaseUrl).host,
-      client: new MoodleClient({ baseUrl: moodleBaseUrl, token: credentials.moodleToken, fetchImpl: moodleHttp.fetchImpl }),
+      client: createSdr1MoodleClient({ baseUrl: moodleBaseUrl, token: credentials.moodleToken, fetchImpl: moodleHttp.fetchImpl }),
       logger: createLogger({ level: "warn", secrets: [credentials.moodleToken] }),
     };
   }

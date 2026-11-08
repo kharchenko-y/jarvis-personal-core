@@ -15,6 +15,7 @@ import {
   SDR1_MOODLE_REQUIRED_FUNCTIONS,
   SDR1_STUCK_LOCK_SECONDS,
   createMoodlePreflight,
+  createSdr1MoodleClient,
   inspectPreRunWorldState,
   runSdr1SupervisedRefresh,
   sdr1ExitCode,
@@ -255,6 +256,22 @@ test("SDR-1 hardening: an aged lock is cleared even if its PID was reused; a you
   assert.equal(cleared.receipt.status, "completed");
   assert.equal(cleared.receipt.staleLockCleared, true);
 });
+
+for (const status of [429, 503]) {
+  test("SDR-1 Moodle transport makes a single attempt on HTTP " + status, async () => {
+    let attempts = 0;
+    const client = createSdr1MoodleClient({
+      baseUrl: "https://moodle.test",
+      token: "synthetic-token",
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response(null, { status, headers: { "retry-after": "0" } });
+      },
+    });
+    await assert.rejects(client.listAssignments([7]), { code: "http_error" });
+    assert.equal(attempts, 1);
+  });
+}
 
 // ------------------------------------------------------------------ Moodle preflight
 

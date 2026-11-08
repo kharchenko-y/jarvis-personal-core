@@ -97,7 +97,8 @@ In this order:
    Gmail has no parent-process preflight: its credentials stay inside the sanitized Gmail
    child processes (existing ACQ-1 boundary), and Gmail is the last source, so a Gmail
    failure in `prepare` is an ordinary clean stop (staged on a copy, production untouched).
-8. One cycle, coordinator retry count 0, no SDR-1 retries.
+8. One cycle with coordinator retry count 0. Each Moodle call in preflight or
+   ingestion makes at most one HTTP attempt.
 9. Post-run verification after `completed`, `no_op` **and** ordinary `stopped`: ownership
    fully released and replay matched, otherwise recovery latch
    (`post_run_ownership_not_released` / `post_run_replay_mismatch`). After a completed run the
