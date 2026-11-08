@@ -1,0 +1,20 @@
+@echo off
+rem SDR-1 task wrapper: one supervised read-only refresh cycle.
+rem Usage: run-sdr1-refresh.cmd "<node.exe>" "<absolute World State db path>" ["<Calendar/Gmail credentials dir>"]
+rem The optional third argument points at the directory that holds google-calendar.env and
+rem gmail-readonly.env (read in place, never copied). Moodle uses data\credentials\moodle.env here.
+rem read_only/network=true is set for THIS process only; the owner's shell stays halt/false.
+setlocal EnableExtensions DisableDelayedExpansion
+if "%~1"=="" exit /b 64
+if "%~2"=="" exit /b 64
+cd /d "%~dp0..\.." || exit /b 65
+set "JARVIS_OPERATION_MODE=read_only"
+set "JARVIS_ALLOW_NETWORK=true"
+set "JARVIS_DB_PATH=%~2"
+if not exist "data\sdr1-refresh" mkdir "data\sdr1-refresh" || exit /b 66
+if "%~3"=="" (
+  "%~1" "jarvis-core\src\cli\run-sdr1-supervised-refresh.js" --apply-read-only-refresh --state-dir "data\sdr1-refresh" 1>"data\sdr1-refresh\last-stdout.json" 2>"data\sdr1-refresh\last-stderr.log"
+) else (
+  "%~1" "jarvis-core\src\cli\run-sdr1-supervised-refresh.js" --apply-read-only-refresh --state-dir "data\sdr1-refresh" --calendar-env "%~3\google-calendar.env" --gmail-env "%~3\gmail-readonly.env" 1>"data\sdr1-refresh\last-stdout.json" 2>"data\sdr1-refresh\last-stderr.log"
+)
+exit /b %ERRORLEVEL%
