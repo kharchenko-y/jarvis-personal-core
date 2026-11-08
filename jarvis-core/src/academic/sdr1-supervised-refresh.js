@@ -26,6 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { sha256 } from "../canonical.js";
 import { ACADEMIC_FRESHNESS_POLICY } from "../freshness.js";
 import { verifyReplay } from "../replay.js";
@@ -734,6 +735,10 @@ export const SDR1_MOODLE_REQUIRED_FUNCTIONS = Object.freeze({
 const MOODLE_CREDENTIAL_ERRORS = new Set([
   "invalidtoken", "accessexception", "authentication_required",
 ]);
+
+export function createSdr1MoodleClient({ baseUrl, token, fetchImpl } = {}) {
+  return new MoodleClient({ baseUrl, token, fetchImpl, maxRetries: 0 });
+}
 
 // Builds the pre-ownership Moodle check. One read-only site-info call:
 // - the credential is accepted;
