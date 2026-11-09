@@ -31,7 +31,70 @@ for ($i=0;$i -lt 100;$i++) {
     }
     Start-Sleep -Milliseconds 100
 }
-if (-not $ready) { throw 'acq2b_scheduled_worker_not_active' }
+# Failure-only CI-R1 evidence: exact CI-owned task, fixed fields, no paths,
+# arbitrary PowerShell errors, environment, worker output or fixture contents.
+# This is a snapshot, NOT a task-instance/PID or proven natural-exit witness.
+function Write-CiR1IgnoreNewFailureEvidence {
+    $state='unavailable'
+    $identityVerified=$false
+    $lastResult=$null
+    $lastRunUnixMs=$null
+    $nextRunUnixMs=$null
+    $activeCount=$null
+    $lockPresent=$null
+    $lifecycleGuardPresent=$null
+    $unknownEntryCount=$null
+    $receiptCount=$null
+    try {
+        # Inspect is read-only and verifies the fixed synthetic action/principal.
+        # Suppress its raw error output: failed identity remains UNVERIFIED.
+        $check=@(& $manage -Mode Inspect 2>$null | ConvertFrom-Json)
+        $identityVerified=($check.Count -eq 1 -and $check[0].status -eq 'verified')
+    } catch { $identityVerified=$false }
+    if ($identityVerified) { try {
+        $task=Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        $info=$task | Get-ScheduledTaskInfo -ErrorAction Stop
+        $observedState=[string]$task.State
+        if (@('Ready','Running','Queued','Disabled') -ccontains $observedState) {
+            $state=$observedState
+        } else { $state='other' }
+        $lastResult=[int]$info.LastTaskResult
+        $lastRunUnixMs=([DateTimeOffset]$info.LastRunTime).ToUnixTimeMilliseconds()
+        $nextRunUnixMs=([DateTimeOffset]$info.NextRunTime).ToUnixTimeMilliseconds()
+    } catch { $state='unavailable' } }
+    try {
+        $entries=@(Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop)
+        $receiptCount=@($entries | Where-Object { $_.Name -cmatch '^receipt-acq2b-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$' }).Count
+        $activeCount=@($entries | Where-Object { $_.Name -cmatch '^active-acq2b-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$' }).Count
+        $unknownEntryCount=@($entries | Where-Object {
+            $_.Name -notmatch '^(active-acq2b-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json|receipt-acq2b-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json|scheduler-journal\.json|scheduler-journal\.json\.(scheduler-lock|mutation-lock|write-lock)|\.lifecycle-guard)$'
+        }).Count
+        $lockPresent=[bool](Test-Path -LiteralPath $lock)
+        $lifecycleGuardPresent=[bool](Test-Path -LiteralPath (Join-Path $root '.lifecycle-guard'))
+    } catch { }
+    $diagnostic=[ordered]@{
+        version='ci-r1-ignore-new-failure-v1'
+        taskIdentityVerifiedAtFailure=$identityVerified
+        taskState=$state
+        lastTaskResult=$lastResult
+        lastRunUnixMs=$lastRunUnixMs
+        nextRunUnixMs=$nextRunUnixMs
+        fixtureObservation='caller_temp_only'
+        schedulerLockPresent=$lockPresent
+        activeMarkerCount=$activeCount
+        receiptCount=$receiptCount
+        lifecycleGuardPresent=$lifecycleGuardPresent
+        unexpectedEntryCount=$unknownEntryCount
+        errorCode='acq2b_scheduled_worker_not_active'
+    }
+    try {
+        [Console]::Error.WriteLine('CI_R1_IGNORE_NEW_FAILURE '+($diagnostic | ConvertTo-Json -Compress -Depth 3))
+    } catch { }
+}
+if (-not $ready) {
+    Write-CiR1IgnoreNewFailureEvidence
+    throw 'acq2b_scheduled_worker_not_active'
+}
 # Windows IgnoreNew must prevent another OS task instance.
 Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath
 # ACQ-2A must separately reject a manual/alternate wake during scheduled dispatch.
