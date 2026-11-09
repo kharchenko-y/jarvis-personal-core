@@ -3,8 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 
 import { sha256 } from "../src/canonical.js";
+import { createEphemeralG2AOperatorTestIssuer } from "../src/academic/scheduled-acquisition-moodle-live-operator-authority.js";
 import {
   createScheduledAcquisitionGrant,
   scheduledAcquisitionUnitDescriptor,
@@ -13,6 +15,11 @@ import {
 } from "../src/academic/scheduled-acquisition-grant.js";
 import {
   acquireScheduledAcquisitionSingleFlight,
+  createG2AOfflineSimulationWorkspace,
+  inspectG2AOfflineSimulationWorkspace,
+  disposeG2AOfflineSimulationWorkspace,
+  redeemG2AOfflineOperatorNonce,
+  consumeG2AOfflineRedemptionReceipt,
   completeScheduledAcquisitionRun,
   initializeScheduledAcquisitionJournal,
   inspectScheduledAcquisitionBudget,
@@ -875,4 +882,123 @@ test("G1 trusted single-flight gate does not promote legacy untrusted claims", a
     assert.notEqual(run.outcomeProvenance,"trusted_moodle_verified");
     assert.equal(run.unitOutcomes[0].publication,"unknown");
   });
+});
+
+test("G2-A recovery-first direct no-op mutator refuses reserved or started runs with byte-identical journal", async t => {
+  for (const state of ["reserved", "started"]) {
+    await withJournal(t, async ({ journalPath, grant }) => {
+      reserve(journalPath, grant, `g2-${state}`, NOW);
+      if (state === "started") markScheduledAcquisitionRunStarted({ journalPath, grant, runId: `g2-${state}`, runtimeEpoch: "epoch-1", nowUnix: NOW });
+      const bytes = fs.readFileSync(journalPath);
+      assert.throws(() => recordScheduledAcquisitionNoopReceipt({
+        journalPath, grant, runId: `g2-direct-noop-${state}`, candidatePlanDigest: CANDIDATE,
+        effectivePlanDigest: EFFECTIVE, reason: "all_sources_fresh", nowUnix: NOW + 1,
+      }), e => e.code === "scheduler_attempt_unresolved");
+      assert.deepEqual(fs.readFileSync(journalPath), bytes);
+      const after = readScheduledAcquisitionJournal({ journalPath, maxBytes: grant.journalPolicy.maxBytes });
+      assert.equal(after.budgetWindow.attempts, 1);
+      assert.equal(after.runs[0].state, state);
+      assert.equal(after.receipts.length, 0);
+      assert.equal(fs.existsSync(`${journalPath}.write-lock`), false);
+    });
+  }
+});
+
+test("G2-A recovery-first direct no-op does not check only the selected unit", async t => {
+  const grant = makeGrant({ admittedUnits: [UNIT, SECOND_UNIT] });
+  await withJournal(t, async ({ journalPath }) => {
+    reserve(journalPath, grant, "g2-other-unit", NOW, [SECOND_UNIT]);
+    const before = fs.readFileSync(journalPath);
+    assert.throws(() => recordScheduledAcquisitionNoopReceipt({
+      journalPath, grant, runId: "g2-unrelated-source-fresh", candidatePlanDigest: CANDIDATE,
+      effectivePlanDigest: EFFECTIVE, reason: "all_sources_fresh", nowUnix: NOW + 1,
+    }), e => e.code === "scheduler_attempt_unresolved");
+    assert.deepEqual(fs.readFileSync(journalPath), before);
+  }, grant);
+});
+
+test("G2-A recovery-first process boundary: child process cannot write a stale no-op after parent exits", async t => {
+  await withJournal(t, async ({ journalPath, grant }) => {
+    reserve(journalPath, grant, "g2-cross-process", NOW);
+    markScheduledAcquisitionRunStarted({ journalPath, grant, runId: "g2-cross-process", runtimeEpoch: "epoch-1", nowUnix: NOW });
+    const before = fs.readFileSync(journalPath);
+    const moduleHref = new URL("../src/academic/scheduled-acquisition-journal.js",import.meta.url).href;
+    const childSource = `import {recordScheduledAcquisitionNoopReceipt} from ${JSON.stringify(moduleHref)};
+      const [journalPath, rawGrant] = process.argv.slice(1);
+      try { recordScheduledAcquisitionNoopReceipt({journalPath, grant:JSON.parse(rawGrant), runId:'child-noop', candidatePlanDigest:'c'.repeat(64), effectivePlanDigest:'d'.repeat(64), reason:'all_sources_fresh', nowUnix:${NOW+1}}); process.exitCode=10; }
+      catch(error) { console.log(error.code); process.exitCode=error.code==='scheduler_attempt_unresolved'?0:11; }`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", childSource, journalPath, JSON.stringify(grant)], {
+      cwd:path.resolve("."), encoding:"utf8", timeout:10_000,
+      env:{ ...process.env, JARVIS_OPERATION_MODE:"halt", JARVIS_ALLOW_NETWORK:"false" },
+    });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    assert.match(child.stdout, /scheduler_attempt_unresolved/);
+    assert.deepEqual(fs.readFileSync(journalPath), before);
+  });
+});
+
+test("G2-A recovery-first direct journal no-op fails closed on concurrent mutation lock", async t => {
+  await withJournal(t, async ({ journalPath, grant }) => {
+    const before=fs.readFileSync(journalPath);
+    const lock=`${journalPath}.write-lock`;
+    fs.writeFileSync(lock, "ambiguous concurrent writer");
+    assert.throws(() => recordScheduledAcquisitionNoopReceipt({
+      journalPath, grant, runId:"race-noop", candidatePlanDigest:CANDIDATE,
+      effectivePlanDigest:EFFECTIVE, reason:"all_sources_fresh", nowUnix:NOW+1,
+    }), e => e.code === "scheduled_acquisition_journal_mutation_liveness_ambiguous");
+    assert.deepEqual(fs.readFileSync(journalPath), before);
+    assert.equal(fs.existsSync(lock), true, "caller must not steal another writer's mutation lock");
+  });
+});
+
+test("G2-A isolated journal: Ed25519 permit nonce is spent in exclusive sync-EXTRA SQLite ledger across restart",t=>{
+  const session=createG2AOfflineSimulationWorkspace();
+  t.after(()=>disposeG2AOfflineSimulationWorkspace(session));
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const grant=makeGrant({installationId:"g2a.isolated.install",databaseIdentity:"g2a.isolated.db",
+    accounts:{moodle:"emokymai.vu.lt",calendar:"g2a.isolated.calendar",gmail:"g2a.isolated.gmail"},
+    codeIdentity:"g2a.test.code",configIdentity:"g2a.test.config",
+    admittedUnits:["moodle:capabilities"],
+    unitBudgets:{"moodle:capabilities":{attemptLimit:1,httpAttemptLimit:1,oauthAttemptLimit:0,runtimeMsLimit:10000}}});
+  initializeScheduledAcquisitionJournal({journalPath:ws.journalPath,installationId:grant.installationId,
+    databaseIdentity:grant.databaseIdentity,policyIdentity:grant.policyIdentity,
+    grantRef:grant.grantRef,nowUnix:NOW-1,runtimeEpoch:"g2a.epoch",maxBytes:grant.journalPolicy.maxBytes});
+  const lock=acquireScheduledAcquisitionSingleFlight({journalPath:ws.journalPath,runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW});
+  assert.equal(lock.acquired,true);
+  reserveScheduledAcquisitionRun({journalPath:ws.journalPath,grant,runId:"g2a-once",runtimeEpoch:"g2a.epoch",
+    unitIds:["moodle:capabilities"],candidatePlanDigest:CANDIDATE,effectivePlanDigest:EFFECTIVE,
+    initialStateBinding:stateBinding(),nowUnix:NOW});
+  markScheduledAcquisitionRunStarted({journalPath:ws.journalPath,grant,runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW});
+  const issuer=createEphemeralG2AOperatorTestIssuer();
+  const signed=issuer.issue({approvalId:"g2a-test",installationId:grant.installationId,databaseIdentity:grant.databaseIdentity,
+    dbPathHash:sha256(ws.dbPath),journalPathHash:sha256(ws.journalPath),sourceAccount:grant.accounts.moodle,
+    origin:"https://moodle.invalid",restPath:"/webservice/rest/server.php",
+    unitId:"moodle:capabilities",operationId:"moodle.capabilities.read",functionName:"core_webservice_get_site_info",
+    siteUrl:"https://moodle.invalid",userId:17,
+    credentialRef:"G2A_TEST_ONLY",credentialGeneration:"G2A_TEST_1",codeIdentity:grant.codeIdentity,
+    configIdentity:grant.configIdentity,policyIdentity:grant.policyIdentity,grantRef:grant.grantRef,
+    runId:"g2a-once",runtimeEpoch:"g2a.epoch",notBeforeUnix:NOW,expiresAtUnix:NOW+20,
+    maxHttpAttempts:1,maxOauthAttempts:0});
+  const receipt=redeemG2AOfflineOperatorNonce({session,operatorProof:issuer.verify(signed,NOW),grant,
+    runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW});
+  assert.equal(consumeG2AOfflineRedemptionReceipt(receipt,{session,runId:"g2a-once",grant}).runId,"g2a-once");
+  const childNonceScript = `import {DatabaseSync} from 'node:sqlite';
+    const [ledger,nonce] = process.argv.slice(1);
+    const db=new DatabaseSync(ledger,{readOnly:true});
+    const row=db.prepare('SELECT COUNT(*) AS n FROM spent_permit WHERE nonce=?').get(nonce);
+    db.close();if(row?.n!==1){process.exitCode=21;}else{console.log('SPENT_NONCE_PRESENT');}`;
+  const childNonce=spawnSync(process.execPath,['--input-type=module','--eval',childNonceScript,
+    ws.noncePath,signed.payload.nonce],{encoding:'utf8',timeout:10000,
+    env:{...process.env,JARVIS_OPERATION_MODE:'halt',JARVIS_ALLOW_NETWORK:'false'}});
+  assert.equal(childNonce.status,0,childNonce.stderr);
+  assert.match(childNonce.stdout,/SPENT_NONCE_PRESENT/);
+
+  assert.throws(()=>consumeG2AOfflineRedemptionReceipt(receipt,{session,runId:"g2a-once",grant}),e=>e.code==="g2a_redemption_receipt_invalid");
+  assert.throws(()=>redeemG2AOfflineOperatorNonce({session,operatorProof:issuer.verify(signed,NOW),grant,
+    runId:"g2a-once",runtimeEpoch:"g2a.epoch",nowUnix:NOW}),e=>e.code==="g2a_nonce_spent_or_uncertain");
+  releaseScheduledAcquisitionSingleFlight(lock.lease);
+  const journal=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:grant.journalPolicy.maxBytes});
+  assert.equal(journal.runs[0].state,"started");
+  assert.equal(journal.budgetWindow.httpAttempts,1);
+  assert.equal(journal.receipts.length,0);
 });

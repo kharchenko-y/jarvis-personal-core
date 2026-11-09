@@ -7,7 +7,9 @@ import { verifyReplay } from "../replay.js";
 import { computeWorldStateDurableFingerprint } from "../world-state-durable-fingerprint.js";
 import { inspectWorldStateAccess } from "../world-state-access-ownership.js";
 import { consumeTrustedMoodleFixtureReceipt } from "./scheduled-acquisition-moodle-trusted-transport.js";
+import { consumeG2AOfflineTransportReceipt } from "./scheduled-acquisition-moodle-live-transport.js";
 import { randomUUID } from "node:crypto";
+import { consumeVerifiedG2AOperatorProof } from "./scheduled-acquisition-moodle-live-operator-authority.js";
 
 import { canonicalJson, sha256 } from "../canonical.js";
 import {
@@ -110,7 +112,7 @@ const PER_UNIT_OUTCOME_KEYS = Object.freeze([
   "retryNotBeforeUnix", "httpAttempts", "oauthAttempts", "evidenceRefs",
   "initialStateBinding", "finalStateBinding",
 ]);
-const OUTCOME_PROVENANCE = new Set(["synthetic_offline", "untrusted_claim", "recovery_recorded", "trusted_moodle_verified"]);
+const OUTCOME_PROVENANCE = new Set(["synthetic_offline", "untrusted_claim", "recovery_recorded", "trusted_moodle_verified", "g2a_moodle_simulated", "trusted_moodle_live_verified"]);
 const CLAIM_RECOVERY_ERRORS = new Set([
   "provider_contact_uncertain", "publication_uncertain", "clock_uncertain",
   "recovery_required", "unknown",
@@ -455,6 +457,7 @@ export function reserveScheduledAcquisitionRun({
     if (expectedJournalDigest !== null && sha256(journal) !== expectedJournalDigest) {
       throw journalError("Journal changed after selection", "scheduler_journal_changed");
     }
+    assertG2ASqliteFenceForScheduler({journalPath,journal});
     for (const unitId of selected) {
       if (inspectScheduledAcquisitionUnitState({ journal, unitId, nowUnix }).disposition !== "eligible") {
         throw journalError("Selected unit is no longer eligible", "scheduler_unit_no_longer_eligible");
@@ -915,6 +918,13 @@ export function recordScheduledAcquisitionNoopReceipt({
   return mutateJournal({ journalPath, maxBytes: validatedGrant.journalPolicy.maxBytes }, (journal) => {
     assertJournalIdentity(journal, validatedGrant);
     assertWallClockMonotonic(journal, nowUnix);
+    assertG2ASqliteFenceForScheduler({journalPath,journal,allowFreshNoop:true});
+    // A direct no-op mutator must not bypass the same global recovery barrier.
+    // This read is performed inside mutateJournal's exclusive lock so races
+    // with reservation cannot turn an unresolved run into apparent freshness.
+    if (journal.runs.some((run) => run.state === "reserved" || run.state === "started")) {
+      throw journalError("Unresolved scheduler attempt blocks no-op", "scheduler_attempt_unresolved");
+    }
     const next = clone(journal);
     next.receipts.push({
       runId,
@@ -1387,7 +1397,26 @@ function validateRun(run) {
         throw journalError("Synthetic unit fabricates provider authority", "scheduled_acquisition_journal_corrupt");
       }
     }
-    if (run.outcomeProvenance === "trusted_moodle_verified") {
+    if (run.outcomeProvenance === "trusted_moodle_live_verified") {
+      // No production trust anchor, credential resolution or native provider
+      // receipt is provisioned by G2-A. A hand-edited JSON journal, including
+      // a transformed simulation record, can NEVER activate live provenance.
+      throw journalError("Live Moodle provenance issuer is not provisioned", "scheduled_acquisition_journal_corrupt");
+    }
+    if (run.outcomeProvenance === "g2a_moodle_simulated") {
+      const unit = run.unitOutcomes[0];
+      if (run.uncertain !== true || run.outcomeCategory !== "unknown" ||
+        run.unitIds.length !== 1 || run.unitIds[0] !== "moodle:capabilities" ||
+        run.unitOutcomes.length !== 1 || !unit || unit.disposition !== "uncertain" ||
+        unit.publication !== "unknown" || unit.providerContact !== "attempted" ||
+        unit.errorCode !== "recovery_required" || unit.httpAttempts !== 1 ||
+        unit.oauthAttempts !== 0 || run.reservedBudget.httpAttempts !== 1 ||
+        run.reservedBudget.oauthAttempts !== 0 || run.finalStateBinding === null ||
+        run.artifactRefs.length !== 1 || unit.evidenceRefs.length !== 1 ||
+        run.artifactRefs[0] !== unit.evidenceRefs[0]) {
+        throw journalError("G2-A simulation cannot claim live provider authority", "scheduled_acquisition_journal_corrupt");
+      }
+    } else if (run.outcomeProvenance === "trusted_moodle_verified") {
       const unit = run.unitOutcomes[0];
       if (run.uncertain !== false || run.outcomeCategory !== "completed" ||
         run.startedAtUnix === null || run.completedAtUnix === null ||
@@ -1703,4 +1732,519 @@ function deepFreeze(value) {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
   for (const child of Object.values(value)) deepFreeze(child);
   return Object.freeze(value);
+}
+
+// G2-A is isolated from G1's disposable witness, and cannot provision a live
+// trust anchor or credential. Never accept caller-selected production paths.
+const g2aSimulationWorkspaces = new WeakMap();
+const g2aRedeemed = new WeakMap();
+const g2aConsumed = new WeakSet();
+function requireG2AOffline() {
+  if (process.env.JARVIS_OPERATION_MODE !== "halt" || process.env.JARVIS_ALLOW_NETWORK !== "false") {
+    throw journalError("G2-A proof is simulation-only", "g2a_simulation_only");
+  }
+}
+function g2aDurabilityFail(cause) {
+  throw new ScheduledAcquisitionJournalError("G2-A durable storage not proven", "g2a_storage_durability_unverified", cause);
+}
+/** G2-A S0: an exclusively disposable, pre-provisioned SQLite fence.
+ * No filesystem directory-fsync fallback, production provisioner, or trust key.
+ * DELETE/EXTRA is mandatory on EACH connection, including reads.
+ */
+const G2A_FENCE_VERSION="g2a-sqlite-attempt-fence-v1";
+const G2A_FENCE_EPOCH="g2a.epoch";
+const G2A_FENCE_INSTALL="g2a.isolated.install";
+const G2A_FENCE_DATABASE="g2a.isolated.db";
+const G2A_FENCE_ACCOUNT="emokymai.vu.lt";
+const g2aFencePins=new Map();
+function g2aFencePath(journalPath){return path.join(path.dirname(normalizeAbsolutePath(journalPath)),"nonces.sqlite");}
+function g2aFenceFileIdentity(file){
+  try {
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size===0)g2aDurabilityFail();
+    if(process.platform!=="win32"&&(stat.mode&0o077)!==0)g2aDurabilityFail();
+    const pinned=g2aFencePins.get(file);
+    if(pinned&&(pinned.dev!==stat.dev||pinned.ino!==stat.ino))g2aDurabilityFail();
+    return stat;
+  }catch(cause){g2aDurabilityFail(cause);}
+}
+function g2aOpenFence(journalPath,{readOnly=true}={}){
+  const file=g2aFencePath(journalPath);
+  g2aFenceFileIdentity(file);
+  let db;
+  try{
+    db=new DatabaseSync(file,{readOnly,timeout:1000});
+    // Do not silently convert a divergent WAL/OFF/TRUNCATE fence back to DELETE.
+    if(db.prepare("PRAGMA journal_mode").get()?.journal_mode!=="delete")g2aDurabilityFail();
+    db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA");
+    if(db.prepare("PRAGMA journal_mode").get()?.journal_mode!=="delete"||
+       db.prepare("PRAGMA synchronous").get()?.synchronous!==3||
+       db.prepare("PRAGMA integrity_check").get()?.integrity_check!=="ok")g2aDurabilityFail();
+    const meta=db.prepare("SELECT * FROM fence_identity WHERE singleton=1").get();
+    if(!meta||meta.version!==G2A_FENCE_VERSION||meta.installation_id!==G2A_FENCE_INSTALL||meta.database_identity!==G2A_FENCE_DATABASE||
+      meta.source_account!==G2A_FENCE_ACCOUNT||
+      meta.db_hash!==sha256(path.join(path.dirname(journalPath),"world.sqlite"))||
+      meta.journal_hash!==sha256(normalizeAbsolutePath(journalPath))||
+      !/^[a-f0-9]{64}$/.test(meta.storage_id))g2aDurabilityFail();
+    return db;
+  }catch(cause){try{db?.close();}catch{}g2aDurabilityFail(cause);}
+}
+/** Authoritative recovery gate for the G2-A isolated journal. The global
+ * scheduler uses this inside its acquired single-flight and the direct no-op
+ * mutator holds the journal mutation lock. Legacy epochs are unchanged.
+ */
+export function assertG2ASqliteFenceForScheduler({journalPath,journal,allowFreshNoop=false}={}){
+  // The JSON runtime epoch is mutable and MUST NOT decide whether a durable
+  // G2-A fence is authoritative. Identify ownership from the on-disk fence
+  // and historical run evidence before trusting the current journal epoch.
+  const fenceFile=g2aFencePath(journalPath);
+  let fencePresent=false;
+  try {fs.lstatSync(fenceFile);fencePresent=true;}
+  catch(cause){if(cause?.code!=="ENOENT")g2aDurabilityFail(cause);}
+  const g2aHistory=journal?.runtimeEpoch===G2A_FENCE_EPOCH ||
+    journal?.runs?.some(run=>run?.runtimeEpoch===G2A_FENCE_EPOCH ||
+      run?.outcomeProvenance==="g2a_moodle_simulated");
+  if(!fencePresent&&!g2aHistory)return Object.freeze({managed:false});
+  if(journal?.runtimeEpoch!==G2A_FENCE_EPOCH) {
+    throw journalError("G2-A fence or run history conflicts with journal epoch", "g2a_fence_binding_mismatch");
+  }
+  // A missing fence with G2-A history is also mandatory recovery, never
+  // unmanaged legacy mode. Open/read-back validates file, mode and identity.
+  const db=g2aOpenFence(journalPath);
+  try{
+    const rows=db.prepare("SELECT * FROM spent_permit").all();
+    if(rows.length>1)g2aDurabilityFail();
+    for(const row of rows){
+      if(!/^[a-f0-9]{64}$/.test(row.nonce)||!/^[a-f0-9]{64}$/.test(row.permit_digest)||
+        row.epoch!==G2A_FENCE_EPOCH||row.db_hash!==sha256(path.join(path.dirname(journalPath),"world.sqlite"))||
+        row.journal_hash!==sha256(normalizeAbsolutePath(journalPath))||
+        row.credential_generation!=="G2A_TEST_1"||row.credential_ref!=="G2A_TEST_ONLY"||
+        row.installation_id!==G2A_FENCE_INSTALL||row.database_identity!==G2A_FENCE_DATABASE||
+        row.unit_id!=="moodle:capabilities"||row.operation_id!=="moodle.capabilities.read"||
+        row.function_name!=="core_webservice_get_site_info"||
+        row.max_http_attempts!==1||row.max_oauth_attempts!==0||
+        row.code_identity!=="g2a.test.code"||row.config_identity!=="g2a.test.config"||
+        row.policy_identity!=="scheduled-acquisition-policy-v1"||
+        row.source_account!==G2A_FENCE_ACCOUNT||row.http_charged!==1||row.oauth_charged!==0||
+        !["charged_unresolved","released_unresolved","completed_simulation"].includes(row.phase))g2aDurabilityFail();
+      const run=journal.runs.find(r=>r.runId===row.run_id);
+      if(!run||run.runtimeEpoch!==row.epoch||run.unitIds.join()!=="moodle:capabilities"||
+        run.reservedBudget.httpAttempts!==1||run.reservedBudget.oauthAttempts!==0||
+        journal.grantRef!==row.grant_ref)g2aDurabilityFail();
+      if(row.phase!=="completed_simulation"||run.state!=="completed"||
+        run.outcomeProvenance!=="g2a_moodle_simulated"||!allowFreshNoop){
+        throw journalError("G2-A spent attempt requires reviewed recovery","g2a_fence_unresolved");
+      }
+    }
+    return Object.freeze({managed:true,spent:rows.length});
+  }finally{db.close();}
+}
+/** Disposable G2-A workspace only: initialize once, before grant/admission.
+ * Absolutely no automatic production fence creation or repair.
+ */
+function provisionG2AOfflineFence(ws){
+  const db=new DatabaseSync(ws.noncePath);
+  try{
+    db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA");
+    if(db.prepare("PRAGMA journal_mode").get()?.journal_mode!=="delete"||
+       db.prepare("PRAGMA synchronous").get()?.synchronous!==3)g2aDurabilityFail();
+    db.exec(`CREATE TABLE fence_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1),version TEXT NOT NULL,installation_id TEXT NOT NULL,database_identity TEXT NOT NULL,source_account TEXT NOT NULL,db_hash TEXT NOT NULL,journal_hash TEXT NOT NULL,storage_id TEXT NOT NULL);
+      CREATE TABLE spent_permit (
+        nonce TEXT PRIMARY KEY NOT NULL,permit_digest TEXT UNIQUE NOT NULL,
+        run_id TEXT UNIQUE NOT NULL,epoch TEXT NOT NULL,grant_ref TEXT NOT NULL,
+        db_hash TEXT NOT NULL,journal_hash TEXT NOT NULL,
+        installation_id TEXT NOT NULL,database_identity TEXT NOT NULL,
+        source_account TEXT NOT NULL,unit_id TEXT NOT NULL,operation_id TEXT NOT NULL,
+        function_name TEXT NOT NULL,max_http_attempts INTEGER NOT NULL CHECK(max_http_attempts=1),
+        max_oauth_attempts INTEGER NOT NULL CHECK(max_oauth_attempts=0),
+        credential_ref TEXT NOT NULL,credential_generation TEXT NOT NULL,
+        code_identity TEXT NOT NULL,config_identity TEXT NOT NULL,policy_identity TEXT NOT NULL,
+        http_charged INTEGER NOT NULL CHECK(http_charged=1),
+        oauth_charged INTEGER NOT NULL CHECK(oauth_charged=0),phase TEXT NOT NULL);`);
+    db.prepare("INSERT INTO fence_identity VALUES(1,?,?,?,?,?,?,?)").run(G2A_FENCE_VERSION,G2A_FENCE_INSTALL,G2A_FENCE_DATABASE,G2A_FENCE_ACCOUNT,sha256(ws.dbPath),sha256(ws.journalPath),randomUUID().replaceAll("-","")+randomUUID().replaceAll("-",""));
+  }finally{db.close();}
+  fs.chmodSync(ws.noncePath,0o600);
+  const stat=g2aFenceFileIdentity(ws.noncePath);
+  g2aFencePins.set(ws.noncePath,{dev:stat.dev,ino:stat.ino});
+  const check=g2aOpenFence(ws.journalPath);check.close();
+}
+function g2aFencePhase(ws,runId,from,to){
+  const db=g2aOpenFence(ws.journalPath,{readOnly:false});
+  try{
+    db.exec("BEGIN IMMEDIATE");
+    try{
+      const result=db.prepare("UPDATE spent_permit SET phase=? WHERE run_id=? AND phase=?").run(to,runId,from);
+      if(result.changes!==1)g2aDurabilityFail();
+      db.exec("COMMIT");
+    }catch(cause){try{db.exec("ROLLBACK");}catch{}throw cause;}
+  }finally{db.close();}
+}
+export function createG2AOfflineSimulationWorkspace() {
+  requireG2AOffline();
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"jarvis-g2a-isolated-"));
+  const session=Object.freeze(Object.create(null));
+  const ws=Object.freeze({directory,
+    dbPath:path.join(directory,"world.sqlite"), journalPath:path.join(directory,"scheduler.json"),
+    noncePath:path.join(directory,"nonces.sqlite")});
+  provisionG2AOfflineFence(ws);
+  g2aSimulationWorkspaces.set(session,ws);
+  return session;
+}
+export function inspectG2AOfflineSimulationWorkspace(session) {
+  requireG2AOffline();
+  const value=g2aSimulationWorkspaces.get(session);
+  if (!value || !fs.existsSync(value.directory) || fs.realpathSync(value.directory)!==value.directory) {
+    throw journalError("G2-A workspace not recognized", "g2a_simulation_only");
+  }
+  for (const file of [value.dbPath,value.journalPath,value.noncePath]) {
+    if (fs.existsSync(file) && (fs.lstatSync(file).isSymbolicLink() ||
+      !fs.lstatSync(file).isFile() || fs.lstatSync(file).nlink!==1)) {
+      throw journalError("G2-A workspace file unsafe", "g2a_simulation_only");
+    }
+  }
+  return value;
+}
+export function disposeG2AOfflineSimulationWorkspace(session) {
+  const workspace=g2aSimulationWorkspaces.get(session);
+  if (!workspace) throw journalError("G2-A workspace not recognized", "g2a_simulation_only");
+  g2aSimulationWorkspaces.delete(session);
+  g2aFencePins.delete(workspace.noncePath);
+  fs.rmSync(workspace.directory,{recursive:true,force:true});
+}
+/**
+ * An exclusive SQLite PRIMARY KEY redemption; not an in-memory anti-replay.
+ * Synchronous=EXTRA uses the SQLite VFS durability contract. Explicit file +
+ * parent-dir fsync is mandatory; unsupported storage/platforms fail closed.
+ * This ONLY accepts a test-key proof plus a private disposable session.
+ */
+export function redeemG2AOfflineOperatorNonce({session,operatorProof,grant,runId,runtimeEpoch,nowUnix}={}) {
+  requireG2AOffline();
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const approved=validateScheduledAcquisitionGrant(grant);
+  const {payload,permitDigest}=consumeVerifiedG2AOperatorProof(operatorProof);
+  const identity = (payload.runId===runId && payload.runtimeEpoch===runtimeEpoch &&
+    payload.grantRef===approved.grantRef && payload.installationId===approved.installationId &&
+    payload.databaseIdentity===approved.databaseIdentity && payload.sourceAccount===approved.accounts.moodle &&
+    payload.dbPathHash===sha256(ws.dbPath) && payload.journalPathHash===sha256(ws.journalPath) &&
+    payload.codeIdentity===approved.codeIdentity && payload.configIdentity===approved.configIdentity &&
+    payload.policyIdentity===approved.policyIdentity &&
+    payload.unitId==="moodle:capabilities" && payload.operationId==="moodle.capabilities.read" &&
+    payload.functionName==="core_webservice_get_site_info" &&
+    payload.restPath==="/webservice/rest/server.php" &&
+    payload.credentialRef==="G2A_TEST_ONLY" && payload.credentialGeneration==="G2A_TEST_1" &&
+    Number.isSafeInteger(nowUnix) &&
+    nowUnix>=payload.notBeforeUnix && nowUnix<payload.expiresAtUnix);
+  if (!identity) throw journalError("G2-A permit binding mismatch", "g2a_operator_binding_denied");
+  const journal=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:approved.journalPolicy.maxBytes});
+  assertJournalIdentity(journal,approved);
+  const run=requireRun(journal,runId);
+  if (run.state!=="started" || run.runtimeEpoch!==runtimeEpoch ||
+    run.unitIds.length!==1 || run.unitIds[0]!=="moodle:capabilities" ||
+    run.reservedBudget.httpAttempts!==1 || run.reservedBudget.oauthAttempts!==0) {
+    throw journalError("G2-A started prepaid reservation absent", "g2a_reservation_missing");
+  }
+  // JSON reserved+started and scheduler lock must predate the atomic fence
+  // charge. A missing/replaced/invalid pre-provisioned fence is never repaired.
+  const lock=schedulerLockPath(ws.journalPath);
+  const lockRecord=readSchedulerLock(lock,ws.journalPath);
+  if (lockRecord.runId!==runId || lockRecord.runtimeEpoch!==runtimeEpoch ||
+      lockRecord.acquiredAtUnix!==run.reservedAtUnix) {
+    throw journalError("G2-A scheduler identity drift", "g2a_scheduler_identity_changed");
+  }
+  const db=g2aOpenFence(ws.journalPath,{readOnly:false});
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const spent=db.prepare("SELECT COUNT(*) AS count FROM spent_permit").get().count;
+      if(spent!==0)throw journalError("G2-A attempt already spent","g2a_nonce_spent_or_uncertain");
+      // Reinspect the exact JSON reservation and lease while the authoritative
+      // SQLite write transaction excludes competing nonce redeemers.
+      const fresh=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:approved.journalPolicy.maxBytes});
+      const current=requireRun(fresh,runId);
+      if(current.state!=="started"||fresh.grantRef!==approved.grantRef||
+        current.reservedBudget.httpAttempts!==1||current.reservedBudget.oauthAttempts!==0||
+        readSchedulerLock(lock,ws.journalPath).runId!==runId)g2aDurabilityFail();
+      db.prepare(`INSERT INTO spent_permit
+        (nonce,permit_digest,run_id,epoch,grant_ref,db_hash,journal_hash,
+          installation_id,database_identity,source_account,unit_id,operation_id,function_name,
+          max_http_attempts,max_oauth_attempts,credential_ref,credential_generation,
+          code_identity,config_identity,policy_identity,http_charged,oauth_charged,phase)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,'charged_unresolved')`)
+        .run(payload.nonce,permitDigest,runId,runtimeEpoch,approved.grantRef,
+          payload.dbPathHash,payload.journalPathHash,payload.installationId,payload.databaseIdentity,
+          payload.sourceAccount,payload.unitId,payload.operationId,payload.functionName,
+          payload.maxHttpAttempts,payload.maxOauthAttempts,payload.credentialRef,payload.credentialGeneration,
+          payload.codeIdentity,payload.configIdentity,payload.policyIdentity);
+      db.exec("COMMIT");
+    } catch (cause) {
+      try{db.exec("ROLLBACK");}catch{}
+      throw new ScheduledAcquisitionJournalError("G2-A nonce already spent or ledger unavailable", "g2a_nonce_spent_or_uncertain",cause);
+    }
+  } finally { db.close(); }
+  const receipt=Object.freeze(Object.create(null));
+  g2aRedeemed.set(receipt,Object.freeze({session,runId,runtimeEpoch,permitDigest,nonce:payload.nonce,
+    grantRef:approved.grantRef,dbHash:payload.dbPathHash,journalHash:payload.journalPathHash}));
+  return receipt;
+}
+export function consumeG2AOfflineRedemptionReceipt(receipt,{session,runId,grant}={}) {
+  requireG2AOffline();
+  const record=g2aRedeemed.get(receipt);
+  if (!record || g2aConsumed.has(receipt) || record.session!==session || record.runId!==runId ||
+    record.grantRef!==grant?.grantRef) throw journalError("G2-A nonce receipt invalid", "g2a_redemption_receipt_invalid");
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const db=g2aOpenFence(ws.journalPath);
+  let row;
+  try {row=db.prepare("SELECT * FROM spent_permit WHERE nonce=?").get(record.nonce);}
+  finally {db.close();}
+  if (row?.permit_digest!==record.permitDigest || row?.run_id!==runId || row?.epoch!==record.runtimeEpoch ||
+    row?.grant_ref!==record.grantRef || row?.db_hash!==record.dbHash || row?.journal_hash!==record.journalHash ||
+    row?.http_charged!==1 || row?.oauth_charged!==0 ||
+    !["charged_unresolved","released_unresolved","completed_simulation"].includes(row?.phase)) {
+    throw journalError("G2-A durable nonce mismatch", "g2a_redemption_receipt_invalid");
+  }
+  g2aConsumed.add(receipt);
+  return record;
+}
+
+export function inspectG2AOfflineRedemptionReceipt(receipt,{session,runId,grant}={}) {
+  requireG2AOffline();
+  const record=g2aRedeemed.get(receipt);
+  if (!record || g2aConsumed.has(receipt) || record.session!==session || record.runId!==runId ||
+    record.grantRef!==grant?.grantRef) throw journalError("G2-A nonce receipt invalid", "g2a_redemption_receipt_invalid");
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const db=g2aOpenFence(ws.journalPath);
+  try {
+    const row=db.prepare("SELECT * FROM spent_permit WHERE nonce=?").get(record.nonce);
+    if (row?.permit_digest!==record.permitDigest || row?.run_id!==runId || row?.epoch!==record.runtimeEpoch ||
+      row?.grant_ref!==record.grantRef || row?.db_hash!==record.dbHash || row?.journal_hash!==record.journalHash ||
+    row?.http_charged!==1 || row?.oauth_charged!==0 ||
+    !["charged_unresolved","released_unresolved","completed_simulation"].includes(row?.phase)) {
+      throw journalError("G2-A durable nonce mismatch", "g2a_redemption_receipt_invalid");
+    }
+    return record;
+  } finally {db.close();}
+}
+
+/** Private lease identity and actual on-disk lock, checked at BOTH HTTP boundaries. */
+export function assertG2AOfflineSingleFlight({session,lease,runId,runtimeEpoch}={}) {
+  requireG2AOffline();
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  if (!lease || !activeLeases.has(lease) || lease.runId!==runId ||
+    lease.runtimeEpoch!==runtimeEpoch || lease.journalPath!==ws.journalPath ||
+    lease.lockPath!==schedulerLockPath(ws.journalPath)) {
+    throw journalError("G2-A in-process lease invalid", "g2a_single_flight_invalid");
+  }
+  const run=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:1048576}).runs.find(r=>r.runId===runId);
+  const lock=readSchedulerLock(lease.lockPath,ws.journalPath);
+  if (!run || run.state!=="started" || run.runtimeEpoch!==runtimeEpoch ||
+    lock.runId!==runId || lock.runtimeEpoch!==runtimeEpoch || lock.acquiredAtUnix!==run.reservedAtUnix) {
+    throw journalError("G2-A disk lock changed", "g2a_single_flight_invalid");
+  }
+  return Object.freeze({verified:true,runId});
+}
+
+const g2aBoundaries=new WeakMap(),g2aBoundaryUsed=new WeakSet();
+const g2aPrepared=new WeakMap(),g2aPrepareUsed=new WeakSet();
+const g2aReleased=new WeakMap(),g2aReleaseUsed=new WeakSet();
+
+/** Capture independent previous-run boundary, before any ACQ-1 source call. */
+export function captureG2AOfflineSourceBoundary({session,grant,runId,runtimeEpoch,sourceAccount,
+  initialStateBinding,nowUnix,candidatePlanDigest,effectivePlanDigest}={}) {
+  requireG2AOffline();
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const approved=validateScheduledAcquisitionGrant(grant);
+  const journal=readScheduledAcquisitionJournal({journalPath:ws.journalPath,maxBytes:approved.journalPolicy.maxBytes});
+  assertJournalIdentity(journal,approved);
+  const run=requireRun(journal,runId);
+  if (sourceAccount!==approved.accounts.moodle||run.state!=="started"||run.runtimeEpoch!==runtimeEpoch||
+    run.unitIds.join()!=="moodle:capabilities"||run.candidatePlanDigest!==candidatePlanDigest||
+    run.effectivePlanDigest!==effectivePlanDigest||run.reservedBudget.httpAttempts!==1||
+    run.reservedBudget.oauthAttempts!==0||canonicalJson(run.initialStateBinding)!==canonicalJson(initialStateBinding)) {
+    throw journalError("G2-A precycle binding invalid", "g2a_boundary_invalid");
+  }
+  const access=inspectWorldStateAccess(ws.dbPath);
+  if (access.owner||access.publication||access.leases.some(l=>l.kind==="write")) {
+    throw journalError("G2-A precycle World State busy", "g2a_boundary_invalid");
+  }
+  const replay=verifyReplay(ws.dbPath);
+  if (!replay.matched||replay.actualDigest!==initialStateBinding.replayDigest||
+    computeWorldStateDurableFingerprint(ws.dbPath)!==initialStateBinding.durableFingerprint) {
+    throw journalError("G2-A precycle binding drift", "g2a_boundary_invalid");
+  }
+  const store=openReadOnlyStore(ws.dbPath);
+  let priorRunId;
+  try {
+    if (store.integrityCheck()!=="ok"||store.getStatus().activeLocks!==0) {
+      throw journalError("G2-A SQLite busy", "g2a_boundary_invalid");
+    }
+    priorRunId=store.getLatestRunForScope({sourceType:"vu_moodle",sourceAccount,scope:"source_capabilities"})?.id??null;
+  } finally {store.close();}
+  const witness=Object.freeze(Object.create(null));
+  g2aBoundaries.set(witness,Object.freeze({session,grantRef:approved.grantRef,runId,runtimeEpoch,
+    sourceAccount,initialStateBinding:structuredClone(initialStateBinding),candidatePlanDigest,
+    effectivePlanDigest,nowUnix,priorRunId,reservedBudget:structuredClone(run.reservedBudget)}));
+  return witness;
+}
+
+function verifyG2AOfflineSQLiteAndCycle(ws,bound,cycle,observed) {
+  const access=inspectWorldStateAccess(ws.dbPath);
+  if (access.owner||access.publication||access.leases.some(l=>l.kind==="write")) {
+    throw journalError("G2-A World State owner not released", "g2a_source_invalid");
+  }
+  const store=openReadOnlyStore(ws.dbPath);
+  try {
+    if (store.integrityCheck()!=="ok"||store.getStatus().activeLocks!==0) {
+      throw journalError("G2-A World State locks unresolved", "g2a_source_invalid");
+    }
+    const identity={sourceType:"vu_moodle",sourceAccount:bound.sourceAccount,scope:"source_capabilities"};
+    const latest=store.getLatestRunForScope(identity);
+    const projection=store.getProjectionScope(identity);
+    const checkpoint=store.getCheckpoint(identity);
+    if (!latest||latest.id===bound.priorRunId||latest.status!=="verified"||
+      latest.triggerName!=="supervised_acquisition"||latest.operationMode!=="read_only"||
+      latest.startedAt!==new Date(bound.nowUnix*1000).toISOString()||
+      latest.finishedAt!==latest.startedAt||latest.errorCode!==null||
+      !checkpoint||projection.status!=="verified"||
+      projection.lastCompleteRunId!==latest.id||checkpoint.lastCompleteRunId!==latest.id) {
+      throw journalError("G2-A independently verified capabilities scope absent", "g2a_source_invalid");
+    }
+    const db=new DatabaseSync(ws.dbPath,{readOnly:true});
+    let commit;
+    try {
+      db.exec("PRAGMA query_only=ON; BEGIN");
+      commit=db.prepare(`SELECT id,commit_kind FROM scope_commit WHERE source_type=? AND source_account=? AND scope=? AND run_id=? ORDER BY id DESC LIMIT 1`)
+        .get("vu_moodle",bound.sourceAccount,"source_capabilities",latest.id);
+      db.exec("COMMIT");
+    } finally {db.close();}
+    if (!commit||commit.commit_kind!=="complete_scope") {
+      throw journalError("G2-A complete scope commit absent", "g2a_source_invalid");
+    }
+    const replay=verifyReplay(ws.dbPath),fingerprint=computeWorldStateDurableFingerprint(ws.dbPath);
+    if (!replay.matched||replay.actualDigest===bound.initialStateBinding.replayDigest||
+      replay.actualDigest!==cycle?.finalReplayDigest||!/^[a-f0-9]{64}$/.test(fingerprint)||
+      cycle?.moodleSourceEvidence?.ownerId!==observed.ownerId) {
+      throw journalError("G2-A source replay/owner invalid", "g2a_source_invalid");
+    }
+    return Object.freeze({sourceRunId:latest.id,scopeCommitId:commit.id,
+      finalStateBinding:Object.freeze({replayDigest:replay.actualDigest,durableFingerprint:fingerprint})});
+  } finally {store.close();}
+}
+
+/** Release-preparation is privately branded and checked under mutation lock. */
+export function prepareG2AOfflineRelease({session,witness,nonceReceipt,transportReceipt,grant,
+  cycle,singleFlightLease,nowUnix}={}) {
+  requireG2AOffline();
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const bound=g2aBoundaries.get(witness);
+  const approved=validateScheduledAcquisitionGrant(grant);
+  if (!bound||g2aBoundaryUsed.has(witness)||bound.session!==session||bound.grantRef!==approved.grantRef||
+    !Number.isSafeInteger(nowUnix)||nowUnix<bound.nowUnix||cycle?.status!=="completed"||
+    cycle?.recoveryRequired!==false||cycle?.cycleId!==bound.runId||
+    cycle?.moodleSourceEvidence?.status!=="verified"||
+    cycle?.moodleSourceEvidence?.sourceKeys?.join()!=="capabilities"||
+    cycle?.moodleSourceEvidence?.scopes?.join()!=="source_capabilities") {
+    throw journalError("G2-A source boundary invalid", "g2a_boundary_invalid");
+  }
+  const nonce=inspectG2AOfflineRedemptionReceipt(nonceReceipt,{session,runId:bound.runId,grant:approved});
+  // consume the simulation transport receipt once. This receipt is never a
+  // producer of trusted_moodle_live_verified or provider-origin authority.
+  const observed=consumeG2AOfflineTransportReceipt(transportReceipt,
+    {session,runId:bound.runId,account:bound.sourceAccount});
+  if (observed.attempts!==1||observed.responses!==1||observed.ownerId===null) {
+    throw journalError("G2-A mock transport unpaired", "g2a_transport_invalid");
+  }
+  const source=verifyG2AOfflineSQLiteAndCycle(ws,bound,cycle,observed);
+  assertG2AOfflineSingleFlight({session,lease:singleFlightLease,runId:bound.runId,runtimeEpoch:bound.runtimeEpoch});
+  const ticket=mutateJournal({journalPath:ws.journalPath,maxBytes:approved.journalPolicy.maxBytes},journal=>{
+    assertJournalIdentity(journal,approved);
+    const run=requireRun(journal,bound.runId);
+    if (run.state!=="started"||run.runtimeEpoch!==bound.runtimeEpoch||
+      run.candidatePlanDigest!==bound.candidatePlanDigest||run.effectivePlanDigest!==bound.effectivePlanDigest||
+      canonicalJson(run.initialStateBinding)!==canonicalJson(bound.initialStateBinding)||
+      canonicalJson(run.reservedBudget)!==canonicalJson(bound.reservedBudget)) {
+      throw journalError("G2-A started journal changed", "g2a_journal_drift");
+    }
+    assertG2AOfflineSingleFlight({session,lease:singleFlightLease,runId:bound.runId,runtimeEpoch:bound.runtimeEpoch});
+    const ticket=Object.freeze(Object.create(null));
+    g2aPrepared.set(ticket,Object.freeze({session,bound,witness,runId:bound.runId,runtimeEpoch:bound.runtimeEpoch,
+      nonceDigest:nonce.permitDigest,nonceReceipt,source,observed,grantRef:approved.grantRef,lease:singleFlightLease}));
+    return {journal:clone(journal),result:ticket};
+  });
+  inspectG2AOfflineRedemptionReceipt(nonceReceipt,{session,runId:bound.runId,grant:approved});
+  g2aBoundaryUsed.add(witness);
+  return ticket;
+}
+
+/** Release the actual branded lease. A loss of release receipt leaves STARTED forever. */
+export function releaseG2AOfflinePreparedSingleFlight({session,ticket}={}) {
+  requireG2AOffline();
+  const value=g2aPrepared.get(ticket);
+  if (!value||g2aPrepareUsed.has(ticket)||value.session!==session) {
+    throw journalError("G2-A release preparation invalid", "g2a_release_invalid");
+  }
+  g2aPrepareUsed.add(ticket);
+  assertG2AOfflineSingleFlight({session,lease:value.lease,runId:value.runId,runtimeEpoch:value.runtimeEpoch});
+  releaseScheduledAcquisitionSingleFlight(value.lease);
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  // Spent+unresolved fence stays authoritative while the lock is absent.
+  g2aFencePhase(ws,value.runId,"charged_unresolved","released_unresolved");
+  if (fs.existsSync(schedulerLockPath(ws.journalPath))) {
+    throw journalError("G2-A scheduler lock resurfaced", "g2a_release_invalid");
+  }
+  const receipt=Object.freeze(Object.create(null));
+  g2aReleased.set(receipt,Object.freeze({session,ticket,runId:value.runId,runtimeEpoch:value.runtimeEpoch}));
+  return receipt;
+}
+
+/** G2-A terminal remains visibly simulated even when SQLite source was verified. */
+export function finalizeG2AOfflineSimulation({session,ticket,releaseReceipt,grant,nowUnix}={}) {
+  requireG2AOffline();
+  const value=g2aPrepared.get(ticket),released=g2aReleased.get(releaseReceipt);
+  const ws=inspectG2AOfflineSimulationWorkspace(session);
+  const approved=validateScheduledAcquisitionGrant(grant);
+  if (!value||!released||g2aReleaseUsed.has(releaseReceipt)||value.session!==session||
+    released.session!==session||released.ticket!==ticket||released.runId!==value.runId||
+    approved.grantRef!==value.grantRef||!Number.isSafeInteger(nowUnix)||nowUnix<value.bound.nowUnix) {
+    throw journalError("G2-A release receipt invalid", "g2a_release_invalid");
+  }
+  const result=mutateJournal({journalPath:ws.journalPath,maxBytes:approved.journalPolicy.maxBytes},journal=>{
+    assertJournalIdentity(journal,approved);
+    assertWallClockMonotonic(journal,nowUnix);
+    const run=requireRun(journal,value.runId);
+    if (run.state!=="started"||run.runtimeEpoch!==value.runtimeEpoch||
+      fs.existsSync(schedulerLockPath(ws.journalPath))) {
+      throw journalError("G2-A unreleased/changed scheduler", "g2a_release_invalid");
+    }
+    const newSource=verifyG2AOfflineSQLiteAndCycle(ws,value.bound,
+      {finalReplayDigest:value.source.finalStateBinding.replayDigest,
+        moodleSourceEvidence:{ownerId:value.observed.ownerId}},value.observed);
+    if (newSource.sourceRunId!==value.source.sourceRunId||
+      canonicalJson(newSource.finalStateBinding)!==canonicalJson(value.source.finalStateBinding)) {
+      throw journalError("G2-A source changed during release", "g2a_source_invalid");
+    }
+    inspectG2AOfflineRedemptionReceipt(value.nonceReceipt,{session,runId:value.runId,grant:approved});
+    const next=clone(journal),current=requireRun(next,value.runId);
+    const evidenceRef=`sha256:${sha256({version:"g2a-simulation-no-live-authority-v1",
+      runId:value.runId,nonceDigest:value.nonceDigest,sourceRunId:value.source.sourceRunId,
+      scopeCommitId:value.source.scopeCommitId,finalStateBinding:value.source.finalStateBinding})}`;
+    current.state="completed";current.completedAtUnix=nowUnix;
+    current.outcomeCategory="unknown";
+    current.finalStateBinding=value.source.finalStateBinding;
+    current.artifactRefs=[evidenceRef];current.uncertain=true;
+    current.outcomeProvenance="g2a_moodle_simulated";
+    current.unitOutcomes=[{unitId:"moodle:capabilities",disposition:"uncertain",dispatch:"dispatched",
+      providerContact:"attempted",publication:"unknown",errorCode:"recovery_required",retryNotBeforeUnix:null,
+      httpAttempts:1,oauthAttempts:0,evidenceRefs:[evidenceRef],
+      initialStateBinding:value.bound.initialStateBinding,finalStateBinding:null}];
+    next.updatedAtUnix=nowUnix;next.lastWallUnix=Math.max(next.lastWallUnix,nowUnix);
+    compactJournal(next,approved.journalPolicy);
+    return {journal:next,result:Object.freeze({simulationOnly:true,trust:"simulation_only",status:"completed_simulation",
+      outcomeProvenance:"g2a_moodle_simulated",runId:value.runId,sourceRunId:value.source.sourceRunId,
+      httpAttempts:1,oauthAttempts:0,evidenceRef})};
+  });
+  // JSON terminal precedes the fence terminal marker. If this update fails,
+  // the SQLite charged-unresolved row prevents future one-shot admission.
+  g2aFencePhase(ws,value.runId,"released_unresolved","completed_simulation");
+  g2aReleaseUsed.add(releaseReceipt);
+  return result;
 }
