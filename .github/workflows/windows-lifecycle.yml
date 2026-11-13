@@ -1,0 +1,54 @@
+name: Jarvis Windows Lifecycle (non-blocking)
+
+# CI-R1: the hosted Task Scheduler lifecycle proofs are timing-sensitive on
+# hosted Windows runners. They are not part of the required verification gate
+# (verify.yml); this workflow runs them on demand and nightly so regressions
+# stay visible without blocking merges.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-windows-lifecycle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lifecycle:
+    name: windows lifecycle / node-${{ matrix.node }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - "22.16.0"
+          - "22.23.2"
+
+    env:
+      CI: "true"
+      JARVIS_OPERATION_MODE: halt
+      JARVIS_ALLOW_NETWORK: "false"
+      JARVIS_CI_WINDOWS_LIFECYCLE: "1"
+
+    steps:
+      - name: Checkout without push credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run hosted Windows lifecycle proofs
+        run: node --test jarvis-core/test/scheduled-acquisition-windows-lifecycle.test.js
