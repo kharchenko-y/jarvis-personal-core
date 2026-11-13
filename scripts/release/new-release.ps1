@@ -15,14 +15,22 @@ Nothing that is running is changed; activation is activate-release.ps1.
 [CmdletBinding()]
 param(
   [string]$Commit = "origin/main",
-  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
+  # Empty = this script's checkout. Resolved below: Windows PowerShell 5.1 leaves $PSScriptRoot
+  # empty inside param() defaults.
+  [string]$RepoRoot = "",
   [string]$ReleasesRoot = (Join-Path $env:LOCALAPPDATA "Jarvis\releases"),
   [string]$SmokeDbPath = "",
   [switch]$Build
 )
 $ErrorActionPreference = "Stop"
+if (-not $RepoRoot) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path }
 
+# Native tools write warnings to stderr. Under Windows PowerShell 5.1 with "Stop" a redirected
+# stderr line becomes a terminating error and aborts the caller mid-run (an aborted smoke test
+# can leave its World State read lease behind). Native calls therefore run under "Continue"
+# and are judged by their exit code only.
 function Invoke-Git([string[]]$GitArgs) {
+  $ErrorActionPreference = "Continue"
   $out = & git -C $RepoRoot @GitArgs 2>&1
   if ($LASTEXITCODE -ne 0) { throw "git $($GitArgs -join ' ') failed: $out" }
   return ($out | Out-String).Trim()
@@ -63,6 +71,7 @@ $env:JARVIS_OPERATION_MODE = "halt"
 $env:JARVIS_ALLOW_NETWORK = "false"
 Push-Location $partial
 try {
+  $ErrorActionPreference = "Continue"
   & npm.cmd ci --offline --ignore-scripts --no-audit --no-fund | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "npm ci --offline failed (local npm cache incomplete?)." }
   & npm.cmd run check | Out-Null
@@ -80,6 +89,7 @@ try {
     }
   }
 } finally {
+  $ErrorActionPreference = "Stop"
   Pop-Location
 }
 
