@@ -30,7 +30,7 @@ It is **not** `run-acq1-live-two-cycle-proof.js` and never invokes it.
 | `jarvis-core/src/academic/sdr1-supervised-refresh.js` | grant, guards, World State checks, Moodle preflight, receipts |
 | `jarvis-core/src/cli/run-sdr1-supervised-refresh.js` | live wiring (same bindings as ACQ-1) |
 | `scripts/sdr1/run-sdr1-refresh.cmd` | task wrapper; sets read_only/network for its own process only; optional 3rd argument: Calendar/Gmail credentials directory (read in place) |
-| `scripts/sdr1/register-sdr1-refresh-task.ps1` | preview by default; `-Register` creates the task |
+| `scripts/sdr1/register-sdr1-refresh-task.ps1` | preview by default; `-Register` creates the task; `-StateDir`/`-MoodleEnv` (absolute, together, with `-CredentialsDir`) select the release-folder layout |
 | `scripts/sdr1/set-moodle-token.ps1` | owner-run; hidden input, verifies the token works before saving |
 | `scripts/sdr1/status.ps1` | read-only owner status: last receipt, guards, grant, task, residue |
 

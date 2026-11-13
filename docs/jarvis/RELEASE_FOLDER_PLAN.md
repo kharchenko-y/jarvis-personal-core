@@ -2,6 +2,8 @@
 
 Status: scripts ready (2026-11-13): `scripts/release/new-release.ps1`, `activate-release.ps1`,
 `smoke-release.mjs`; SDR-1 wrapper takes optional state-dir and Moodle-env arguments.
+`register-sdr1-refresh-task.ps1 -StateDir -MoodleEnv` passes them; `status.ps1` and
+`set-moodle-token.ps1` use `%LOCALAPPDATA%\Jarvis\sdr1-refresh` / `credentials` when present.
 No production change yet; each activation step below is
 owner-visible and announced first.
 

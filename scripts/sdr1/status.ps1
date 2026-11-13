@@ -1,16 +1,20 @@
 <#
 SDR-1 status (read-only). Shows the last refresh receipt, guards and the scheduled task.
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\status.ps1 [-DbPath <world-state.sqlite>]
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\status.ps1 [-DbPath <world-state.sqlite>] [-StateDir <dir>]
+Without -StateDir: %LOCALAPPDATA%\Jarvis\sdr1-refresh (release-folder layout) when it exists,
+otherwise data\sdr1-refresh in this checkout.
 Prints no credentials and no provider content.
 #>
 [CmdletBinding()]
 param(
   [string]$DbPath = "",
+  [string]$StateDir = "",
   [string]$TaskName = "Jarvis SDR-1 Academic Refresh"
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$state = Join-Path $repo "data\sdr1-refresh"
+$releaseState = Join-Path $env:LOCALAPPDATA "Jarvis\sdr1-refresh"
+$state = $(if ($StateDir) { $StateDir } elseif (Test-Path -LiteralPath $releaseState -PathType Container) { $releaseState } else { Join-Path $repo "data\sdr1-refresh" })
 
 function Line($label, $value) { "{0,-24} {1}" -f $label, $value }
 

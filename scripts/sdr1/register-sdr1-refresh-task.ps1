@@ -6,7 +6,11 @@ Default is a PREVIEW: nothing is created or changed unless -Register is passed.
 The protected task "Jarvis Academic Refresh MCP" is never touched.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\register-sdr1-refresh-task.ps1 `
-    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
+    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-StateDir C:\abs\sdr1-refresh -MoodleEnv C:\abs\moodle.env] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
+
+Release-folder layout (docs/jarvis/RELEASE_FOLDER_PLAN.md): -StateDir and -MoodleEnv (absolute,
+both or neither) keep SDR-1 state and the Moodle env file outside the code folder. They are the
+wrapper's 4th and 5th arguments, so -CredentialsDir is then required.
 
 Task properties:
   - runs only while the owner is logged on (no stored password), limited rights;
@@ -23,6 +27,9 @@ param(
   [Parameter(Mandatory = $true)][string]$DbPath,
   # Directory holding google-calendar.env and gmail-readonly.env (read in place).
   [string]$CredentialsDir = "",
+  # Release-folder layout: absolute SDR-1 state directory and Moodle env file (both or neither).
+  [string]$StateDir = "",
+  [string]$MoodleEnv = "",
   [string]$Morning = "06:00",
   [string]$Afternoon = "15:00",
   # Evening run keeps 6h workload scopes fresh into the evening (Fable F2).
@@ -53,7 +60,21 @@ if ($CredentialsDir) {
   $CredentialsDir = (Resolve-Path -LiteralPath $CredentialsDir).Path.TrimEnd('\')
   $argument += ' "' + $CredentialsDir + '"'
 }
+if ([bool]$StateDir -ne [bool]$MoodleEnv) { throw "StateDir and MoodleEnv must be given together." }
+if ($StateDir) {
+  if (-not $CredentialsDir) { throw "StateDir/MoodleEnv need CredentialsDir (wrapper argument order)." }
+  foreach ($p in @($StateDir, $MoodleEnv)) {
+    if (-not [System.IO.Path]::IsPathRooted($p) -or $p -match '"') { throw "StateDir and MoodleEnv must be absolute paths." }
+  }
+  if (-not (Test-Path -LiteralPath $StateDir -PathType Container)) { throw "StateDir does not exist." }
+  # Existence only; the file is never opened here.
+  if (-not (Test-Path -LiteralPath $MoodleEnv -PathType Leaf)) { throw "MoodleEnv file does not exist." }
+  $StateDir = (Resolve-Path -LiteralPath $StateDir).Path.TrimEnd('\')
+  $MoodleEnv = (Resolve-Path -LiteralPath $MoodleEnv).Path
+  $argument += ' "' + $StateDir + '" "' + $MoodleEnv + '"'
+}
 $argument += '"'
+$stopPath = $(if ($StateDir) { Join-Path $StateDir "STOP" } else { "data\sdr1-refresh\STOP" })
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument -WorkingDirectory $RepoRoot
 $triggers = @(
   (New-ScheduledTaskTrigger -Daily -At $Morning),
@@ -83,6 +104,7 @@ $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   triggers    = "$Morning, $Afternoon, $Evening daily (missed runs start after wake)" + $(if ($NoLogonRun) { "" } else { "; at logon +5 min" })
   execute     = "cmd.exe $argument"
   workingDir  = $RepoRoot
+  stateDir    = $(if ($StateDir) { $StateDir } else { "data\sdr1-refresh (in RepoRoot)" })
   runAs       = "$env:USERNAME (interactive only, limited)"
 } | Format-List
 
@@ -91,6 +113,6 @@ if (-not $Register) {
   return
 }
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings `
-  -Principal $principal -Description "SDR-1 supervised read-only academic refresh (owner grant required; kill switch: data\sdr1-refresh\STOP)" `
+  -Principal $principal -Description "SDR-1 supervised read-only academic refresh (owner grant required; kill switch: $stopPath)" `
   -Force | Out-Null
 Write-Host "Registered '$TaskName'."
