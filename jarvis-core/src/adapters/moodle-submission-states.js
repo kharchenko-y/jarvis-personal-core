@@ -1,4 +1,7 @@
-const MAX_ASSIGNMENTS = 50;
+// Bounded provider load: one status read per submittable assignment, at most
+// 5 concurrent. 50 was exceeded by a real course load (51 on 2026-11-12) and
+// failed every scheduled refresh; 200 keeps the bound with headroom.
+const MAX_ASSIGNMENTS = 200;
 const DEFAULT_CONCURRENCY = 3;
 
 export function createMoodleSubmissionStatesAdapter({
@@ -13,7 +16,6 @@ export function createMoodleSubmissionStatesAdapter({
   }
   if (!account) throw new TypeError("Moodle account identifier is required");
   if (!Array.isArray(assignments)) throw new TypeError("Verified assignment projection is required");
-  if (assignments.length > MAX_ASSIGNMENTS) throw new RangeError(`Submission status refresh is limited to ${MAX_ASSIGNMENTS} assignments`);
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 5) {
     throw new RangeError("Submission status concurrency must be between 1 and 5");
   }
@@ -26,6 +28,7 @@ export function createMoodleSubmissionStatesAdapter({
       courseName: assignment.courseName || "",
       name: assignment.name || "",
     }));
+  if (submittable.length > MAX_ASSIGNMENTS) throw new RangeError(`Submission status refresh is limited to ${MAX_ASSIGNMENTS} assignments`);
   if (submittable.some((assignment) => !Number.isInteger(assignment.id) || assignment.id <= 0)) {
     throw new TypeError("Assignment projection contains an invalid provider id");
   }

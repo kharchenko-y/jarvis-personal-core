@@ -158,10 +158,38 @@ test("adapter enforces bounded concurrency", async () => {
 });
 
 test("adapter refuses an unexpectedly large submission-status scope", () => {
-  const assignments = Array.from({ length: 51 }, (_, index) => ({ id: index + 1 }));
+  const assignments = Array.from({ length: 201 }, (_, index) => ({ id: index + 1 }));
   assert.throws(() => createMoodleSubmissionStatesAdapter({
     account: "moodle.example.test",
     assignments,
     client: { getAssignmentStatus() {} },
   }), RangeError);
+});
+
+test("adapter accepts a real-sized course load above the former 50-assignment cap", async () => {
+  // Regression: 51 assignments (2026-11-12) failed every scheduled refresh.
+  for (const length of [51, 200]) {
+    let calls = 0;
+    const adapter = createMoodleSubmissionStatesAdapter({
+      account: "moodle.example.test",
+      assignments: Array.from({ length }, (_, index) => ({ id: index + 1 })),
+      client: { async getAssignmentStatus() { calls += 1; return { lastattempt: { submission: { status: "new" }, graded: false } }; } },
+      now: () => 1_800_000_000_000,
+    });
+    const result = await adapter.read();
+    assert.equal(result.items.length, length);
+    assert.equal(calls, length, "exactly one status read per assignment");
+  }
+});
+
+test("assignments without submissions do not count toward the cap", () => {
+  const assignments = [
+    ...Array.from({ length: 200 }, (_, index) => ({ id: index + 1 })),
+    ...Array.from({ length: 30 }, (_, index) => ({ id: 1_000 + index, noSubmissions: true })),
+  ];
+  assert.doesNotThrow(() => createMoodleSubmissionStatesAdapter({
+    account: "moodle.example.test",
+    assignments,
+    client: { getAssignmentStatus() {} },
+  }));
 });
