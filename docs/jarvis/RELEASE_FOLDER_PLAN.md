@@ -1,6 +1,8 @@
 # Release folder plan (H1.3) — one tested code copy for writer and reader
 
-Status: plan, 2026-11-13. No production change yet; each activation step below is
+Status: scripts ready (2026-11-13): `scripts/release/new-release.ps1`, `activate-release.ps1`,
+`smoke-release.mjs`; SDR-1 wrapper takes optional state-dir and Moodle-env arguments.
+No production change yet; each activation step below is
 owner-visible and announced first.
 
 ## Problem (Fable F5)
