@@ -1,15 +1,18 @@
 <#
-SDR-1: registers (or previews) the twice-daily supervised read-only refresh task.
+SDR-1: registers (or previews) the supervised read-only refresh task:
+06:00, 15:00 and 20:00 daily, plus once shortly after the owner logs on.
 
 Default is a PREVIEW: nothing is created or changed unless -Register is passed.
 The protected task "Jarvis Academic Refresh MCP" is never touched.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\register-sdr1-refresh-task.ps1 `
-    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-Morning 06:00] [-Afternoon 15:00] [-Register]
+    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
 
 Task properties:
   - runs only while the owner is logged on (no stored password), limited rights;
   - StartWhenAvailable: a run missed during sleep starts after wake;
+  - a logon run (5 minute delay) covers a laptop that was off at the scheduled times;
+    when nothing is due SDR-1 is a no-op without provider access;
   - never wakes the computer; 30 minute execution limit; a second instance is ignored;
   - no retries (RestartCount 0). SDR-1 itself also enforces single-flight and a
     minimum interval, so a late "missed" start cannot double-run.
@@ -22,6 +25,9 @@ param(
   [string]$CredentialsDir = "",
   [string]$Morning = "06:00",
   [string]$Afternoon = "15:00",
+  # Evening run keeps 6h workload scopes fresh into the evening (Fable F2).
+  [string]$Evening = "20:00",
+  [switch]$NoLogonRun,
   [string]$TaskName = "Jarvis SDR-1 Academic Refresh",
   [switch]$Register
 )
@@ -31,7 +37,7 @@ $protected = "Jarvis Academic Refresh MCP"
 if ($TaskName -ieq $protected -or $TaskName -notmatch '^Jarvis SDR-1 [A-Za-z0-9 ._-]{1,60}$') {
   throw "Refusing task name '$TaskName' (protected or outside the SDR-1 namespace)."
 }
-foreach ($t in @($Morning, $Afternoon)) {
+foreach ($t in @($Morning, $Afternoon, $Evening)) {
   if ($t -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { throw "Time '$t' must be HH:mm." }
 }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
@@ -51,8 +57,14 @@ $argument += '"'
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument -WorkingDirectory $RepoRoot
 $triggers = @(
   (New-ScheduledTaskTrigger -Daily -At $Morning),
-  (New-ScheduledTaskTrigger -Daily -At $Afternoon)
+  (New-ScheduledTaskTrigger -Daily -At $Afternoon),
+  (New-ScheduledTaskTrigger -Daily -At $Evening)
 )
+if (-not $NoLogonRun) {
+  $logon = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+  $logon.Delay = "PT5M"
+  $triggers += $logon
+}
 $settings = New-ScheduledTaskSettingsSet `
   -StartWhenAvailable `
   -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
@@ -68,7 +80,7 @@ $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   mode        = $(if ($Register) { "register" } else { "preview_only" })
   taskName    = $TaskName
   existing    = [bool]$existing
-  triggers    = "$Morning, $Afternoon daily (missed runs start after wake)"
+  triggers    = "$Morning, $Afternoon, $Evening daily (missed runs start after wake)" + $(if ($NoLogonRun) { "" } else { "; at logon +5 min" })
   execute     = "cmd.exe $argument"
   workingDir  = $RepoRoot
   runAs       = "$env:USERNAME (interactive only, limited)"

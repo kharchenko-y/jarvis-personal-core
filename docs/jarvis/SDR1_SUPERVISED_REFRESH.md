@@ -5,6 +5,12 @@ supervised live run completed against the production World State; owner-register
 `Jarvis SDR-1 Academic Refresh` runs daily at 06:00 and 15:00 (local time). Calendar and
 Gmail are implemented but not yet granted. Main HQ review is still required before merge.
 
+Update 2026-11-13: merged to `main` (PR #175). Grant: Moodle and Calendar. Schedule: 06:00,
+15:00 and 20:00 daily plus one run 5 minutes after the owner logs on (a laptop that was off
+at 06:00 otherwise missed the morning refresh; the evening run keeps the 6-hour workload
+scopes fresh into the evening). The minimum interval and due/skip planning keep extra
+triggers cheap: nothing due means a no-op without provider access.
+
 Owner request: refresh automatically twice a day (morning, afternoon) so ChatGPT sees
 current Moodle / Calendar / Gmail state without a manual PowerShell refresh.
 
