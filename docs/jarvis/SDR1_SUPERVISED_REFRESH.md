@@ -136,6 +136,13 @@ Staging artifacts (`data/sdr1-refresh/artifacts`) contain World State copies; af
 clean run only the newest 8 SDR-1 artifact directories are kept. After a recovery stop
 nothing is pruned.
 
+Every Calendar/Gmail publication also moves the previous whole database aside next to the
+World State (`<db>.pre-calendar-promotion-<unix>`, `<db>.pre-gmail-promotion-<unix>`), each
+with full personal data. After a verified-clean run (completed or ordinary stop) only the
+newest 3 per kind, ordered by the unix suffix, are kept. Failed candidates, other archive
+kinds, other databases and directories are never touched; after a recovery stop nothing is
+pruned. These copies are rollback points, not backups: they sit on the same disk.
+
 ## Manual recovery (owner + agent)
 
 1. `status.ps1 -DbPath <db>` shows the latch and whether residue exists beside the database.

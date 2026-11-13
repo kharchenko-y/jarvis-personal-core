@@ -46,6 +46,10 @@ export const SDR1_MAX_GRANT_LIFETIME_SECONDS = 31 * 86_400;
 export const SDR1_MIN_RUN_INTERVAL_SECONDS = 30 * 60;
 export const SDR1_RECEIPT_RETENTION = 120;
 export const SDR1_ARTIFACT_RETENTION = 8;
+// Whole-database copies the Calendar/Gmail promotion moves aside next to the
+// World State on every publication (<db>.pre-<kind>-promotion-<unix>). Each
+// holds full personal data; the newest few per kind stay as rollback points.
+export const SDR1_DATABASE_ARCHIVE_RETENTION = 3;
 export const SDR1_GRANT_EXPIRY_WARNING_SECONDS = 3 * 86_400;
 // A lock whose content cannot be read (crash between create and write) is
 // only cleared once it is clearly older than any legitimate run.
@@ -421,6 +425,7 @@ export async function runSdr1SupervisedRefresh({
         receipt.addWarning("freshness_after_unavailable");
       }
       pruneArtifacts(path.join(root, SDR1_FILES.artifacts));
+      pruneDatabaseArchives(databasePath);
       return finish({ status: result.status, stopReason: result.stopReason ?? null });
     }
     // An ordinary stop claims ownership was released. Verify that too: a stop
@@ -435,6 +440,7 @@ export async function runSdr1SupervisedRefresh({
     // without pruning here, a source failing every run (e.g. Gmail) would
     // accumulate World State staging copies twice a day.
     pruneArtifacts(path.join(root, SDR1_FILES.artifacts));
+    pruneDatabaseArchives(databasePath);
     return finish({ status: "stopped", stopReason: safeErrorCode({ code: result.stopReason }, "sdr1_cycle_stopped") });
   } finally {
     lock.release();
@@ -645,6 +651,39 @@ function pruneArtifacts(artifactRoot) {
     (target) => fs.rmSync(target, { recursive: true, force: true }),
     { directories: true },
   );
+}
+
+// Only after a verified-clean run (ownership released, replay matched): keep
+// the newest SDR1_DATABASE_ARCHIVE_RETENTION promotion archives per kind,
+// ordered by the unix suffix in the name. Exact-name files of THIS database
+// only; anything else (failed candidates, other databases, directories) is
+// never touched. Best-effort: a failed prune never fails the run.
+export function pruneDatabaseArchives(databasePath, keep = SDR1_DATABASE_ARCHIVE_RETENTION) {
+  const dir = path.dirname(databasePath);
+  const base = path.basename(databasePath);
+  let names;
+  try {
+    names = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+  const removed = [];
+  for (const kind of ["calendar", "gmail"]) {
+    const prefix = `${base}.pre-${kind}-promotion-`;
+    const archives = names
+      .filter((name) => name.startsWith(prefix) && /^[0-9]{9,11}$/.test(name.slice(prefix.length)))
+      .map((name) => ({ name, unix: Number(name.slice(prefix.length)) }))
+      .sort((a, b) => b.unix - a.unix);
+    for (const archive of archives.slice(keep)) {
+      try {
+        fs.rmSync(path.join(dir, archive.name));
+        removed.push(archive.name);
+      } catch {
+        // Best-effort retention.
+      }
+    }
+  }
+  return removed;
 }
 
 function pruneByName(dir, pattern, keep, remove, { directories = false } = {}) {
