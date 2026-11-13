@@ -353,3 +353,62 @@ test("SDR-1 hardening: refusals before a run are visible in latest-receipt when 
   assert.equal(fs.existsSync(path.join(dir, "absent")), false);
   assert.equal(writeSdr1RefusalReceipt("relative/path", { errorCode: "x" }), false);
 });
+
+// ------------------------------------------------------------------ database archive retention
+
+test("SDR-1 hardening: verified-clean runs keep only the newest promotion archives per kind; recovery keeps all", async (t) => {
+  const seed = (fixture) => {
+    const dir = path.dirname(fixture.dbPath);
+    const base = path.basename(fixture.dbPath);
+    const names = [
+      ...[1794000001, 1794000002, 1794000003, 1794000004, 1794000005].map((unix) => `${base}.pre-calendar-promotion-${unix}`),
+      ...[1790000001, 1790000002, 1790000003, 1790000004].map((unix) => `${base}.pre-gmail-promotion-${unix}`),
+      `${base}.failed-calendar-promotion-1794000000`,
+      `${base}.pre-gmail-enrollment-publication-1790000000`,
+      `${base}.pre-calendar-promotion-notanumber`,
+      `other.sqlite.pre-calendar-promotion-1794000000`,
+    ];
+    for (const name of names) fs.writeFileSync(path.join(dir, name), "synthetic");
+    // A directory with an archive-like name is never removed.
+    fs.mkdirSync(path.join(dir, `${base}.pre-calendar-promotion-1700000000`));
+    // mtime must not drive the order: make the oldest-named archive the newest file.
+    const late = new Date((NOW + 10_000) * 1_000);
+    fs.utimesSync(path.join(dir, `${base}.pre-calendar-promotion-1794000001`), late, late);
+    return { dir, base };
+  };
+
+  const clean = createFixture(t, "archives-clean");
+  const { dir, base } = seed(clean);
+  const { receipt } = await run(clean);
+  assert.equal(receipt.status, "completed");
+  const left = fs.readdirSync(dir).filter((name) => name.includes(".pre-") || name.includes(".failed-")).sort();
+  assert.deepEqual(left, [
+    `${base}.failed-calendar-promotion-1794000000`,
+    `${base}.pre-calendar-promotion-1700000000`,
+    `${base}.pre-calendar-promotion-1794000003`,
+    `${base}.pre-calendar-promotion-1794000004`,
+    `${base}.pre-calendar-promotion-1794000005`,
+    `${base}.pre-calendar-promotion-notanumber`,
+    `${base}.pre-gmail-enrollment-publication-1790000000`,
+    `${base}.pre-gmail-promotion-1790000002`,
+    `${base}.pre-gmail-promotion-1790000003`,
+    `${base}.pre-gmail-promotion-1790000004`,
+    `other.sqlite.pre-calendar-promotion-1794000000`,
+  ].sort());
+  assert.ok(fs.existsSync(clean.dbPath), "the World State itself is untouched");
+
+  const stopped = createFixture(t, "archives-stop");
+  const stopSeed = seed(stopped);
+  const stop = await run(stopped, { createOperations: async () => ({ operations: { moodle: async () => ({ status: "failed" }) } }) });
+  assert.equal(stop.receipt.status, "stopped");
+  assert.equal(fs.readdirSync(stopSeed.dir).filter((name) => name.startsWith(stopSeed.base + ".pre-calendar-promotion-17940")).length, 3);
+
+  const broken = createFixture(t, "archives-recovery");
+  const brokenSeed = seed(broken);
+  const recovery = await run(broken, {
+    createOperations: async () => ({ operations: { moodle: async () => ({ status: "verified_in_place", nextReplayDigest: "f".repeat(64) }) } }),
+  });
+  assert.equal(recovery.receipt.status, "recovery_required");
+  assert.equal(fs.readdirSync(brokenSeed.dir).filter((name) => name.startsWith(brokenSeed.base + ".pre-calendar-promotion-17940")).length, 5,
+    "recovery never prunes rollback copies");
+});
