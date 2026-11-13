@@ -17,6 +17,18 @@ Safety boundary:
 
 The gate runs `npm run verify`, rejects tracked-tree mutation and emits bounded machine-readable evidence.
 
+Required checks for `main`: `verify / ubuntu-latest / node-22.16.0` and `verify / windows-latest / node-22.16.0`.
+
+### Non-blocking hosted Windows lifecycle lane (CI-R1, 2026-11-08)
+
+Two hosted-only proofs in `jarvis-core/test/scheduled-acquisition-windows-lifecycle.test.js`
+register a real synthetic Task Scheduler task on the hosted runner. They are timing-sensitive
+(launch latency against the task's own 5-minute UTC grid) and failed intermittently, which
+blocked unrelated PRs. They are now opt-in via `JARVIS_CI_WINDOWS_LIFECYCLE=1` and run only in
+`.github/workflows/windows-lifecycle.yml` (manual dispatch + nightly). A red run there is a
+defect to investigate, not a merge gate. All other Windows tests, including the rest of that
+file, still run in the required gate.
+
 Current verified functional code baseline: commit `b3ef9e5023d43a231d906754a1207529132562b8`, hosted workflow run `33908862740`, **88 connector + 443 core = 531 tests**, green on Ubuntu and Windows.
 
 ## Level 2 — self-hosted Windows World State verifier

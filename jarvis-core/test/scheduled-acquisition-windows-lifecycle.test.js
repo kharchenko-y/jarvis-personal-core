@@ -16,6 +16,20 @@ import {
 } from "../src/academic/scheduled-acquisition-windows-task.js";
 import { runAcq2bSyntheticWorker, ACQ2B_STANDALONE_RECEIPT_LIMIT } from "../src/cli/scheduled-acquisition-windows-worker.js";
 
+// CI-R1: the two hosted Task Scheduler lifecycle proofs below register a real
+// task on the hosted Windows runner and are timing-sensitive (launch latency
+// against the task's own 5-minute UTC grid). They no longer gate `npm run verify`
+// or the required PR checks; they run only in the separate
+// `.github/workflows/windows-lifecycle.yml` (manual dispatch + nightly), which
+// sets JARVIS_CI_WINDOWS_LIFECYCLE=1. The RUNNER_ENVIRONMENT guard inside each
+// test is unchanged: they still never run on a workstation.
+function hostedLifecycleSkip() {
+  if (process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true") return true;
+  if (process.env.JARVIS_CI_WINDOWS_LIFECYCLE !== "1") {
+    return "CI-R1: hosted lifecycle proof runs only in windows-lifecycle.yml";
+  }
+  return false;
+}
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const launcher = path.join(repoRoot, "scripts/acq2b-windows/launch-contained.ps1");
 const manager = path.join(repoRoot, "scripts/acq2b-windows/manage-synthetic-task.ps1");
@@ -472,7 +486,7 @@ test("Windows job: timeout terminates real child and grandchild heartbeats",
   } finally {if(proc.exitCode===null)proc.kill();}
 });
 test("Windows synthetic task install inspect idempotent update remove never affects other task inventory",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
+  {skip:hostedLifecycleSkip()},async(t)=>{
   // Hosted CI runner only; a local workstation lifecycle proof is separately authorized.
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
   const run=(mode,interval="5")=>runPowerShell(manager,["-Mode",mode,"-IntervalMinutes",interval]);
@@ -1293,7 +1307,7 @@ test("B4-F forensic envelope is fixed, enum-clamped, secret-free, and bounded",t
 });
 
 test("B4: queued and late manual wakes cannot enter an atomically retired Windows fixture",
-  {skip:process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"},async(t)=>{
+  {skip:hostedLifecycleSkip()},async(t)=>{
   if(process.env.RUNNER_ENVIRONMENT!=="github-hosted") return;
   const fixture=path.join(os.tmpdir(),"jarvis-acq2b-default");
   const retired=fixture+".retiring";
