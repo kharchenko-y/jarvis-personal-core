@@ -18,6 +18,11 @@ full membership of that scope in `scope_commit_member` (entity key, `content_has
 A change set between two complete commits of the same scope is therefore a set difference of two
 **complete enumerations** — not an inference. Partial or failed runs produce no complete commit.
 
+Commits are never pruned today (append-only journal; no `DELETE FROM scope_commit` in the code),
+so a 7-day window has a baseline whenever refreshes ran. Each commit stores the full scope
+membership, so the database grows with every refresh (≈ 9 MiB on 2026-11-14); a future commit
+retention policy must keep at least the largest window.
+
 ## Tool
 
 `academic_changes`, read-only, one bounded argument:
