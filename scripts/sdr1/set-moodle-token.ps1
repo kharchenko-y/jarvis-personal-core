@@ -1,11 +1,15 @@
 <#
 SDR-1: owner-only helper that stores the VU Moodle token for unattended refresh.
-The token is typed hidden, written to data\credentials\moodle.env (gitignored) and never echoed.
+The token is typed hidden, written to <credentials dir>\moodle.env and never echoed.
+Credentials dir: -CredentialsDir, else %LOCALAPPDATA%\Jarvis\credentials (release-folder layout)
+when it exists, else data\credentials in this checkout (gitignored).
 Run it yourself:  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\set-moodle-token.ps1
 #>
+param([string]$CredentialsDir = "")
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$dir = Join-Path $repo "data\credentials"
+$releaseCreds = Join-Path $env:LOCALAPPDATA "Jarvis\credentials"
+$dir = $(if ($CredentialsDir) { $CredentialsDir } elseif (Test-Path -LiteralPath $releaseCreds -PathType Container) { $releaseCreds } else { Join-Path $repo "data\credentials" })
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $secure = Read-Host "VU Moodle token, or the whole moodlemobile://token=... link (hidden)" -AsSecureString
 $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
@@ -41,4 +45,4 @@ try {
   [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
   $plain = $null
 }
-Write-Host "Token works. Saved to data\credentials\moodle.env (value not shown)."
+Write-Host "Token works. Saved to $(Join-Path $dir 'moodle.env') (value not shown)."

@@ -5,6 +5,12 @@ supervised live run completed against the production World State; owner-register
 `Jarvis SDR-1 Academic Refresh` runs daily at 06:00 and 15:00 (local time). Calendar and
 Gmail are implemented but not yet granted. Main HQ review is still required before merge.
 
+Update 2026-11-13: merged to `main` (PR #175). Grant: Moodle and Calendar. Schedule: 06:00,
+15:00 and 20:00 daily plus one run 5 minutes after the owner logs on (a laptop that was off
+at 06:00 otherwise missed the morning refresh; the evening run keeps the 6-hour workload
+scopes fresh into the evening). The minimum interval and due/skip planning keep extra
+triggers cheap: nothing due means a no-op without provider access.
+
 Owner request: refresh automatically twice a day (morning, afternoon) so ChatGPT sees
 current Moodle / Calendar / Gmail state without a manual PowerShell refresh.
 
@@ -24,7 +30,7 @@ It is **not** `run-acq1-live-two-cycle-proof.js` and never invokes it.
 | `jarvis-core/src/academic/sdr1-supervised-refresh.js` | grant, guards, World State checks, Moodle preflight, receipts |
 | `jarvis-core/src/cli/run-sdr1-supervised-refresh.js` | live wiring (same bindings as ACQ-1) |
 | `scripts/sdr1/run-sdr1-refresh.cmd` | task wrapper; sets read_only/network for its own process only; optional 3rd argument: Calendar/Gmail credentials directory (read in place) |
-| `scripts/sdr1/register-sdr1-refresh-task.ps1` | preview by default; `-Register` creates the task |
+| `scripts/sdr1/register-sdr1-refresh-task.ps1` | preview by default; `-Register` creates the task; `-StateDir`/`-MoodleEnv` (absolute, together, with `-CredentialsDir`) select the release-folder layout |
 | `scripts/sdr1/set-moodle-token.ps1` | owner-run; hidden input, verifies the token works before saving |
 | `scripts/sdr1/status.ps1` | read-only owner status: last receipt, guards, grant, task, residue |
 
@@ -135,6 +141,13 @@ progress; `2` stopped, grant refused, World State busy elsewhere or unreadable l
 Staging artifacts (`data/sdr1-refresh/artifacts`) contain World State copies; after a
 clean run only the newest 8 SDR-1 artifact directories are kept. After a recovery stop
 nothing is pruned.
+
+Every Calendar/Gmail publication also moves the previous whole database aside next to the
+World State (`<db>.pre-calendar-promotion-<unix>`, `<db>.pre-gmail-promotion-<unix>`), each
+with full personal data. After a verified-clean run (completed or ordinary stop) only the
+newest 3 per kind, ordered by the unix suffix, are kept. Failed candidates, other archive
+kinds, other databases and directories are never touched; after a recovery stop nothing is
+pruned. These copies are rollback points, not backups: they sit on the same disk.
 
 ## Manual recovery (owner + agent)
 
