@@ -12,7 +12,8 @@ academic severity (P2). v1 is deliberately narrower than revision 1.
 Revision 3 (2026-11-14) answers `CODEX_REVIEW_ACADEMIC_CHANGES_TOOL_01.REV2.REVIEW.md` (reviewed
 `c88a6aa`): presence in the current observation is not first appearance (P1-1); pair proof is
 separated from currency (P1-2); members are verified against their events, runs and hashes
-(P1-3); severity wording, opening-time events and read-budget refinements.
+(P1-3); severity wording, opening-time events and read-budget refinements. Revision 3.1: runs
+blocked with `scope_locked` are skipped when choosing the latest meaningful attempt.
 
 ## Problem
 
@@ -120,10 +121,14 @@ the result is. Freshness never decides stage A, and stage B never creates items.
   runs considered, `started_at` must not decrease with `rowid`; a contradiction →
   `result: unknown`, reason `run_order_inconsistent` (the readers today order by `rowid` in replay
   and by `started_at, rowid` in the read session; the tool checks they agree instead of picking one).
-- **Latest attempt** = the newest run after the current commit, if any:
+- **Latest meaningful attempt** = the newest run after the current commit, **skipping** runs that
+  are `blocked` with `scope_locked`. A `scope_locked` run only says another refresh held the scope;
+  it carries no outcome of its own, so it is transparent: the status of the attempt before it
+  (if any) stays in force. It can neither close nor hide an earlier unfinished, failed or blocked
+  attempt. If every run after the current commit is `scope_locked`, there is no meaningful
+  attempt and only freshness applies. The meaningful attempt then decides:
   - `failed`, or `blocked` with any code other than `scope_locked` → `currency: latest_refresh_failed`
     or `refresh_blocked`;
-  - `blocked` with `scope_locked` (another refresh held the scope) → no downgrade by itself;
   - `attempted` without `finished_at`: within the task execution limit (30 min) of `started_at`
     → `currency: refresh_in_progress`; older → `currency: latest_refresh_unknown`;
   - `verified` without a newer commit cannot happen for a complete scope; if seen →
@@ -247,6 +252,7 @@ canonical answer.
 | New `failed` run with a real stale projection, then `skipped`/no-op, then a new complete commit (also via an H1.2 generation status) | Historical items with `latest_refresh_failed` and both times; empty delta after the unclosed failure → `unknown` (`latest_refresh_not_confirmed`); the downgrade lifts only with the new complete commit. |
 | Zero paired items, fresh current, no positive items | `unknown` (`insufficient_pairs`); `no_date_changes` never used. |
 | `attempted` run without `finished_at` (inside and beyond 30 min); `blocked` with `scope_locked` vs another code; equal `started_at` with different rowid order | `refresh_in_progress` / `latest_refresh_unknown`; `scope_locked` alone does not downgrade; contradictory orders → `run_order_inconsistent`. |
+| Fresh current commit → `attempted` run without `finished_at` → later run `blocked` with `scope_locked`; empty delta (inside and beyond 30 min of the unfinished start) | The `scope_locked` run is skipped and the unfinished attempt stays the latest meaningful one: `currency: refresh_in_progress` / `latest_refresh_unknown`, `result: unknown` (`latest_refresh_not_confirmed`); `no_date_changes` is never returned. With a non-empty delta: historical items with both observation times, still no `no_date_changes`. |
 | Member count and event bounds match, but the commit run belongs to another scope, a member event is foreign, missing or `removed`, or `payload_json` does not hash to `content_hash`; payload id ≠ entity key | Scope `unknown` (`baseline_invalid`/`current_invalid`); no date change, no "no date changes", no count from the bad row; an ordinary carry-forward member stays valid. |
 | One item: `dueUnix` earlier and `cutoffUnix` later in the same pair | One item, two field changes in schema order, severity `critical`, `reviewRequired: true`; identical on a repeated request. |
 
