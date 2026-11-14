@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — proposal, revision 3
+# Published generation contract (H1.2) — proposal, revision 4
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -17,6 +17,13 @@ publication, with exact attempt identity (P1-1); one admission moment for author
 revocation, pinning and deletion, a recoverable root lock, and pin release after a worker is
 terminated at the request deadline (P1-2); the reviewer's answers to the three open questions;
 final-file verification order and per-source results.
+
+Revision 4 (2026-11-14) answers `CODEX_REVIEW_PUBLISHED_GENERATION_01.REV3.REVIEW.md` (reviewed
+`2ee5ca1` + `c3fe93c`): pins are removed only on **exact exit confirmations** from the parent
+(P1-1); the publication lock is an **OS named pipe released when its actual holder ends**,
+verified on Windows for terminated workers and killed processes (P1-2,
+`codex-exchange/PUBLISHED_GENERATION_LOCK_PRIMITIVE_CHECK.md`); the final rename and the manifest
+commit happen under one lock hold (P1-3); `verifiedScopes` come from the final copy's checkpoints.
 
 ## Problem
 
@@ -48,7 +55,7 @@ not under the `current` release junction, not under the live database folder).
 published\
   authorization.json        control record (P1-3), owner-written
   manifest.json             the only pointer: eligible generation + latest attempt (P1-2)
-  publication.lock          exclusive-create lock: manifest/authorization commits, retention
+  (lock)                    OS named pipe \\.\pipe\jarvis-publication-<installationId>; no lock file
   generations\gen-<unix>-<id8>.sqlite     immutable, publisher-only, unique names
   generations\.staging-<pid>-<processStart>-<uuid>.sqlite   never served; removed only after its owner is gone
   pins\<generation>.<serverInstanceId>.<requestId>.pin       reader pins (admission moment)
@@ -59,7 +66,7 @@ published\
   other reparse points are rejected (`lstat` + Windows reparse attribute), on publish and on read.
 - Only the publisher (SDR-1 process) creates generations. A generation is never modified after
   it is named. Readers never write inside `generations\`.
-- Writable coordination (`pins\`, `publication.lock`, temp files of `manifest.json`) is separate
+- Writable coordination (`pins\`, temp files of `manifest.json`) is separate
   from immutable data. The generation opener does **not** use `openReadOnlyStore`'s lease
   directory beside the file: it opens the copy SQLite read-only with no sidecar writes, and pins
   are the reader's only coordination.
@@ -92,10 +99,22 @@ ok (`ownershipReleased && replayMatched`) for `completed`, `no_op` or an ordinar
    the logical identity is `F`).
 4. Release the slot. Any mismatch in 2–3 → delete the staging file, outcome
    `publication = failed` with a bounded code; the manifest keeps its generation.
-5. Rename the staging file to `generations\gen-<unix>-<id8>.sqlite` (same directory, so a
-   rename, never a copy), then commit the manifest (below). Until the rename, the staging file is
-   protected from cleanup by its owner record (see Lock and staging ownership); a rename deferred
-   past the slot release keeps that protection.
+5. **One publication-lock hold for the final step.** Hashing, verification and closing the
+   staging file all happen before, outside the lock. Then, holding the publication lock:
+   re-read and confirm `authorization.json` (`state = enabled`, same `epoch`, `bindingSetId`) and
+   the exact `started` attempt (`installationId`, `epoch`, `bindingSetId`, `seq`); rename the
+   staging file to `generations\gen-<unix>-<id8>.sqlite` (same directory, a rename, never a copy);
+   commit the manifest that names it; release the lock. Retention also runs only under this lock,
+   so it can never observe a final-named generation that the manifest does not yet reference.
+   Generation names are unique, so a committed manifest always names a complete file. If the
+   holder dies between the rename and the commit, the lock is released by the OS, the previous
+   manifest stays valid, and the unreferenced `gen-…` file is an orphan that retention may delete
+   (it is neither current nor pinned). If any confirmation fails, the staging file is deleted and
+   nothing is renamed. Until its rename the staging file is protected by its owner (see Staging
+   ownership).
+6. **`verifiedScopes`** of the new generation are taken from the scope checkpoints proven inside
+   the final copy under the stable source view (step 3), not from the run's outcome: a scope counts
+   as verified only with its checkpoint time and complete-commit identity in that copy.
 
 **Label.** A generation is labelled as "World State checked under the publication guard at
 `checkedAtUnix`", not as the exact end state of the triggering run. Attribution to the exact
@@ -115,7 +134,7 @@ No publication after `recovery_required`, a latch, a refusal or a failed post-ru
 ## Manifest: generation, attempts and per-source restrictions (P1-2, revision 3 P1-1)
 
 `manifest.json` is the only pointer and is replaced atomically (write temp in the root, flush,
-`rename` with replace) while holding `publication.lock`:
+`rename` with replace) while holding the publication lock:
 
 ```json
 {
@@ -140,7 +159,7 @@ No publication after `recovery_required`, a latch, a refusal or a failed post-ru
     "outcome": "started | completed | no_op | stopped | failed | recovery_required",
     "publication": "published | unchanged | deferred | failed | not_attempted",
     "boundSources": ["moodle", "calendar"],
-    "sources": { "moodle": "verified | failed | blocked | excluded_error | skipped | not_due | not_granted", "calendar": "…", "gmail": "…" }
+    "sources": { "moodle": "unknown | verified | failed | blocked | excluded_error | skipped | not_due | not_granted", "calendar": "…", "gmail": "…" }
   },
   "sourceState": {
     "moodle": {
@@ -166,7 +185,7 @@ provider content. `boundSources` are the sources bound by the authorization and 
 attempt; they are the upper bound of what an attempt can affect while its per-source results are
 not yet known.
 
-### Attempt identity (exact, under `publication.lock`)
+### Attempt identity (exact, holding the publication lock)
 
 - **Start.** SDR-1 allocates `seq = stored.seq + 1` and commits
   `attempt = { seq, startedAtUnix, outcome: "started", publication: "not_attempted", boundSources,
@@ -186,10 +205,12 @@ not yet known.
 - **Latch before grant/lock.** SDR-1 returns `blocked_recovery_required` before the grant and
   `run.lock` checks (`sdr1-supervised-refresh.js:247-265`) and must keep doing so without any
   provider access. In enabled mode it additionally records an **operational observation**
-  `operational.writerLatch = { observedAtUnix }` under `publication.lock`. It allocates no `seq`,
+  `operational.writerLatch = { observedAtUnix }` holding the publication lock. It allocates no `seq`,
   never finishes or rewrites another attempt, and sets a `writer_recovery_required` restriction on
   every bound source. The observation is cleared only by the first attempt that finishes
-  `completed` or `no_op` after the latch is gone.
+  `completed` or `no_op` after the latch is gone. If the observation itself cannot be written, the
+  only guarantee is the previous one: existing restrictions stay and the data age keeps growing;
+  the SDR-1 receipt records `latch_observation_unwritable`.
 
 ### Per-source restriction (one open restriction per source in v1)
 
@@ -230,7 +251,7 @@ not yet known.
 
 ## Authorization and revocation (P1-3)
 
-`authorization.json` is a durable control record, updated only under `publication.lock`:
+`authorization.json` is a durable control record, updated only while holding the publication lock:
 
 ```json
 {
@@ -248,14 +269,14 @@ not yet known.
   sets `state: revoked` in place. Account rebinding = a new enable with the new binding (new
   epoch); every generation and manifest of an older epoch is denied.
 - The publisher reads the authorization before work and **checks it again under
-  `publication.lock` at commit**: revoked or a changed epoch → no generation commit (the
+  the publication lock at commit**: revoked or a changed epoch → no generation commit (the
   attempt may still be recorded for the owner's diagnosis; the reader denies anyway).
 - The reader checks on admission: authorization present and valid, `state = enabled`,
   `manifest.epoch = authorization.epoch`, `manifest.installationId` and `bindingSetId` equal, and
   the reader's own `bindingSetId` (from its config) equals the authorization's. Missing, invalid
   or revoked → closed failure. Revocation survives restart and later scheduled refreshes because
   nothing but an owner enable can flip it back.
-- **In-flight cutoff:** the admission moment is the **pin write** under `publication.lock` (see
+- **In-flight cutoff:** the admission moment is the **pin write** while holding the publication lock (see
   Reader admission). A revocation or epoch change committed under the lock before the pin denies
   the request; a request pinned earlier may complete. Synchronizing an in-progress response with
   revocation is not provided in v1.
@@ -276,7 +297,7 @@ Pointer mode is opt-in per deployment.
 
 All of the following happen inside the request worker, in this order:
 
-1. **Under `publication.lock`** (bounded wait, below): read and validate `authorization.json` and
+1. **Holding the publication lock** (bounded wait, below): read and validate `authorization.json` and
    `manifest.json`; check `state = enabled`, equal `installationId`, `epoch`, `bindingSetId`, and
    the reader's own `bindingSetId`; select exactly `manifest.generation.name`; **write the pin**
    `pins\<generation>.<serverInstanceId>.<requestId>.pin`. Release the lock. The pin write is
@@ -285,37 +306,53 @@ All of the following happen inside the request worker, in this order:
    SHA-256 of the pinned file equals `fileSha256` (every admission, no cache in v1; measured
    ≈ 9 MiB today, bounded by the request deadline); open SQLite read-only from the pinned path;
    schema check by the existing reader; build the answer; **close SQLite**.
-3. **Under `publication.lock`:** remove the own pin. Release the lock.
+3. **Holding the publication lock:** remove the own pin. Release the lock. Then post the result.
 
 Publication commits, revocation, epoch changes and deletion use the same lock. The lock is held
 only for metadata reads/writes and the deletion of one bounded batch; hashing, SQLite, backup and
 directory scans never run under it. If the generation file is missing in step 2 the reader
 releases its pin and repeats step 1 **once**; it never selects a file by directory scan.
 
-### Pin lifecycle when a worker is terminated
+### Pin lifecycle: removal only on exact exit confirmations (revision 4 P1-1)
 
-The MCP parent server must not import `node:fs` (conformance G10/G12), so it never touches pins
-itself. It owns only in-memory facts:
+The MCP parent server must not import `node:fs` (conformance G10/G12), so it never touches pins.
+It holds only in-memory facts:
 
-- `serverInstanceId`: random per server process start, passed to every worker;
-- a `requestId` per request, passed to its worker;
-- the set of `requestId`s whose worker has **not yet confirmed exit** (removed only on the
-  worker's `exit` event, including after `worker.terminate()` at the deadline or on cancel,
-  `academic-refresh-server.js:464-520`).
-
-Every worker receives that live set in `workerData`. A pin of the same `serverInstanceId` whose
-`requestId` is not in the live set belongs to a worker that has exited; the next admission (step 1)
-or retention pass removes it under the lock. A worker terminated with SQLite open therefore keeps
-its generation protected until its exit is confirmed. If the terminated thread leaked a file
-handle, Windows refuses the delete with a sharing violation and retention retries later (no
-failure). Pins of another `serverInstanceId` are reclaimable only after the owning server process
-is proven gone (pid not running, or running with a different process start time recorded in the
-pin); otherwise they protect their generation.
+- `serverInstanceId`: random per server process start; `requestId`: unique per request, never
+  reused within a `serverInstanceId`; both are written into the pin name.
+- **Exit confirmations**: when a worker's `exit` event fires — on every settle path: normal
+  result, client cancel, deadline `terminate()`, worker error — the parent records
+  `{serverInstanceId, requestId}` as *exited*. A result message, a call to `terminate()` or the
+  absence of an id from an earlier list is **not** a confirmation; only `exit` is. The current
+  server handles `exit` separately from the result (`academic-refresh-server.js:464-520`); the
+  implementation must record the confirmation on all paths, including after a result was
+  already delivered.
+- The parent passes the current set of confirmed exits whose cleanup is not yet confirmed to each
+  new worker (`workerData`). A worker, holding the publication lock, removes a pin of its own
+  `serverInstanceId` **only if** that pin's `requestId` is in the confirmed-exit set, and reports
+  back which ids it removed or found already absent. The parent drops an entry only on that report.
+  A stale set merely delays cleanup; it can never authorize removing a live pin (a request that
+  started after the snapshot is not in the confirmed set).
+- The queue is bounded (256 entries). When it is full the parent stops admitting new requests
+  (`pin_cleanup_backlog`, bounded unavailable) until reports drain it; no entry is ever dropped
+  by age. A lost report (the cleaning worker itself terminated) leaves the entry; the next worker
+  repeats the idempotent cleanup and reports the pin as absent.
+- In the normal path the worker removes its **own** pin after closing SQLite and before posting
+  its result; no confirmation is needed for the own pin.
+- Verified on Windows (lock check, run 2): a worker terminated while holding an open read-only
+  `DatabaseSync` releases the database file — rename and delete succeed after `terminate()`, and
+  fail with `EBUSY` while it is open. A sharing violation on delete therefore only delays rotation;
+  pin safety comes from the protocol.
+- Pins of another `serverInstanceId` (a previous server process) are removed only after that
+  process is proven gone. MCP workers can only test pid existence (`process.kill(pid, 0)`); an
+  existing pid counts as alive (conservative). The exact pid + process-start-time check is done by
+  SDR-1 and by the owner recovery script.
 
 ### Bounded waits and codes
 
-Lock wait inside the request budget: at most 500 ms, then `publication_lock_contended`
-(bounded unavailable answer). A lock that cannot be recovered safely → `publication_lock_recovery_required`.
+Lock wait inside the request budget: at most 500 ms of polling, then `publication_lock_contended`
+(bounded unavailable answer). There is no lock recovery step: the OS releases the pipe when its
+holder ends. Any acquisition error other than "held" fails closed (`publication_lock_unavailable`).
 
 ### Trust boundary
 
@@ -328,31 +365,40 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
 - Target: keep 4 generations, plus a byte budget (initially 4 × current size; the live database
   is ~9 MiB). Pinned or current generations may temporarily exceed the target. If the budget
   prevents staging, keep serving the current generation and report `publication = failed (budget)`.
-- Reclaim only generations that are neither current nor pinned, under `publication.lock`, one
+- Reclaim only generations that are neither current nor pinned, holding the publication lock, one
   bounded batch per lock hold. A failed Windows delete (sharing violation) leaves the candidate
   for a later pass; it never fails the run.
 
-### Lock and staging ownership
+### Publication lock: OS named pipe (revision 4 P1-2)
 
-- `publication.lock` is acquired by writing an owner record (pid, process start time,
-  `serverInstanceId` or SDR-1 run id, purpose, acquired time) to a unique temp file, flushing it,
-  and **hard-linking** it to `publication.lock` (atomic create-with-content; `EEXIST` = held).
-  The temp file is then removed. Release = delete `publication.lock` after checking it still
-  contains the own owner record.
-- **Recovery:** a contender may remove a foreign lock only after proving its owner process is gone
-  (pid not running, or running with a different process start time). Age alone never allows
-  removal. A lock file without a readable owner record cannot arise from the hard-link protocol
-  (the content exists before the name); if it is found (manual damage, foreign tool) the result is
-  `publication_lock_recovery_required`: an owner-run recovery script removes it only when no SDR-1
-  run and no MCP server is running, and verifies the current generation afterwards.
-- **Liveness checks by role.** MCP workers cannot spawn processes (`node:child_process` is
-  forbidden in the MCP files), so they test only whether the recorded pid exists
-  (`process.kill(pid, 0)`); an existing pid counts as alive even if it was reused (conservative:
-  protection persists, never premature deletion). The exact pid + process-start-time check is done
-  by SDR-1 and by the owner recovery script, which may resolve a reused pid.
-- Crash points covered: after link before any metadata write (lock recovered by owner check,
-  manifest untouched); after the temp manifest write before rename (temp ignored and removed by
-  recovery); after the manifest rename before lock release (new manifest valid, lock recovered).
+- The lock is the named pipe `\\.\pipe\jarvis-publication-<installationId>`. Acquire = create
+  the first (only) pipe instance; held = creation fails. Node: `net.createServer().listen(name)`,
+  where `EADDRINUSE` and `EBUSY` both mean held (a .NET holder surfaces as `EBUSY`). PowerShell owner
+  scripts: `System.IO.Pipes.NamedPipeServerStream(name, In, 1)`. The server never reads: every
+  incoming connection is destroyed immediately. Release = close the server.
+- **The actual holder** is whoever runs the critical section: the MCP request worker, the SDR-1
+  process, or the owner's PowerShell script (enable, revoke, recovery). The OS releases the pipe
+  when that holder ends — verified for a worker terminated by `worker.terminate()` inside a
+  synchronous loop and while idle, for a killed process, and for a PowerShell holder, 50/50 cycles
+  (`PUBLISHED_GENERATION_LOCK_PRIMITIVE_CHECK.md`). There is therefore no owner record, no lock file,
+  no age rule and no recoverer; two recoverers cannot race because nothing is recovered.
+- **After every acquisition** the holder validates `authorization.json` and `manifest.json`
+  (parse, exact keys, epochs, hashes of the referenced generation's metadata) before acting, and
+  deletes temp manifests left by a dead holder (temps are only written while holding the lock, so
+  any temp seen at acquisition belongs to a holder that ended). A failed validation →
+  `publication_metadata_invalid`: no admission, no publication; owner recovery restores the last
+  valid manifest from the generation set (`gen-…` files plus their recorded hashes).
+- Crash points: after acquisition before any write (nothing to repair); after the temp manifest
+  write before its rename (temp removed by the next holder); after the generation rename before
+  the manifest commit (orphan `gen-…`, previous manifest valid); after the manifest rename (new
+  manifest valid). In every case the OS has already released the lock.
+- Fallback: an exclusive-share file handle (`UV_FS_O_EXLOCK`) passed the same tests but depends on
+  a libuv constant that Node 22 does not export (`0x10000000`); it is not used in v1.
+- Residual risk: a local process of the same user could squat the pipe name and deny service; it
+  cannot gain access through it.
+
+### Staging ownership
+
 - **Staging** files carry their owner in the name (`.staging-<pid>-<processStart>-<uuid>.sqlite`).
   Recovery deletes a staging file only after proving its owner process is gone; a live writer's
   staging is never removed.
@@ -377,7 +423,8 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
 | Copy fails schema/integrity/replay/fingerprint | deletes staging, `publication = failed` | previous generation, `failed` exposed |
 | Interrupted after attempt start | attempt stays `started`; next start converts it to `refresh_unconfirmed` | unknown immediately; label changes after 35 min |
 | Worker terminated at the deadline with the copy open | — | pin kept until worker exit confirmed, then reclaimed |
-| Lock holder crashed | — | `publication_lock_contended` until recovery by owner check |
+| Lock holder crashed (worker terminated, process killed) | OS releases the pipe; next holder validates metadata | normal admission after validation |
+| Holder died between generation rename and manifest commit | orphan `gen-…`, previous manifest valid | previous generation |
 | Revoked | no generation commit | closed failure until owner enable |
 | Binding changed (owner enable, new epoch) | next clean run publishes | closed failure until then |
 | Manifest/authorization missing or corrupt | — | closed failure |
@@ -401,11 +448,18 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
 | Latch already present when SDR-1 starts | No provider access, no `seq`, `operational.writerLatch` recorded, bound sources `writer_recovery_required`; cleared only by a later clean finish. |
 | `started` commit fails in enabled mode | No provider access; run `stopped` with `publication_status_unwritable`. |
 | Revocation or epoch change committed immediately before the pin | Request denied; no pin left behind. |
-| Lock holder process exits while holding `publication.lock` (after link, after temp manifest, after rename) | Contenders get `publication_lock_contended`; recovery by owner check only; published generation intact and readable afterwards. |
+| Holder ends while holding the pipe lock: worker terminated under the lock while the server lives; process killed; PowerShell holder exits (after acquisition, after temp manifest, after generation rename, after manifest rename) | The pipe is free immediately; the next holder validates metadata before admission or revocation; the published generation stays intact and readable when its integrity and the authorization hold; never two holders. |
 | Worker terminated at the deadline with SQLite open; next request; next rotation | Pin stays while the worker has not confirmed exit; reclaimed after exit; rotation then deletes or retries on sharing violation; no served generation lost. |
 | Validation/read continues while a deletion is attempted | Pinned generation not deleted; deletion skipped or retried. |
 | Live staging preparation vs. a concurrent recovery pass | Staging of a live owner never removed; orphaned staging removed only after the owner is proven gone. |
 | Final artifact verified only after `DELETE` mode and closed handles | A copy with sidecars or a mismatch of `F`/`D` after finalization is never named or committed. |
+| Request A started before request B; B pins the generation before A is admitted | A keeps B's pin (B is not in A's confirmed-exit set); after B's `exit` the next worker removes exactly B's pin and reports it. |
+| Client cancels with SQLite open; normal result posted before `exit`; the cleanup report is lost | Pin stays until the confirmed exit; cleanup is repeated idempotently; every report refers to the same `requestId`. |
+| Confirmed-exit queue full | New requests get `pin_cleanup_backlog`; no entry dropped by age. |
+| Rotation runs right after the final rename, before the manifest commit; holder killed between the two | Impossible while the holder lives (same lock hold); after the kill the previous manifest is valid and the orphan `gen-…` may be deleted. |
+| Live verified, post-check passes, the published copy carries an older checkpoint for at least one restricted scope | Restriction stays; lifted only when every restricted scope is verified inside the final copy. |
+| `started` manifest read by a request before any result | Affected sources already downgraded on that first read; `sources` values are `unknown` at start. |
+| Latch observation cannot be written | No provider access; the reader keeps showing the previous restrictions and a growing age; the SDR-1 receipt records `latch_observation_unwritable`. |
 
 Plus the Fable F1 scenario: residue in the live DB → MCP worker in pointer mode returns a normal
 answer with the old `lastVerifiedAtUnix` and a growing age.
@@ -431,8 +485,8 @@ answer with the old `lastVerifiedAtUnix` and a growing age.
 
 ## Open questions for review
 
-1. Pin bookkeeping keeps the parent server free of `node:fs` by passing the live request set to
-   each worker and reclaiming stale pins on the next admission. Is that an acceptable placement of
-   the guarantee the reviewer asked to hold "at the parent level"?
-2. Is the hard-link lock (atomic create-with-content) acceptable on the target NTFS volume, or
-   should v1 use an OS lock primitive released on process exit?
+1. Is the bounded confirmed-exit queue with `pin_cleanup_backlog` on overflow acceptable, or
+   should overflow keep admitting and only delay retention?
+2. Should the server keep an instance-liveness pipe (`jarvis-mcp-instance-<serverInstanceId>`,
+   held by the parent through `node:net`, no file access) so that pins of a dead previous server
+   can be cleared without the pid heuristic?
