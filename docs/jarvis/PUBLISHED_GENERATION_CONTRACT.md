@@ -345,6 +345,11 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
   (the content exists before the name); if it is found (manual damage, foreign tool) the result is
   `publication_lock_recovery_required`: an owner-run recovery script removes it only when no SDR-1
   run and no MCP server is running, and verifies the current generation afterwards.
+- **Liveness checks by role.** MCP workers cannot spawn processes (`node:child_process` is
+  forbidden in the MCP files), so they test only whether the recorded pid exists
+  (`process.kill(pid, 0)`); an existing pid counts as alive even if it was reused (conservative:
+  protection persists, never premature deletion). The exact pid + process-start-time check is done
+  by SDR-1 and by the owner recovery script, which may resolve a reused pid.
 - Crash points covered: after link before any metadata write (lock recovered by owner check,
   manifest untouched); after the temp manifest write before rename (temp ignored and removed by
   recovery); after the manifest rename before lock release (new manifest valid, lock recovered).
