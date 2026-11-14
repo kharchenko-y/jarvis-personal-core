@@ -90,7 +90,7 @@ function scheduleFixture() {
   return {
     timed: [{ providerKey: "gcal:event-1", calendarId: "vu-calendar", calendarName: "VU", eventId: "event-1",
       summary: CALENDAR_WITNESS, location: "Room 101", status: "confirmed", transparency: "opaque",
-      selfResponseStatus: "accepted", calendarRole: "schedule", allDay: false, pointInTime: false,
+      selfResponseStatus: "accepted", calendarRole: "schedule", calendarRoleReason: "schedule_calendar_name", allDay: false, pointInTime: false,
       startsUnix: GENERATED_AT + 7200, endsUnix: GENERATED_AT + 10800, startDate: null, endDateExclusive: null,
       timing: "upcoming" }],
     allDay: [], conflicts: [], totalTimed: 1, totalAllDay: 0, totalConflicts: 0,

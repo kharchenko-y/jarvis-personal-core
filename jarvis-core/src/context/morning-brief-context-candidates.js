@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { calendarItemTextAllowed } from "./calendar-egress-policy.js";
 
 export const MORNING_BRIEF_CONTEXT_CANDIDATES_VERSION = "morning-brief-context-candidates-v1";
 export const MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS = Object.freeze({
@@ -168,7 +169,12 @@ function scheduleCandidate(family, section, value, stateFreshness) {
     .map((item, index) => calendarItem(item, `${section}.timed[${index}]`));
   const keptAllDay = allDay.slice(0, MORNING_BRIEF_CONTEXT_CANDIDATE_LIMITS.maxProjectedItemsPerSection)
     .map((item, index) => calendarItem(item, `${section}.allDay[${index}]`));
-  const conflicts = rawConflicts.map((item, index) => calendarConflict(item, index, section));
+  // Conflict sides carry no role evidence of their own: their text is released only for items
+  // of this section that passed the egress text policy (fail closed for anything else).
+  const textAllowedProviderKeys = new Set([...timed, ...allDay]
+    .filter((item) => calendarItemTextAllowed(item) && typeof item.providerKey === "string")
+    .map((item) => item.providerKey));
+  const conflicts = rawConflicts.map((item, index) => calendarConflict(item, index, section, textAllowedProviderKeys));
   uniqueConflictIds(conflicts, `${section}.conflicts`);
   return makeCandidate(family, section, "KNOWN", stateFreshness, {
     available: true,
@@ -275,10 +281,12 @@ function announcement(value, path) {
 
 function calendarItem(value, path) {
   const item = plain(value, path);
+  const textAllowed = calendarItemTextAllowed(item);
   return {
     providerKey: textOrNull(item.providerKey, `${path}.providerKey`), calendarId: textOrNull(item.calendarId, `${path}.calendarId`),
     calendarName: textOrNull(item.calendarName, `${path}.calendarName`), eventId: textOrNull(item.eventId, `${path}.eventId`),
-    summary: textOrNull(item.summary, `${path}.summary`), location: textOrNull(item.location, `${path}.location`),
+    summary: textAllowed ? textOrNull(item.summary, `${path}.summary`) : null,
+    location: textAllowed ? textOrNull(item.location, `${path}.location`) : null,
     status: textOrNull(item.status, `${path}.status`), transparency: textOrNull(item.transparency, `${path}.transparency`),
     selfResponseStatus: textOrNull(item.selfResponseStatus, `${path}.selfResponseStatus`), calendarRole: textOrNull(item.calendarRole, `${path}.calendarRole`),
     allDay: boolOrNull(item.allDay), pointInTime: boolOrNull(item.pointInTime), startsUnix: integerOrNull(item.startsUnix), endsUnix: integerOrNull(item.endsUnix),
@@ -352,19 +360,23 @@ function crossSourceConflict(value, index) {
   };
 }
 
-function calendarConflict(value, index, section) {
+function calendarConflict(value, index, section, textAllowedProviderKeys) {
   const path = `${section}.conflicts[${index}]`;
   const item = plain(value, path);
   const identity = { key: textOrNull(item.key, `${path}.key`), leftProviderKey: textOrNull(item.leftProviderKey, `${path}.leftProviderKey`), rightProviderKey: textOrNull(item.rightProviderKey, `${path}.rightProviderKey`), overlapStartUnix: integerOrNull(item.overlapStartUnix), overlapEndUnix: integerOrNull(item.overlapEndUnix) };
   return {
     id: conflictId("calendar", identity), kind: "calendar_time_overlap", ...identity, overlapSeconds: integerOrNull(item.overlapSeconds),
-    left: item.left == null ? null : conflictSide(item.left, `${path}.left`), right: item.right == null ? null : conflictSide(item.right, `${path}.right`),
+    left: item.left == null ? null : conflictSide(item.left, `${path}.left`, textAllowedProviderKeys),
+    right: item.right == null ? null : conflictSide(item.right, `${path}.right`, textAllowedProviderKeys),
   };
 }
 
-function conflictSide(value, path) {
+function conflictSide(value, path, textAllowedProviderKeys) {
   const item = plain(value, path);
-  return { providerKey: textOrNull(item.providerKey, `${path}.providerKey`), calendarId: textOrNull(item.calendarId, `${path}.calendarId`), eventId: textOrNull(item.eventId, `${path}.eventId`), summary: textOrNull(item.summary, `${path}.summary`), location: textOrNull(item.location, `${path}.location`), status: textOrNull(item.status, `${path}.status`), selfResponseStatus: textOrNull(item.selfResponseStatus, `${path}.selfResponseStatus`), startsUnix: integerOrNull(item.startsUnix), endsUnix: integerOrNull(item.endsUnix) };
+  const textAllowed = typeof item.providerKey === "string" && textAllowedProviderKeys.has(item.providerKey);
+  return { providerKey: textOrNull(item.providerKey, `${path}.providerKey`), calendarId: textOrNull(item.calendarId, `${path}.calendarId`), eventId: textOrNull(item.eventId, `${path}.eventId`),
+    summary: textAllowed ? textOrNull(item.summary, `${path}.summary`) : null,
+    location: textAllowed ? textOrNull(item.location, `${path}.location`) : null, status: textOrNull(item.status, `${path}.status`), selfResponseStatus: textOrNull(item.selfResponseStatus, `${path}.selfResponseStatus`), startsUnix: integerOrNull(item.startsUnix), endsUnix: integerOrNull(item.endsUnix) };
 }
 
 function limitation(value, path) {
