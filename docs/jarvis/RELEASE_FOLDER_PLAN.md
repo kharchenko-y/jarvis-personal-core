@@ -4,8 +4,16 @@ Status: scripts ready (2026-11-13): `scripts/release/new-release.ps1`, `activate
 `smoke-release.mjs`; SDR-1 wrapper takes optional state-dir and Moodle-env arguments.
 `register-sdr1-refresh-task.ps1 -StateDir -MoodleEnv` passes them; `status.ps1` and
 `set-moodle-token.ps1` use `%LOCALAPPDATA%\Jarvis\sdr1-refresh` / `credentials` when present.
-No production change yet; each activation step below is
-owner-visible and announced first.
+Activated 2026-11-13/14: release `20261113-7394bce4`; SDR-1 task and the MCP start script both
+run it. Each activation step below is owner-visible and announced first.
+
+Lesson (2026-11-13): the MCP server only starts when `import.meta.url` equals `argv[1]`. Node
+reports the junction's real target in `import.meta.url`, so a start through `...\current\...`
+exited silently with code 0. Rule: anything that starts the MCP server passes the **resolved
+junction target** (`(Get-Item ...\current).Target`), never the junction path. The server itself
+is not changed: the parent server must not import `node:fs` (conformance G10/G12), so it cannot
+resolve real paths. A release smoke test that imports modules does not exercise the start path;
+check `/healthz` and the listening process path after every MCP restart.
 
 ## Problem (Fable F5)
 
@@ -48,9 +56,10 @@ The database stays where it is until a separate owner decision (`Downloads` → 
    - SDR-1 task: `RepoRoot = %LOCALAPPDATA%\Jarvis\current`, explicit `--state-dir` and
      `--moodle-env` (wrapper gains two optional arguments);
    - move `data\sdr1-refresh` and `data\credentials\moodle.env` out of the dev clone;
-   - MCP start script: `$repo` → `%LOCALAPPDATA%\Jarvis\current` (needs a restart of the
-     protected MCP task — owner-visible);
-   - `runningSha` in the MCP answer = release commit.
+   - MCP start script: `$repo` = the resolved target of `%LOCALAPPDATA%\Jarvis\current`
+     (needs a restart of the protected MCP task — owner-visible);
+   - `runningSha` in the MCP answer = release commit, read from the release's `release.json`
+     (a release folder has no `.git`).
 4. After that the dev clone is development-only: `git checkout` there can no longer change what
    runs.
 
