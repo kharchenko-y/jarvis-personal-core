@@ -7,18 +7,27 @@ import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { SDR1_GRANT_SCOPE, SDR1_GRANT_VERSION, runSdr1SupervisedRefresh, sdr1ExitCode } from "../src/academic/sdr1-supervised-refresh.js";
-import { createSdr1Publisher } from "../src/academic/sdr1-publication.js";
-import { createPublicationCandidate } from "../src/publication/publication-candidate.js";
 import {
-  PUBLICATION_CANONICAL_SCOPES,
+  SDR1_FILES,
+  SDR1_GRANT_SCOPE,
+  SDR1_GRANT_VERSION,
+  runSdr1SupervisedRefresh,
+  sdr1ExitCode,
+} from "../src/academic/sdr1-supervised-refresh.js";
+import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
+import { createSdr1Publisher } from "../src/academic/sdr1-publication.js";
+import { createPublicationCandidate, ownerClearStaging } from "../src/publication/publication-candidate.js";
+import {
+  PUBLICATION_LIMITS,
   PublicationError,
+  commitPublicationAttempt,
   ownerEnablePublication,
   ownerResetPublication,
   ownerRevokePublication,
   publicationPaths,
   readPublicationPair,
   sha256File,
+  startPublicationAttempt,
   withPublicationLock,
 } from "../src/publication/publication-store.js";
 import { verifyReplay } from "../src/replay.js";
@@ -29,13 +38,16 @@ import { computeWorldStateDurableFingerprint } from "../src/world-state-durable-
 const OBSERVED = 1_800_000_000;
 const START = OBSERVED + 2 * 86_400; // every Moodle scope is due
 const ACCOUNT = "emokymai.vu.lt";
+// The fixture is derived from what the standard plan schedules (the freshness policy), not from
+// the publication's own scope list.
+const SCHEDULED_MOODLE_SCOPES = Object.freeze(Object.values(ACADEMIC_FRESHNESS_POLICY.sources).map((entry) => entry.scope));
 const BINDING = Object.freeze({
   moodle: { mode: "bound", account: ACCOUNT },
   calendar: { mode: "disabled", account: null },
   gmail: { mode: "disabled", account: null },
 });
 
-function createFixture(t) {
+function createFixture(t, { omitScope = null } = {}) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "jarvis-sdr1-pub-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const stateDir = path.join(dir, "state");
@@ -44,7 +56,7 @@ function createFixture(t) {
   const observedAt = new Date(OBSERVED * 1_000).toISOString();
   const store = openStore(dbPath);
   try {
-    for (const scope of PUBLICATION_CANONICAL_SCOPES.moodle.scopes) {
+    for (const scope of SCHEDULED_MOODLE_SCOPES.filter((entry) => entry !== omitScope)) {
       const runId = `synthetic-${scope}`;
       store.startRun({ id: runId, triggerName: "sdr1-publication-test", sourceType: "vu_moodle", sourceAccount: ACCOUNT,
         scope, operationMode: "read_only", startedAt: observedAt });
@@ -73,22 +85,40 @@ function createFixture(t) {
   };
 }
 
-function run(fixture, { moodle = "verified", publisher = undefined, publisherOptions = {} } = {}) {
+function run(fixture, {
+  moodle = "verified", publisher = undefined, publisherOptions = {}, preflight = null, account = ACCOUNT, calls = null,
+} = {}) {
   const at = fixture.nextRun();
+  const counted = calls ?? { accounts: 0, preflights: 0, operations: 0, provider: 0 };
   return runSdr1SupervisedRefresh({
     stateDir: fixture.stateDir,
     grantPath: fixture.grantPath,
     dbPath: fixture.dbPath,
     nowUnix: () => at,
     publicationMaxWaitMs: 0,
-    resolveAccount: async (source) => (source === "moodle" ? ACCOUNT : "default"),
-    createOperations: async () => ({
-      operations: {
-        moodle: async ({ dbPath }) => (moodle === "verified"
-          ? { status: "verified_in_place", nextReplayDigest: verifyReplay(dbPath).actualDigest }
-          : { status: "failed" }),
+    resolveAccount: async (source) => {
+      counted.accounts += 1;
+      return source === "moodle" ? account : "default";
+    },
+    preflights: {
+      moodle: async (input) => {
+        counted.preflights += 1;
+        if (preflight) await preflight(input);
       },
-    }),
+    },
+    createOperations: async () => {
+      counted.operations += 1;
+      return {
+        operations: {
+          moodle: async ({ dbPath }) => {
+            counted.provider += 1;
+            return moodle === "verified"
+              ? { status: "verified_in_place", nextReplayDigest: verifyReplay(dbPath).actualDigest }
+              : { status: "failed" };
+          },
+        },
+      };
+    },
     publisher: publisher === undefined
       ? createSdr1Publisher({ root: fixture.root, dbPath: fixture.dbPath, lockWaitMs: 500, ...publisherOptions })
       : publisher,
@@ -131,7 +161,7 @@ test("#181 SDR-1: a completed run publishes a self-contained copy equal to the v
   assert.deepEqual(fs.readdirSync(publicationPaths(fixture.root).staging), []);
 });
 
-test("#181 SDR-1: a busy publication lock defers; the admitted generation stays", async (t) => {
+test("#181 SDR-1: a busy publication lock at start stops before any source contact; the admitted generation stays", async (t) => {
   const fixture = createFixture(t);
   await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
   await run(fixture);
@@ -139,15 +169,19 @@ test("#181 SDR-1: a busy publication lock defers; the admitted generation stays"
   let release;
   const held = withPublicationLock(fixture.root, { deadlineAt: Date.now() + 10_000 }, () => new Promise((resolve) => { release = resolve; }));
   await new Promise((resolve) => setTimeout(resolve, 50));
-  const receipt = await run(fixture, { publisherOptions: { lockWaitMs: 100 } });
+  const calls = { accounts: 0, preflights: 0, operations: 0, provider: 0 };
+  const receipt = await run(fixture, { publisherOptions: { lockWaitMs: 100 }, calls });
   release();
   await held;
-  assert.equal(receipt.status, "completed");
+  assert.equal(receipt.status, "stopped");
+  assert.equal(receipt.stopReason, "publication_start_deferred");
+  assert.deepEqual(calls, { accounts: 0, preflights: 0, operations: 0, provider: 0 }, "no source is contacted without a recorded attempt");
   assert.equal(receipt.publication.status, "deferred");
   assert.equal(receipt.publication.code, "publication_lock_contended");
   assert.ok(receipt.warnings.includes("publication_deferred"));
   const after = await manifestOf(fixture.root);
   assert.deepEqual(after.generation, before.generation);
+  assert.deepEqual(after.attempt, before.attempt);
   assert.ok(fs.existsSync(path.join(publicationPaths(fixture.root).generations, before.generation.name)));
 });
 
@@ -209,14 +243,17 @@ test("#181 SDR-1: a provider failure (stub) stops the run and restricts the sour
   assert.deepEqual(again.publication.restrictedSources, ["moodle"]);
 });
 
-test("#181 SDR-1: an interrupted owner reset is refused, the run still completes, and a repeated reset recovers", async (t) => {
+test("#181 SDR-1: an interrupted owner reset stops the run before any source contact; a repeated reset recovers", async (t) => {
   const fixture = createFixture(t);
   await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
   await run(fixture);
   await assert.rejects(ownerResetPublication(fixture.root, { nowUnix: fixture.now, faults: { throwAt: "after_authorization" } }),
     { code: "publication_fault_injected" });
-  const refused = await run(fixture);
-  assert.equal(refused.status, "completed");
+  const calls = { accounts: 0, preflights: 0, operations: 0, provider: 0 };
+  const refused = await run(fixture, { calls });
+  assert.equal(refused.status, "stopped");
+  assert.equal(refused.stopReason, "publication_start_refused");
+  assert.deepEqual(calls, { accounts: 0, preflights: 0, operations: 0, provider: 0 });
   assert.equal(refused.publication.status, "refused");
   assert.equal(refused.publication.code, "publication_epoch_mismatch");
   await ownerResetPublication(fixture.root, { nowUnix: fixture.now });
@@ -228,16 +265,136 @@ test("#181 SDR-1: an interrupted owner reset is refused, the run still completes
   assert.equal(manifest.sourceState.moodle.restriction.reason, "publication_reset");
 });
 
-test("#181 SDR-1: revoked publication is refused and the default run has no publication at all", async (t) => {
+test("#181 SDR-1: revoked publication stops before any source contact; the default run has no publication at all", async (t) => {
   const fixture = createFixture(t);
   await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
   await ownerRevokePublication(fixture.root, { nowUnix: OBSERVED });
-  const revoked = await run(fixture);
-  assert.equal(revoked.status, "completed");
+  const calls = { accounts: 0, preflights: 0, operations: 0, provider: 0 };
+  const revoked = await run(fixture, { calls });
+  assert.equal(revoked.status, "stopped");
+  assert.deepEqual(calls, { accounts: 0, preflights: 0, operations: 0, provider: 0 });
   assert.equal(revoked.publication.status, "refused");
   assert.equal(revoked.publication.code, "publication_revoked");
   assert.deepEqual(fs.readdirSync(publicationPaths(fixture.root).generations), []);
   const plain = await run(fixture, { publisher: null });
   assert.equal(plain.status, "completed");
   assert.equal(plain.publication, null);
+});
+
+// ------------------------------------------------------------------ REV7 review regressions
+
+test("#181 REV7 P1-1: the attempt is recorded before the preflight; a sole preflight failure closes it as excluded_error", async (t) => {
+  const fixture = createFixture(t);
+  await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  await run(fixture);
+  const calls = { accounts: 0, preflights: 0, operations: 0, provider: 0 };
+  let seenByPreflight = null;
+  const receipt = await run(fixture, {
+    calls,
+    preflight: async () => {
+      seenByPreflight = (await manifestOf(fixture.root)).attempt;
+      throw Object.assign(new Error("synthetic preflight refusal"), { code: "synthetic_preflight_failed" });
+    },
+  });
+  assert.equal(seenByPreflight.outcome, "started", "the preflight runs only after the attempt is recorded");
+  assert.equal(receipt.status, "stopped");
+  assert.equal(calls.operations, 0);
+  assert.equal(calls.provider, 0);
+  const manifest = await manifestOf(fixture.root);
+  assert.equal(manifest.attempt.outcome, "stopped");
+  assert.equal(manifest.attempt.sources.moodle, "excluded_error");
+  assert.equal(manifest.sourceState.moodle.restriction.reason, "refresh_failed");
+  assert.deepEqual(Object.keys(manifest.sourceState.moodle.restriction.scopes).sort(), [...SCHEDULED_MOODLE_SCOPES].sort(),
+    "the restriction covers exactly the scopes the plan had due");
+  assert.deepEqual(receipt.publication.restrictedSources, ["moodle"]);
+});
+
+test("#181 REV7 P1-1: a writer running under another account binding closes the attempt before any provider call", async (t) => {
+  const fixture = createFixture(t);
+  await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const calls = { accounts: 0, preflights: 0, operations: 0, provider: 0 };
+  const receipt = await run(fixture, { calls, account: "other.example" });
+  assert.equal(receipt.status, "stopped");
+  assert.equal(receipt.stopReason, "publication_binding_mismatch");
+  assert.equal(calls.accounts, 1);
+  assert.deepEqual([calls.preflights, calls.operations, calls.provider], [0, 0, 0]);
+  const manifest = await manifestOf(fixture.root);
+  assert.equal(manifest.attempt.outcome, "stopped");
+  assert.equal(manifest.attempt.sources.moodle, "blocked");
+  assert.equal(manifest.generation, null);
+});
+
+test("#181 REV7 P1-1: a recovery latch is recorded as an observation; later starts are refused until the owner reset", async (t) => {
+  const fixture = createFixture(t);
+  await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  await run(fixture);
+  const before = await manifestOf(fixture.root);
+  const latch = path.join(fixture.stateDir, SDR1_FILES.recoveryLatch);
+  fs.writeFileSync(latch, JSON.stringify({ synthetic: true }));
+  const calls = { accounts: 0, preflights: 0, operations: 0, provider: 0 };
+  const blocked = await run(fixture, { calls });
+  assert.equal(blocked.status, "blocked_recovery_required");
+  assert.equal(blocked.publication.status, "recovery_observed");
+  assert.deepEqual(calls, { accounts: 0, preflights: 0, operations: 0, provider: 0 });
+  const observed = await manifestOf(fixture.root);
+  assert.notEqual(observed.operational.writerRecoveryRequiredSinceUnix, null);
+  assert.deepEqual(observed.attempt, before.attempt, "no sequence number is issued");
+  fs.rmSync(latch); // SDR-1 recovered by the owner, publication not yet reset
+  const refused = await run(fixture, { calls });
+  assert.equal(refused.status, "stopped");
+  assert.equal(refused.publication.code, "publication_writer_recovery_required");
+  assert.deepEqual(calls, { accounts: 0, preflights: 0, operations: 0, provider: 0 });
+  await ownerResetPublication(fixture.root, { nowUnix: fixture.now });
+  const recovered = await run(fixture, { calls });
+  assert.equal(recovered.publication.status, "published");
+});
+
+test("#181 REV7 P1-2: after enable, a copy with every scheduled scope lifts the reset; a missing one keeps exactly it", async (t) => {
+  const complete = createFixture(t);
+  await ownerEnablePublication(complete.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const ok = await run(complete);
+  assert.equal(ok.publication.status, "published");
+  assert.deepEqual(ok.publication.restrictedSources, [], "grades are not part of the scheduled set");
+  assert.equal((await manifestOf(complete.root)).sourceState.moodle.restriction, null);
+
+  const missing = createFixture(t, { omitScope: "recent_announcements" });
+  await ownerEnablePublication(missing.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const kept = await run(missing);
+  assert.equal(kept.publication.status, "published");
+  assert.deepEqual(kept.publication.restrictedSources, ["moodle"]);
+  const restriction = (await manifestOf(missing.root)).sourceState.moodle.restriction;
+  assert.equal(restriction.reason, "publication_reset");
+  assert.deepEqual(Object.keys(restriction.scopes), ["recent_announcements"]);
+});
+
+test("#181 REV7 P1-3: preparing a second candidate never removes a finished one that still awaits commit", async (t) => {
+  const fixture = createFixture(t);
+  await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const identity = await startPublicationAttempt(fixture.root, { boundSources: ["moodle"], nowUnix: START });
+  const first = await createPublicationCandidate({ root: fixture.root, dbPath: fixture.dbPath, binding: BINDING });
+  const second = await createPublicationCandidate({ root: fixture.root, dbPath: fixture.dbPath, binding: BINDING });
+  assert.ok(fs.existsSync(first.stagingPath), "A stays private to its owner");
+  assert.ok(fs.existsSync(second.stagingPath));
+  const committed = await commitPublicationAttempt(fixture.root, identity, {
+    outcome: "completed", sources: { moodle: "verified" }, candidate: first, nowUnix: START + 1,
+  });
+  assert.equal(committed.publication, "published");
+  // the orphan B is removed only by the owner, with publication revoked and publishers stopped
+  await assert.rejects(ownerClearStaging(fixture.root, { publishersStopped: true }), { code: "publication_staging_cleanup_requires_revoked" });
+  await ownerRevokePublication(fixture.root, { nowUnix: START + 2 });
+  await assert.rejects(ownerClearStaging(fixture.root), { code: "publication_publishers_not_confirmed_stopped" });
+  assert.deepEqual(await ownerClearStaging(fixture.root, { publishersStopped: true }), { removed: 1, failed: 0 });
+  assert.equal(fs.existsSync(second.stagingPath), false);
+});
+
+test("#181 REV7: a source above the supported size or the root budget is refused before any staging file", async (t) => {
+  const fixture = createFixture(t);
+  await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const size = fs.statSync(fixture.dbPath).size;
+  await assert.rejects(createPublicationCandidate({ root: fixture.root, dbPath: fixture.dbPath, binding: BINDING,
+    limits: { ...PUBLICATION_LIMITS, maxGenerationBytes: size - 1 } }), { code: "publication_source_too_large" });
+  await assert.rejects(createPublicationCandidate({ root: fixture.root, dbPath: fixture.dbPath, binding: BINDING,
+    limits: { ...PUBLICATION_LIMITS, maxPublicationRootBytes: size - 1 } }), { code: "publication_budget_exceeded" });
+  assert.deepEqual(fs.readdirSync(publicationPaths(fixture.root).staging), []);
+  assert.equal(PUBLICATION_LIMITS.maxGenerationBytes, 64 * 1024 * 1024);
 });

@@ -7,6 +7,7 @@ const LIMITATION_CODES = Object.freeze({
   refresh_failed: "publication_refresh_failed",
   refresh_blocked: "publication_refresh_blocked",
   refresh_unconfirmed: "publication_refresh_unconfirmed",
+  writer_recovery_required: "publication_writer_recovery_required",
   publication_not_applied: "publication_not_applied",
   publication_reset: "publication_reset",
 });

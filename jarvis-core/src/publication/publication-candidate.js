@@ -18,7 +18,9 @@ import {
   PUBLICATION_SOURCES,
   PublicationError,
   publicationPaths,
+  readPublicationPair,
   sha256File,
+  withPublicationLock,
 } from "./publication-store.js";
 
 const SIDECARS = Object.freeze(["-journal", "-wal", "-shm"]);
@@ -33,20 +35,37 @@ function removeCandidate(file) {
   }
 }
 
-/** Remove leftovers of earlier interrupted candidates (staging only; never generations). */
-function clearStaging(stagingDir) {
-  let dir;
-  try { dir = fs.opendirSync(stagingDir); } catch { return; }
+const STAGING_NAME = /^cand-([0-9a-f]{16})-([0-9a-f-]{36})\.sqlite(?:-journal|-wal|-shm)?$/;
+const MAX_BUDGET_ENTRIES = 64;
+
+/** Bytes of regular files in a directory; null when the scan is not complete within its bound. */
+function directoryBytes(dir) {
+  let handle;
+  try { handle = fs.opendirSync(dir); } catch (error) { return error?.code === "ENOENT" ? 0 : null; }
   try {
-    let seen = 0;
-    for (let entry = dir.readSync(); entry !== null && seen < 32; entry = dir.readSync()) {
-      seen += 1;
-      if (!/^cand-[0-9a-f-]{36}\.sqlite(?:-journal|-wal|-shm)?$/.test(entry.name)) continue;
-      try { fs.rmSync(path.join(stagingDir, entry.name), { force: true }); } catch { /* retried later */ }
+    let total = 0;
+    let entries = 0;
+    for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+      entries += 1;
+      if (entries > MAX_BUDGET_ENTRIES) return null;
+      if (!entry.isFile()) continue;
+      try { total += fs.statSync(path.join(dir, entry.name)).size; } catch { return null; }
     }
+    return total;
+  } catch {
+    return null;
   } finally {
-    dir.closeSync();
+    handle.closeSync();
   }
+}
+
+/** Size of the source (main file + WAL), checked before any staging file is created. */
+function sourceBytes(dbPath) {
+  let total = 0;
+  for (const suffix of ["", "-wal"]) {
+    try { total += fs.statSync(dbPath + suffix).size; } catch (error) { if (suffix === "" || error?.code !== "ENOENT") return null; }
+  }
+  return total;
 }
 
 /**
@@ -87,11 +106,25 @@ export function readScopeEvidence(file, binding) {
   }
 }
 
-export async function createPublicationCandidate({ root, dbPath, binding }) {
+/**
+ * The candidate is private to its owner until commit: it is named with the owner's id, no other
+ * publisher ever removes it, and on failure only the own path is removed. Orphans of crashed
+ * publishers are removed only by ownerClearStaging (publication revoked, publishers stopped).
+ */
+export async function createPublicationCandidate({
+  root, dbPath, binding, ownerId = randomUUID().replaceAll("-", "").slice(0, 16), limits = PUBLICATION_LIMITS,
+}) {
   const p = publicationPaths(root);
+  if (typeof ownerId !== "string" || !/^[0-9a-f]{16}$/.test(ownerId)) fail("publication_owner_invalid");
+  const source = sourceBytes(path.resolve(dbPath));
+  if (source === null) fail("publication_source_unavailable");
+  if (source > limits.maxGenerationBytes) fail("publication_source_too_large");
+  const generationsBytes = directoryBytes(p.generations);
+  const stagingBytes = directoryBytes(p.staging);
+  if (generationsBytes === null || stagingBytes === null) fail("publication_budget_unknown");
+  if (generationsBytes + stagingBytes + source > limits.maxPublicationRootBytes) fail("publication_budget_exceeded");
   fs.mkdirSync(p.staging, { recursive: true });
-  clearStaging(p.staging);
-  const stagingPath = path.join(p.staging, `cand-${randomUUID()}.sqlite`);
+  const stagingPath = path.join(p.staging, `cand-${ownerId}-${randomUUID()}.sqlite`);
   try {
     let writeSlot;
     try {
@@ -150,7 +183,7 @@ export async function createPublicationCandidate({ root, dbPath, binding }) {
     const evidence = readScopeEvidence(stagingPath, binding);
     for (const suffix of SIDECARS) if (fs.existsSync(stagingPath + suffix)) fail("generation_sidecar_present");
     const size = fs.statSync(stagingPath).size;
-    if (size < 1 || size > PUBLICATION_LIMITS.maxGenerationBytes) fail("generation_size_invalid");
+    if (size < 1 || size > limits.maxGenerationBytes) fail("generation_size_invalid");
     const digest = sha256File(stagingPath);
     if (digest.bytes !== size) fail("generation_size_invalid");
     return Object.freeze({
@@ -165,4 +198,32 @@ export async function createPublicationCandidate({ root, dbPath, binding }) {
     if (error instanceof PublicationError) throw error;
     fail("publication_candidate_failed");
   }
+}
+
+/**
+ * Owner-only removal of orphaned staging candidates. Allowed only while publication is revoked
+ * (no publisher can commit) and the owner confirms that every publisher is stopped. Bounded.
+ */
+export async function ownerClearStaging(root, { publishersStopped = false, waitMs = 2_000 } = {}) {
+  if (publishersStopped !== true) fail("publication_publishers_not_confirmed_stopped");
+  return withPublicationLock(root, { deadlineAt: Date.now() + waitMs, waitMs }, () => {
+    const { authorization } = readPublicationPair(root, { requireEnabled: false });
+    if (authorization.state !== "revoked") fail("publication_staging_cleanup_requires_revoked");
+    const dir = publicationPaths(root).staging;
+    let handle;
+    try { handle = fs.opendirSync(dir); } catch { return Object.freeze({ removed: 0, failed: 0 }); }
+    let removed = 0;
+    let failed = 0;
+    try {
+      let seen = 0;
+      for (let entry = handle.readSync(); entry !== null && seen < 32; entry = handle.readSync()) {
+        seen += 1;
+        if (!entry.isFile() || !STAGING_NAME.test(entry.name)) continue;
+        try { fs.unlinkSync(path.join(dir, entry.name)); removed += 1; } catch { failed += 1; }
+      }
+    } finally {
+      handle.closeSync();
+    }
+    return Object.freeze({ removed, failed });
+  });
 }

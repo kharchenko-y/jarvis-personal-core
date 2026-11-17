@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — revision 7 (offline integration)
+# Published generation contract (H1.2) — revision 8 (offline integration)
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -250,9 +250,13 @@ not yet known.
   and add nothing. A newer attempt can widen `scopes` but never narrow them without new evidence.
 - **Per-scope watermarks (revision 7, REV6 P1-1).** A restriction is
   `{ reason, sinceUnix, scopes: { <scope>: { afterUnix } } }`. `sinceUnix` is only the displayed
-  start (the earliest). The scopes come from the **canonical configuration** of the source (Moodle:
-  the nine MCP identity scopes; Calendar: registry and occurrences; Gmail: academic mail receipts),
-  never from what a copy happens to contain. A new failure of a scope advances that scope's
+  start (the earliest). The scopes come from the **canonical configuration** of the source, never
+  from what a copy happens to contain: the scopes the standard summary's freshness policy and SDR-1
+  actually schedule (Moodle: the eight `ACADEMIC_FRESHNESS_POLICY` scopes; Calendar: registry and
+  occurrences; Gmail: academic mail receipts). Moodle grades (`active_grade_items`) are not
+  scheduled by SDR-1 and are not part of the set (revision 8); any separate grade read keeps its
+  own access/freshness contract. A failure restricts the scopes it is known to cover (the plan's
+  due scopes for that source); unknown coverage restricts the whole canonical set. A new failure of a scope advances that scope's
   `afterUnix` to the failure time; scopes keep their own thresholds.
 - A scope is **lifted** only by evidence in the final copy of a commit that also renames that copy
   (or is byte-identical to the current one): the latest `scope_commit` of exactly that source type,
@@ -270,9 +274,11 @@ not yet known.
 
 ### Reader semantics (only ever downgrade)
 
-- Data age and `lastVerifiedAtUnix` per source come from the generation, never from an attempt.
-  A source is only as fresh as its **oldest** canonical scope; a missing canonical scope makes the
-  publication-side date unknown.
+- Data age and `lastVerifiedAtUnix` per source come from the generation, never from an attempt:
+  the reader runs the **existing freshness policy** (required and optional scopes) on the pinned
+  copy and keeps its dates and ages unchanged (revision 8). The publication never computes a more
+  confident age of its own; a missing required scope is handled by that policy and, separately,
+  keeps the restriction with its own reason.
 - **MCP overlay (revision 7).** The reader builds the response with the unchanged live read path on
   the pinned copy, then applies the restriction (or an unfinished attempt) only as a downgrade:
   `fresh_verified` → `stale_verified`, freshness `fresh` → `stale`; `expired`, `unknown`,
@@ -726,9 +732,27 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
 - **Reader file checks.** Before SQLite opens the pinned copy: plain regular file, recorded size,
   no `-journal`/`-wal`/`-shm` sidecar, SHA-256 per 1 MiB chunk against the deadline. The copy is
   opened read-only without a World State access lease (the pin protects it).
+- **Own-pin release (revision 8).** Appearance of a pin happens only under the lock. The reader
+  removes its own pin by exact path **without** the lock, only after SQLite closed the copy: the
+  release is monotonic (the pin is never recreated for that request id after its proven removal,
+  except the one same-id retry after `generation_missing`, which re-admits under the lock). A
+  retention scan that listed the pin and then finds it gone treats it as released; this is safe
+  because that reader no longer reads the copy. Tested by removing the pin between the listing and
+  the read.
 - **Pins (REV6 P1-2).** Create-new, write, fsync, close. If anything fails after the file may exist,
   the pin is removed by its exact path; `own_pin_clear` is reported only when absence is proven,
   otherwise the slot waits for the confirmed exit and an exact cleanup.
+- **Size (revision 8).** One supported bound: 64 MiB per generation (the REV6 bound). The source
+  (main file + WAL) is checked before any staging file is created
+  (`publication_source_too_large`), and generations + staging + the new candidate must fit
+  4 × 64 MiB (`publication_budget_exceeded`; an incomplete budget scan refuses). Measured at the
+  bound (63.2 MiB synthetic World State, Windows 11): candidate 5.5 s in SDR-1, commit 18 ms, SHA-256
+  53 ms, full MCP summary from the published copy 250–418 ms (5 requests) against the 15 s deadline.
+- **Staging (revision 8, REV7 P1-3).** A candidate is private to its owner until commit: named
+  `cand-<ownerId>-<uuid>.sqlite`, never removed by another publisher; on failure the owner removes
+  only its own path. Orphans of crashed publishers are removed only by `ownerClearStaging`, which
+  requires publication `revoked` and the owner's confirmation that publishers are stopped. A crash
+  keeps the previous manifest valid.
 - **Retention (REV6 P1-2).** Every pin entry must match `<32 hex>.<id>.pin`, be a regular file of
   1–64 bytes whose whole content is a valid generation name; anything else (empty, truncated,
   padded, oversized, foreign, directory, unreadable), or more than 300 pin entries, skips the whole
@@ -739,8 +763,20 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
   has its own 2 s bound, independent of the request that started it; every joined request waits with
   its own deadline and removes its timer and abort listener. The parent keeps one entry per slot and
   counters, no reports.
-- **SDR-1 publisher** (`--generation-publication-root <path>`, off by default). The attempt is
-  recorded before the cycle. After SDR-1's own post-run check (ownership released, replay matched),
+- **SDR-1 publisher** (`--generation-publication-root <path>`, off by default). SDR-1 with a
+  publisher is a publication-coupled writer (revision 8, REV7 P1-1): the attempt is recorded after
+  the grant, single-flight and World State checks and **before any credential read, preflight or
+  provider call**. If it cannot be recorded (busy lock, revoked, epoch mismatch, observed writer
+  recovery, invalid metadata) the run stops with `publication_start_<status>` and contacts no
+  source; the previous manifest stays. Once started, every exit closes the attempt: no usable
+  account (`excluded_error`), account binding different from the authorization
+  (`publication_binding_mismatch`, all `blocked`, before any preflight), planning failure
+  (`blocked`), every due source excluded by preflight (`excluded_error`), operations unavailable or
+  cycle error (`failed`). A recovery latch or ownership residue is recorded as an operational
+  observation (`writerRecoveryRequiredSinceUnix`) under the lock, without a sequence number and
+  without provider access; while it is set readers show `writer_recovery_required` and new
+  attempts are refused until the owner's publication reset. The default run without a publisher
+  is unchanged. After SDR-1's own post-run check (ownership released, replay matched),
   the publisher holds the World State **write slot** while it takes a verified snapshot and the
   source durable fingerprint, converts the candidate to `journal_mode=DELETE`, checks sidecars,
   `user_version`, `integrity_check`, `verifyReplay`, and requires the candidate's durable fingerprint
@@ -749,6 +785,13 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
   status and exit code are unchanged (the receipt carries a bounded `publication` field).
   Recovery-required and stopped runs publish restrictions (stopped runs with a clean post-check also
   a copy).
+
+Revision 8 evidence: the REV7 reproducer (`codex-exchange/published-generation-rev7-entry-check.mjs`)
+reproduces on `977c58f` (RED, per the REV7 review) and fails at its first assertion on revision 8
+(the preflight now sees a recorded attempt); the REV7 regressions in `test/sdr1-publication.test.js`
+and `test/publication-store.test.js` go through the standard entries (`runSdr1SupervisedRefresh`,
+`createPublicationCandidate`, `commitPublicationAttempt`). Size measurement:
+`codex-exchange/published-generation-rev8-size-measure.mjs`.
 
 Evidence: `test/publication-store.test.js`, `test/published-reader-pool.test.js`,
 `test/published-generation-mcp.test.js`, `test/sdr1-publication.test.js`; the REV6 reproducer

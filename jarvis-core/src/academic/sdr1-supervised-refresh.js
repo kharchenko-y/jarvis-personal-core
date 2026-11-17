@@ -36,7 +36,12 @@ import {
   runSupervisedAcademicAcquisitionCycle,
 } from "./supervised-acquisition-cycle.js";
 import { buildCurrentAcademicAcquisitionPlan } from "./supervised-acquisition-existing-sources.js";
-import { sdr1PublicationSourceResults } from "./sdr1-publication.js";
+import {
+  sdr1PublicationBindingMatches,
+  sdr1PublicationFailureScopes,
+  sdr1PublicationSourceResults,
+  sdr1PublicationSummary,
+} from "./sdr1-publication.js";
 
 export const SDR1_VERSION = "sdr1-supervised-refresh-v1";
 export const SDR1_GRANT_VERSION = "sdr1-supervised-refresh-grant-v1";
@@ -247,10 +252,20 @@ export async function runSdr1SupervisedRefresh({
     return written;
   };
 
+  // Published generation (#181): an observed recovery state is recorded under the publication lock
+  // without an attempt number and without any provider access.
+  const observePublicationRecovery = async () => {
+    if (!publisher) return;
+    const observed = await publisher.observeRecovery({ nowUnix: startedAtUnix });
+    receipt.setPublication(observed);
+    if (observed?.status !== "recovery_observed") receipt.addWarning(`publication_${observed?.status ?? "failed"}`);
+  };
+
   if (fs.existsSync(path.join(root, SDR1_FILES.killSwitch))) {
     return finish({ status: "halted_kill_switch", stopReason: "kill_switch_present" });
   }
   if (fs.existsSync(path.join(root, SDR1_FILES.recoveryLatch))) {
+    await observePublicationRecovery();
     return finish({ status: "blocked_recovery_required", stopReason: "recovery_latch_present" });
   }
 
@@ -291,6 +306,7 @@ export async function runSdr1SupervisedRefresh({
     }
     if (preState.status === "residue") {
       writeRecoveryLatch(root, runId, "world_state_ownership_residue");
+      await observePublicationRecovery();
       return finish({ status: "recovery_required", stopReason: "world_state_ownership_residue" });
     }
 
@@ -300,6 +316,42 @@ export async function runSdr1SupervisedRefresh({
     // canonical freshness policy reports as stale/expired on its own.
     const excluded = [];
     const accounts = {};
+    let current;
+    let plan;
+    let coveragePlan = null;
+
+    // Published generation (#181, off unless configured). The attempt is recorded HERE: after the
+    // grant, single-flight and World State checks, before any credential read, preflight or
+    // provider call. If it cannot be recorded, no source is contacted. Once started, every exit
+    // below closes it with an honest per-source outcome.
+    let publicationAttempt = null;
+    if (publisher) {
+      const begun = await publisher.begin({ sources: grant.allowedSources, nowUnix: startedAtUnix });
+      if (begun.status !== "started") {
+        receipt.setPublication(sdr1PublicationSummary(begun));
+        receipt.addWarning(`publication_${begun.status}`);
+        return finish({ status: "stopped", stopReason: `publication_start_${begun.status}` });
+      }
+      publicationAttempt = begun;
+    }
+    const publish = async ({ outcome, cycle = null, publishCopy = false, override = null }) => {
+      if (!publicationAttempt) return;
+      const sources = sdr1PublicationSourceResults({ plan: plan ?? null, excluded, cycle, outcome, override });
+      const failureScopes = sdr1PublicationFailureScopes(coveragePlan ?? plan ?? null);
+      const published = await publisher.complete({
+        attempt: publicationAttempt, outcome, sources, failureScopes, publishCopy,
+        nowUnix: safeSample(nowUnix, startedAtUnix),
+      });
+      receipt.setPublication(published);
+      if (published && ["deferred", "failed", "refused"].includes(published.status)) {
+        receipt.addWarning(`publication_${published.status}`);
+      }
+    };
+    const stopPublished = async (fields, options = {}) => {
+      await publish({ outcome: "stopped", ...options });
+      return finish(fields);
+    };
+
     for (const source of SDR1_SOURCES) {
       if (!grant.allowedSources.includes(source)) {
         accounts[source] = SDR1_NOT_GRANTED_ACCOUNT;
@@ -319,11 +371,15 @@ export async function runSdr1SupervisedRefresh({
     const usable = () => grant.allowedSources.filter((source) => !excluded.some((entry) => entry.source === source));
     if (usable().length === 0) {
       receipt.setExcluded(excluded);
-      return finish({ status: "stopped", stopReason: excluded[0]?.reason ?? "sdr1_account_resolution_failed" });
+      return stopPublished({ status: "stopped", stopReason: excluded[0]?.reason ?? "sdr1_account_resolution_failed" });
+    }
+    // The writer must run under exactly the binding the publication is authorized for.
+    if (publicationAttempt && !sdr1PublicationBindingMatches(publicationAttempt.identity, accounts,
+      excluded.map((entry) => entry.source))) {
+      receipt.setExcluded(excluded);
+      return stopPublished({ status: "stopped", stopReason: "publication_binding_mismatch" }, { override: "blocked" });
     }
 
-    let current;
-    let plan;
     try {
       current = buildPlan({
         dbPath: databasePath,
@@ -335,8 +391,10 @@ export async function runSdr1SupervisedRefresh({
       plan = restrictPlanToGrant(current, usable());
     } catch (error) {
       receipt.setExcluded(excluded);
-      return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_planning_failed") });
+      plan = null;
+      return stopPublished({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_planning_failed") });
     }
+    coveragePlan = plan;
     receipt.setPlanning({ current, plan, allowedSources: grant.allowedSources, excludedSources: excluded.map((entry) => entry.source) });
 
     // Per-source provider preflight BEFORE World State ownership is taken.
@@ -359,13 +417,14 @@ export async function runSdr1SupervisedRefresh({
       try {
         plan = restrictPlanToGrant(current, usable());
       } catch (error) {
-        return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_planning_failed") });
+        plan = null;
+        return stopPublished({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_planning_failed") });
       }
       receipt.setPlanning({ current, plan, allowedSources: grant.allowedSources, excludedSources: excluded.map((entry) => entry.source) });
       if (wasRefreshing && !plan.sources.some((step) => step.decision === "refresh")) {
         // Nothing left to do only because sources were excluded: this is a
         // failed refresh, not an "all fresh" no-op.
-        return finish({ status: "stopped", stopReason: excluded.find((entry) => entry.phase === "preflight").reason });
+        return stopPublished({ status: "stopped", stopReason: excluded.find((entry) => entry.phase === "preflight").reason });
       }
     }
     if (excluded.length > 0) receipt.addWarning("source_excluded");
@@ -380,26 +439,9 @@ export async function runSdr1SupervisedRefresh({
         }));
         if (!bundle || typeof bundle !== "object" || !bundle.operations) throw new Error("invalid bundle");
       } catch (error) {
-        return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_operations_unavailable") });
+        return stopPublished({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_operations_unavailable") });
       }
     }
-
-    // Published generation (#181, off unless configured): the attempt is recorded before the cycle,
-    // so a run that never finishes is shown as refresh_unconfirmed, never as fresh.
-    const publicationAttempt = publisher
-      ? await publisher.begin({ sources: grant.allowedSources, nowUnix: safeSample(nowUnix, startedAtUnix) })
-      : null;
-    const publish = async ({ outcome, cycle = null, publishCopy = false }) => {
-      if (!publicationAttempt) return;
-      const sources = sdr1PublicationSourceResults({ plan, excluded, cycle, outcome });
-      const published = await publisher.complete({
-        attempt: publicationAttempt, outcome, sources, publishCopy, nowUnix: safeSample(nowUnix, startedAtUnix),
-      });
-      receipt.setPublication(published);
-      if (published && ["deferred", "failed", "refused"].includes(published.status)) {
-        receipt.addWarning(`publication_${published.status}`);
-      }
-    };
 
     let result;
     try {

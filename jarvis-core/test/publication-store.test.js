@@ -16,19 +16,20 @@ import {
   commitPublicationAttempt,
   liftRestrictionWithEvidence,
   newServerInstanceId,
-  oldestCanonicalVerification,
   ownerEnablePublication,
   ownerResetPublication,
   ownerRevokePublication,
   publicationPaths,
   publicationSourceView,
   readPublicationPair,
+  recordWriterRecoveryObservation,
   releaseOwnPin,
   runPublicationRetention,
   startPublicationAttempt,
   withPublicationLock,
 } from "../src/publication/publication-store.js";
 import { canonicalPublicationRoot, publicationLockName } from "../src/publication/publication-lock.js";
+import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
 
 const T0 = 1_800_000_000;
 const MOODLE = PUBLICATION_CANONICAL_SCOPES.moodle.scopes;
@@ -218,9 +219,9 @@ test("#181 P1-1: partial re-verification keeps exactly the unverified scopes; fu
   const kept = (await manifestOf(root)).sourceState.moodle.restriction;
   assert.deepEqual(Object.keys(kept.scopes).sort(), [...MOODLE.slice(4)].sort());
   // one required scope still missing although every other scope is newer
-  const allButOne = evidenceAll(T0 + 500, { moodle: MOODLE.filter((scope) => scope !== "active_grade_items") });
+  const allButOne = evidenceAll(T0 + 500, { moodle: MOODLE.filter((scope) => scope !== "recent_course_updates") });
   await attempt(root, T0 + 450, { moodle: "verified" }, { candidate: dummyCandidate(root, allButOne) });
-  assert.deepEqual(Object.keys((await manifestOf(root)).sourceState.moodle.restriction.scopes), ["active_grade_items"]);
+  assert.deepEqual(Object.keys((await manifestOf(root)).sourceState.moodle.restriction.scopes), ["recent_course_updates"]);
   await attempt(root, T0 + 600, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 650)) });
   assert.equal((await manifestOf(root)).sourceState.moodle.restriction, null);
 });
@@ -257,7 +258,7 @@ test("#181 P1-1: scopes of one source keep their own thresholds; equal seconds k
     { code: "publication_restriction_scope_invalid" });
 });
 
-test("#181 P1-1: a Calendar success does not lift the Moodle restriction; source date is the oldest canonical scope", async (t) => {
+test("#181 P1-1: a Calendar success does not lift the Moodle restriction", async (t) => {
   const { root } = fixture(t);
   await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
   await attempt(root, T0 + 10, { moodle: "verified", calendar: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
@@ -270,11 +271,6 @@ test("#181 P1-1: a Calendar success does not lift the Moodle restriction; source
   assert.equal(view.moodle.restriction, "refresh_failed");
   assert.equal(view.calendar.restriction, null);
 
-  const mixed = evidenceAll(T0 + 500);
-  mixed.moodle.active_courses = { committedAtUnix: T0 + 90 };
-  assert.equal(oldestCanonicalVerification("moodle", mixed), T0 + 90);
-  mixed.moodle.active_grade_items = null;
-  assert.equal(oldestCanonicalVerification("moodle", mixed), null);
 });
 
 test("#181 P1-1: an attempt that never finished becomes refresh_unconfirmed; a restart gives no refresh evidence", async (t) => {
@@ -410,4 +406,75 @@ test("#181 P1-2: a pin write that fails after create removes the file or reports
   await assert.rejects(admitPublishedRead({ root, deadlineAt: Date.now() + 2_000, readerBindingSetId: null, sid, rid: "3" }),
     (error) => error.code === "publication_pin_write_failed" && error.pinState === "uncertain");
   assert.equal(releaseOwnPin(root, sid, "4"), true, "a never-written pin is proven absent");
+});
+
+// ------------------------------------------------------------------ REV7 P1-2 canonical set
+
+test("#181 REV7 P1-2: the canonical Moodle set is the freshness policy's scheduled set (no grades)", () => {
+  assert.deepEqual([...MOODLE], Object.values(ACADEMIC_FRESHNESS_POLICY.sources).map((entry) => entry.scope));
+  assert.ok(!MOODLE.includes("active_grade_items"));
+  const manifest = { sourceState: { moodle: { restriction: null }, calendar: { restriction: null }, gmail: { restriction: null } } };
+  assert.throws(() => addRestriction(manifest, "moodle", "refresh_failed", T0, ["active_grade_items"]),
+    { code: "publication_restriction_scope_invalid" });
+});
+
+test("#181 REV7 P1-2: a failure restricts the scopes it is known to cover, else the whole canonical set", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  const identity = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 100 });
+  await commitPublicationAttempt(root, identity, { outcome: "stopped", sources: { moodle: "failed" },
+    failureScopes: { moodle: ["recent_announcements", "recent_course_updates"] }, nowUnix: T0 + 110 });
+  assert.deepEqual(Object.keys((await manifestOf(root)).sourceState.moodle.restriction.scopes).sort(),
+    ["recent_announcements", "recent_course_updates"]);
+  await attempt(root, T0 + 200, { moodle: "excluded_error" }, { outcome: "stopped" });
+  assert.equal(Object.keys((await manifestOf(root)).sourceState.moodle.restriction.scopes).length, MOODLE.length);
+});
+
+// ------------------------------------------------------------------ REV7 P1-1 writer recovery observation
+
+test("#181 REV7 P1-1: a writer recovery observation blocks attempts and downgrades readers until a reset", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  const before = await manifestOf(root);
+  const [first, second] = await Promise.all([
+    recordWriterRecoveryObservation(root, { nowUnix: T0 + 100, waitMs: 3_000 }),
+    recordWriterRecoveryObservation(root, { nowUnix: T0 + 101, waitMs: 3_000 }),
+  ]);
+  assert.equal([first.recorded, second.recorded].filter(Boolean).length, 1, "recorded once under the lock");
+  const observed = await manifestOf(root);
+  assert.ok([T0 + 100, T0 + 101].includes(observed.operational.writerRecoveryRequiredSinceUnix));
+  assert.deepEqual(observed.attempt, before.attempt, "no attempt sequence is issued");
+  assert.equal(publicationSourceView(observed).moodle.restriction, "writer_recovery_required");
+  await assert.rejects(startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 200 }),
+    { code: "publication_writer_recovery_required" });
+  await ownerResetPublication(root, { nowUnix: T0 + 300 });
+  const reset = await manifestOf(root);
+  assert.equal(reset.operational.writerRecoveryRequiredSinceUnix, null);
+  await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 400 });
+});
+
+test("#181 REV7: an own pin released without the lock during a retention scan is treated as released", async (t) => {
+  const { root } = fixture(t);
+  const first = await publishTwo(root);
+  const p = publicationPaths(root);
+  const sid = newServerInstanceId();
+  const pin = path.join(p.pins, `${sid}.9.pin`);
+  fs.writeFileSync(pin, first);
+  await attempt(root, T0 + 100, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 120)) });
+  assert.ok(fs.existsSync(path.join(p.generations, first)), "pinned while the reader holds it");
+  const manifest = await manifestOf(root);
+  const originalLstat = fs.lstatSync;
+  t.after(() => { fs.lstatSync = originalLstat; });
+  // the reader closes SQLite and removes its own pin after the scan listed it, before it is read
+  fs.lstatSync = (file, ...rest) => {
+    if (String(file) === pin && fs.existsSync(pin)) assert.equal(releaseOwnPin(root, sid, "9"), true);
+    return originalLstat(file, ...rest);
+  };
+  const report = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => runPublicationRetention(root, manifest));
+  fs.lstatSync = originalLstat;
+  assert.equal(report.skipped, null);
+  assert.equal(fs.existsSync(path.join(p.generations, first)), false, "a released pin no longer protects the copy");
+  assert.ok(fs.existsSync(path.join(p.generations, manifest.generation.name)));
 });

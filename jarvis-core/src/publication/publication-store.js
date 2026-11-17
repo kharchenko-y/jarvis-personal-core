@@ -15,15 +15,19 @@ import {
   computeBindingSetId,
   validatePublicationBinding,
 } from "../mcp/academic-refresh-config.js";
+import { ACADEMIC_FRESHNESS_POLICY } from "../freshness.js";
 import { acquirePublicationLock, publicationLockName } from "./publication-lock.js";
 
 export const PUBLICATION_AUTHORIZATION_VERSION = "jarvis-publication-authorization-v1";
-export const PUBLICATION_MANIFEST_VERSION = "jarvis-publication-manifest-v3";
+export const PUBLICATION_MANIFEST_VERSION = "jarvis-publication-manifest-v4";
 export const PUBLICATION_SCHEMA_VERSION = 3;
 export const PUBLICATION_SOURCES = Object.freeze(["moodle", "calendar", "gmail"]);
 export const PUBLICATION_LIMITS = Object.freeze({
   maxMetadataBytes: 64 * 1024,
-  maxGenerationBytes: 256 * 1024 * 1024,
+  // One supported size: the REV6 prototype bound. A larger World State is refused before staging.
+  maxGenerationBytes: 64 * 1024 * 1024,
+  // Total bytes of generations + staging + the new candidate (contract: 4 x the supported size).
+  maxPublicationRootBytes: 4 * 64 * 1024 * 1024,
   maxPinBytes: 64,
   maxCleanupOperationsPerHold: 64,
   maxRetentionDeleteAttemptsPerHold: 4,
@@ -35,15 +39,16 @@ export const PUBLICATION_LIMITS = Object.freeze({
   defaultLockWaitMs: 500,
 });
 
-/** The canonical, configuration-defined scope set of every source (never taken from a copy). */
+/**
+ * The canonical, configuration-defined scope set of every source (never taken from a copy): the
+ * scopes the standard summary's freshness policy and SDR-1 actually plan. Moodle grades
+ * (`active_grade_items`) are not refreshed by SDR-1 and are not part of this set; any separate
+ * grade read keeps its own access/freshness contract.
+ */
 export const PUBLICATION_CANONICAL_SCOPES = Object.freeze({
   moodle: Object.freeze({
     sourceType: "vu_moodle",
-    scopes: Object.freeze([
-      "active_courses", "active_assignments", "assignment_submission_states", "active_quizzes",
-      "source_capabilities", "activity_completion_states", "recent_announcements",
-      "recent_course_updates", "active_grade_items",
-    ]),
+    scopes: Object.freeze(Object.values(ACADEMIC_FRESHNESS_POLICY.sources).map((entry) => entry.scope)),
   }),
   calendar: Object.freeze({
     sourceType: "google_calendar",
@@ -57,6 +62,7 @@ export const PUBLICATION_CANONICAL_SCOPES = Object.freeze({
 
 export const PUBLICATION_RESTRICTION_REASONS = Object.freeze([
   "refresh_failed", "refresh_blocked", "refresh_unconfirmed", "publication_not_applied", "publication_reset",
+  "writer_recovery_required",
 ]);
 const RESTRICTION_REASONS = new Set(PUBLICATION_RESTRICTION_REASONS);
 const OUTCOMES = new Set(["started", "completed", "no_op", "stopped", "recovery_required"]);
@@ -240,7 +246,9 @@ function validRestriction(source, value) {
 }
 
 export function validateManifest(value, authorization) {
-  if (!exactKeys(value, ["version", "installationId", "epoch", "bindingSetId", "generation", "attempt", "sourceState"])) return null;
+  if (!exactKeys(value, ["version", "installationId", "epoch", "bindingSetId", "generation", "attempt", "sourceState", "operational"])) return null;
+  if (!exactKeys(value.operational, ["writerRecoveryRequiredSinceUnix"])
+    || !(value.operational.writerRecoveryRequiredSinceUnix === null || unix(value.operational.writerRecoveryRequiredSinceUnix))) return null;
   if (value.version !== PUBLICATION_MANIFEST_VERSION || typeof value.installationId !== "string"
     || !UUID.test(value.installationId) || !Number.isSafeInteger(value.epoch) || value.epoch < 1
     || typeof value.bindingSetId !== "string" || !HEX24.test(value.bindingSetId)) return null;
@@ -397,17 +405,6 @@ export function liftRestrictionWithEvidence(manifest, source, evidence) {
     : { ...restriction, scopes: remaining };
 }
 
-/** A source is only as fresh as its oldest canonical scope; any missing scope -> unknown (null). */
-export function oldestCanonicalVerification(source, evidence) {
-  let oldest = null;
-  for (const scope of PUBLICATION_CANONICAL_SCOPES[source].scopes) {
-    const verifiedAt = evidence?.[source]?.[scope]?.committedAtUnix;
-    if (!unix(verifiedAt)) return null;
-    oldest = oldest === null ? verifiedAt : Math.min(oldest, verifiedAt);
-  }
-  return oldest;
-}
-
 // ------------------------------------------------------------------ owner operations
 
 function freshManifest(authorization, nowUnix) {
@@ -421,6 +418,7 @@ function freshManifest(authorization, nowUnix) {
     generation: null,
     attempt: null,
     sourceState,
+    operational: { writerRecoveryRequiredSinceUnix: null },
   };
   for (const source of boundSourcesOf(authorization.binding)) addRestriction(manifest, source, "publication_reset", nowUnix, "*");
   return manifest;
@@ -523,6 +521,8 @@ export async function startPublicationAttempt(root, {
 } = {}) {
   return withPublicationLock(root, { deadlineAt, waitMs }, () => {
     const { authorization, manifest } = readPublicationPair(root);
+    // An observed writer recovery blocks new attempts until the owner's confirmed reset.
+    if (manifest.operational.writerRecoveryRequiredSinceUnix !== null) fail("publication_writer_recovery_required");
     const bound = boundSourcesOf(authorization.binding);
     const boundSources = onlyBound && Array.isArray(requested) ? requested.filter((source) => bound.includes(source)) : requested;
     if (!Array.isArray(boundSources) || boundSources.length === 0
@@ -568,7 +568,7 @@ function removeQuietly(file) {
  * sources:   { [boundSource]: "verified" | "failed" | "blocked" | "excluded_error" | "not_due" | "unknown" }
  */
 export async function commitPublicationAttempt(root, identity, {
-  outcome, sources, candidate = null, nowUnix = nowUnixDefault(), faults = null,
+  outcome, sources, failureScopes = {}, candidate = null, nowUnix = nowUnixDefault(), faults = null,
   waitMs = 2_000, deadlineAt = Date.now() + waitMs,
 } = {}) {
   if (!OUTCOMES.has(outcome) || outcome === "started") {
@@ -607,10 +607,13 @@ export async function commitPublicationAttempt(root, identity, {
         }
       }
       // New failures first (they advance watermarks), then lifts with evidence of the final copy.
+      // A failure restricts the scopes it is known to cover (the planned scopes), else all of them.
+      const scopesOf = (source) => (Array.isArray(failureScopes?.[source]) && failureScopes[source].length > 0
+        ? failureScopes[source] : "*");
       for (const source of attempt.boundSources) {
         const result = sources[source];
-        if (result === "failed" || result === "excluded_error") addRestriction(next, source, "refresh_failed", nowUnix, "*");
-        else if (result === "blocked") addRestriction(next, source, "refresh_blocked", nowUnix, "*");
+        if (result === "failed" || result === "excluded_error") addRestriction(next, source, "refresh_failed", nowUnix, scopesOf(source));
+        else if (result === "blocked") addRestriction(next, source, "refresh_blocked", nowUnix, scopesOf(source));
         else if (result === "verified" && publication === "not_attempted") {
           addRestriction(next, source, "publication_not_applied", nowUnix, "*");
         }
@@ -622,6 +625,9 @@ export async function commitPublicationAttempt(root, identity, {
         }
       }
       next.attempt = { ...attempt, finishedAtUnix: Math.max(nowUnix, attempt.startedAtUnix), outcome, publication, sources: { ...sources } };
+      if (outcome === "recovery_required" && next.operational.writerRecoveryRequiredSinceUnix === null) {
+        next.operational = { writerRecoveryRequiredSinceUnix: nowUnix };
+      }
       writeJsonAtomic(p.manifest, next);
       const retention = runPublicationRetention(root, next);
       return Object.freeze({
@@ -635,6 +641,24 @@ export async function commitPublicationAttempt(root, identity, {
     if (candidate && fs.existsSync(candidate.stagingPath)) removeQuietly(candidate.stagingPath);
     throw error;
   }
+}
+
+/**
+ * Record an observed writer recovery state (SDR-1 latch or ownership residue) without an attempt
+ * sequence number and without any provider access, holding the lock. It stays until the owner's
+ * confirmed reset (a fresh manifest); meanwhile attempts are refused and readers downgrade.
+ */
+export async function recordWriterRecoveryObservation(root, {
+  nowUnix = nowUnixDefault(), waitMs = 2_000, deadlineAt = Date.now() + waitMs,
+} = {}) {
+  return withPublicationLock(root, { deadlineAt, waitMs }, () => {
+    const { manifest } = readPublicationPair(root, { requireEnabled: false });
+    if (manifest.operational.writerRecoveryRequiredSinceUnix !== null) return Object.freeze({ recorded: false });
+    const next = structuredClone(manifest);
+    next.operational = { writerRecoveryRequiredSinceUnix: nowUnix };
+    writeJsonAtomic(publicationPaths(root).manifest, next);
+    return Object.freeze({ recorded: true });
+  });
 }
 
 /**
@@ -848,11 +872,12 @@ export function verifyPinnedGeneration(root, generation, { deadlineAt, now = Dat
  */
 export function publicationSourceView(manifest) {
   const unconfirmed = manifest.attempt?.outcome === "started" ? new Set(manifest.attempt.boundSources) : new Set();
+  const writerRecovery = manifest.operational.writerRecoveryRequiredSinceUnix !== null;
   const view = {};
   for (const source of PUBLICATION_SOURCES) {
     const restriction = manifest.sourceState[source].restriction;
     view[source] = Object.freeze({
-      restriction: restriction ? restriction.reason : null,
+      restriction: writerRecovery ? "writer_recovery_required" : restriction ? restriction.reason : null,
       unconfirmed: unconfirmed.has(source),
     });
   }
