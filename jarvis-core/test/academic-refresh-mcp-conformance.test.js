@@ -288,8 +288,12 @@ test("[G12,G15] startup config is explicit, finite, non-secret and does not repa
   assert.equal(config.horizonDays, 14);
   assert.deepEqual(Object.keys(workerRuntimeConfig(config)).sort(), [
     "bindingSetId", "calendarAccount", "calendarMode", "dbPath", "gmailAccount", "gmailMode",
-    "horizonDays", "instanceId", "moodleAccount", "runningSha", "storeRole",
+    "horizonDays", "instanceId", "moodleAccount", "publicationRoot", "readSource", "runningSha", "storeRole",
   ]);
+  // #181: the default read source is the live World State; a publication root is never implied.
+  assert.equal(config.readSource, "live_world_state");
+  assert.equal(config.publicationRoot, null);
+  assert.equal(workerRuntimeConfig(config).readSource, "live_world_state");
 
   for (const patch of [
     { ACADEMIC_REFRESH_CALENDAR_MODE: undefined },

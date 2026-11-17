@@ -83,6 +83,11 @@ export const ACADEMIC_REFRESH_MCP_DOMAIN_CODES = Object.freeze([
   "morning_read_bytes_limit_exceeded", "morning_json_invalid", "morning_json_structure_limit_exceeded",
   "morning_calendar_conflict_limit_exceeded", "morning_cross_source_ref_limit_exceeded",
   "morning_read_snapshot_mismatch", "morning_read_failed",
+  "publication_not_enabled", "publication_revoked", "publication_binding_mismatch", "publication_metadata_invalid",
+  "publication_epoch_mismatch", "publication_lock_contended", "publication_lock_unavailable", "publication_root_invalid",
+  "publication_generation_unavailable", "publication_pin_write_failed", "publication_admission_failed",
+  "publication_reader_backlog", "generation_missing", "generation_path_invalid", "generation_size_invalid",
+  "generation_sidecar_present", "generation_checksum_mismatch", "generation_open_failed",
 ]);
 
 const FAILURE_STAGES = new Set(ACADEMIC_REFRESH_MCP_FAILURE_STAGES);
