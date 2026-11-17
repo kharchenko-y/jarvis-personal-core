@@ -1,0 +1,413 @@
+// #181 published generation: metadata, owner operations, restrictions, retention and pins.
+// Offline only: temp publication roots, dummy candidate files, synthetic evidence. No Jarvis data.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { randomBytes } from "node:crypto";
+
+import {
+  PUBLICATION_CANONICAL_SCOPES,
+  PUBLICATION_LIMITS,
+  addRestriction,
+  admitPublishedRead,
+  cleanConfirmedPins,
+  commitPublicationAttempt,
+  liftRestrictionWithEvidence,
+  newServerInstanceId,
+  oldestCanonicalVerification,
+  ownerEnablePublication,
+  ownerResetPublication,
+  ownerRevokePublication,
+  publicationPaths,
+  publicationSourceView,
+  readPublicationPair,
+  releaseOwnPin,
+  runPublicationRetention,
+  startPublicationAttempt,
+  withPublicationLock,
+} from "../src/publication/publication-store.js";
+import { canonicalPublicationRoot, publicationLockName } from "../src/publication/publication-lock.js";
+
+const T0 = 1_800_000_000;
+const MOODLE = PUBLICATION_CANONICAL_SCOPES.moodle.scopes;
+const BINDING = Object.freeze({
+  moodle: { mode: "bound", account: "emokymai.vu.lt" },
+  calendar: { mode: "bound", account: "primary-calendar" },
+  gmail: { mode: "disabled", account: null },
+});
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "jarvis-pub-store-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, "published");
+  fs.mkdirSync(root);
+  return { dir, root };
+}
+
+function evidenceAll(atUnix, { moodle = MOODLE, calendar = PUBLICATION_CANONICAL_SCOPES.calendar.scopes } = {}) {
+  return {
+    moodle: Object.fromEntries(MOODLE.map((scope) => [scope, moodle.includes(scope) ? { committedAtUnix: atUnix } : null])),
+    calendar: Object.fromEntries(PUBLICATION_CANONICAL_SCOPES.calendar.scopes.map((scope) => [scope,
+      calendar.includes(scope) ? { committedAtUnix: atUnix } : null])),
+  };
+}
+
+function dummyCandidate(root, evidence) {
+  const staging = path.join(publicationPaths(root).staging, `cand-${randomBytes(4).toString("hex")}.sqlite`);
+  const bytes = randomBytes(64);
+  fs.writeFileSync(staging, bytes);
+  return {
+    stagingPath: staging,
+    fileSha256: randomBytes(32).toString("hex"),
+    sizeBytes: bytes.length,
+    durableFingerprint: randomBytes(32).toString("hex"),
+    evidence,
+  };
+}
+
+async function attempt(root, at, sources, { candidate = null, outcome = "completed" } = {}) {
+  const identity = await startPublicationAttempt(root, { boundSources: Object.keys(sources), nowUnix: at });
+  return commitPublicationAttempt(root, identity, { outcome, sources, candidate, nowUnix: at + 10 });
+}
+
+async function manifestOf(root) {
+  return withPublicationLock(root, { deadlineAt: Date.now() + 2_000 }, () => readPublicationPair(root).manifest);
+}
+
+// ------------------------------------------------------------------ lock name
+
+test("#181 lock: name is derived from the canonical root only and rejects unsupported roots", (t) => {
+  const { root, dir } = fixture(t);
+  const a = publicationLockName(root);
+  const b = publicationLockName(root + path.sep);
+  assert.equal(a.endpoint, b.endpoint);
+  assert.match(a.name, /^jarvis-publication-[0-9a-f]{32}$/);
+  assert.throws(() => canonicalPublicationRoot("relative\\path"), { code: "publication_root_invalid" });
+  assert.throws(() => canonicalPublicationRoot(path.join(dir, "missing")), { code: "publication_root_invalid" });
+  const link = path.join(dir, "link");
+  fs.symlinkSync(root, link, process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => canonicalPublicationRoot(link), { code: "publication_root_reparse_or_not_directory" });
+  if (process.platform === "win32") {
+    const cyr = path.join(dir, "публикация");
+    fs.mkdirSync(cyr);
+    assert.throws(() => canonicalPublicationRoot(cyr), { code: "publication_root_unsupported_format" });
+  }
+});
+
+test("#181 lock: a second holder of the same root is contended until the first releases", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  let release;
+  const held = withPublicationLock(root, { deadlineAt: Date.now() + 5_000 }, () => new Promise((resolve) => { release = resolve; }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const started = Date.now();
+  await assert.rejects(withPublicationLock(root, { deadlineAt: Date.now() + 5_000, waitMs: 150 }, () => "never"),
+    { code: "publication_lock_contended" });
+  assert.ok(Date.now() - started < 1_500);
+  release();
+  await held;
+  assert.equal(await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => "entered"), "entered");
+});
+
+// ------------------------------------------------------------------ metadata
+
+test("#181 metadata: enable writes a consistent pair with publication_reset on every canonical scope", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  const manifest = await manifestOf(root);
+  assert.equal(manifest.generation, null);
+  assert.deepEqual(Object.keys(manifest.sourceState.moodle.restriction.scopes).sort(), [...MOODLE].sort());
+  assert.equal(manifest.sourceState.moodle.restriction.reason, "publication_reset");
+  assert.equal(manifest.sourceState.calendar.restriction.reason, "publication_reset");
+  assert.equal(manifest.sourceState.gmail.restriction, null);
+});
+
+test("#181 metadata: unknown, oversized or inconsistent nested fields fail closed on read", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  const p = publicationPaths(root);
+  const auth = JSON.parse(fs.readFileSync(p.authorization, "utf8"));
+  const manifest = JSON.parse(fs.readFileSync(p.manifest, "utf8"));
+  const cases = [
+    [p.authorization, { ...auth, binding: { ...auth.binding, moodle: { ...auth.binding.moodle, extra: 1 } } }],
+    [p.authorization, { ...auth, binding: { ...auth.binding, gmail: { mode: "disabled", account: "x" } } }],
+    [p.authorization, { ...auth, extra: true }],
+    [p.manifest, { ...manifest, sourceState: { ...manifest.sourceState,
+      moodle: { restriction: { ...manifest.sourceState.moodle.restriction, scopes: { not_a_scope: { afterUnix: T0 } } } } } }],
+    [p.manifest, { ...manifest, sourceState: { ...manifest.sourceState,
+      gmail: { restriction: { reason: "refresh_failed", sinceUnix: T0, scopes: { academic_mail_receipts: { afterUnix: T0 } } } } } }],
+    [p.manifest, { ...manifest, attempt: { seq: 1, startedAtUnix: T0, finishedAtUnix: null, outcome: "started",
+      publication: "not_attempted", boundSources: ["gmail"], sources: { gmail: "unknown" } } }],
+    [p.manifest, { ...manifest, attempt: { seq: 1, startedAtUnix: T0, finishedAtUnix: null, outcome: "completed",
+      publication: "published", boundSources: ["moodle"], sources: { moodle: "verified" } } }],
+    [p.manifest, { ...manifest, padding: "x".repeat(PUBLICATION_LIMITS.maxMetadataBytes) }],
+  ];
+  for (const [file, value] of cases) {
+    const original = fs.readFileSync(file);
+    fs.writeFileSync(file, JSON.stringify(value));
+    await assert.rejects(withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => readPublicationPair(root)),
+      { code: "publication_metadata_invalid" });
+    fs.writeFileSync(file, original);
+  }
+  fs.writeFileSync(p.manifest, "");
+  await assert.rejects(withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => readPublicationPair(root)),
+    { code: "publication_metadata_invalid" });
+});
+
+test("#181 metadata: a reset interrupted between the two writes fails closed; a repeat moves to a newer epoch", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  const stale = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 1 });
+  await assert.rejects(ownerResetPublication(root, { nowUnix: T0 + 2, faults: { throwAt: "after_authorization" } }),
+    { code: "publication_fault_injected" });
+  await assert.rejects(withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => readPublicationPair(root)),
+    { code: "publication_epoch_mismatch" });
+  await assert.rejects(startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 3 }),
+    { code: "publication_epoch_mismatch" });
+  const repeated = await ownerResetPublication(root, { nowUnix: T0 + 4 });
+  assert.equal(repeated.epoch, 3);
+  const manifest = await manifestOf(root);
+  assert.equal(manifest.epoch, 3);
+  assert.equal(manifest.generation, null);
+  await assert.rejects(commitPublicationAttempt(root, stale, { outcome: "completed", sources: { moodle: "verified" }, nowUnix: T0 + 5 }),
+    { code: "attempt_finish_rejected" });
+});
+
+test("#181 metadata: revoked publication refuses attempts, reset and reader admission", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await ownerRevokePublication(root, { nowUnix: T0 + 1 });
+  await assert.rejects(startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 2 }), { code: "publication_revoked" });
+  await assert.rejects(ownerResetPublication(root, { nowUnix: T0 + 3 }), { code: "publication_revoked" });
+  await assert.rejects(admitPublishedRead({ root, deadlineAt: Date.now() + 2_000, readerBindingSetId: null,
+    sid: newServerInstanceId(), rid: "1" }), (error) => error.code === "publication_revoked" && error.pinState === "clear");
+  assert.deepEqual(fs.readdirSync(publicationPaths(root).pins), []);
+});
+
+// ------------------------------------------------------------------ P1-1 restrictions
+
+test("#181 P1-1: an older checkpoint never lifts a restriction advanced by a second failure; a missing scope keeps it", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 50, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 55)) });
+  assert.equal((await manifestOf(root)).sourceState.moodle.restriction, null);
+
+  await attempt(root, T0 + 100, { moodle: "failed" }); // restriction watermark T0+110
+  // between the failures one scope is re-checked at T0+150 and courses disappears
+  await attempt(root, T0 + 200, { moodle: "failed" }); // watermark advances to T0+210
+  const before = (await manifestOf(root)).sourceState.moodle.restriction;
+  assert.equal(before.sinceUnix, T0 + 110);
+  assert.ok(Object.values(before.scopes).every((scope) => scope.afterUnix === T0 + 210));
+
+  const stale = evidenceAll(T0 + 150, { moodle: MOODLE.filter((scope) => scope !== "active_courses") });
+  await attempt(root, T0 + 300, { moodle: "verified" }, { candidate: dummyCandidate(root, stale) });
+  const after = (await manifestOf(root)).sourceState.moodle.restriction;
+  assert.notEqual(after, null, "a check older than the second failure must not lift the restriction");
+  assert.deepEqual(Object.keys(after.scopes).sort(), [...MOODLE].sort());
+  assert.equal(after.sinceUnix, T0 + 110, "the displayed start stays the first failure");
+});
+
+test("#181 P1-1: partial re-verification keeps exactly the unverified scopes; full re-verification lifts", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 100, { moodle: "failed" });
+  const partial = evidenceAll(T0 + 400, { moodle: MOODLE.slice(0, 4) });
+  await attempt(root, T0 + 300, { moodle: "verified" }, { candidate: dummyCandidate(root, partial) });
+  const kept = (await manifestOf(root)).sourceState.moodle.restriction;
+  assert.deepEqual(Object.keys(kept.scopes).sort(), [...MOODLE.slice(4)].sort());
+  // one required scope still missing although every other scope is newer
+  const allButOne = evidenceAll(T0 + 500, { moodle: MOODLE.filter((scope) => scope !== "active_grade_items") });
+  await attempt(root, T0 + 450, { moodle: "verified" }, { candidate: dummyCandidate(root, allButOne) });
+  assert.deepEqual(Object.keys((await manifestOf(root)).sourceState.moodle.restriction.scopes), ["active_grade_items"]);
+  await attempt(root, T0 + 600, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 650)) });
+  assert.equal((await manifestOf(root)).sourceState.moodle.restriction, null);
+});
+
+test("#181 P1-1: a copied old check after a reset does not lift publication_reset", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  assert.equal((await manifestOf(root)).sourceState.moodle.restriction, null);
+  await ownerResetPublication(root, { nowUnix: T0 + 1_000 });
+  await attempt(root, T0 + 1_100, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  const restriction = (await manifestOf(root)).sourceState.moodle.restriction;
+  assert.equal(restriction.reason, "publication_reset");
+  assert.equal(Object.keys(restriction.scopes).length, MOODLE.length);
+});
+
+test("#181 P1-1: scopes of one source keep their own thresholds; equal seconds keep the restriction", () => {
+  const manifest = { sourceState: { moodle: { restriction: null }, calendar: { restriction: null }, gmail: { restriction: null } } };
+  addRestriction(manifest, "moodle", "refresh_failed", T0 + 100, ["active_assignments"]);
+  addRestriction(manifest, "moodle", "refresh_failed", T0 + 300, ["recent_announcements"]);
+  assert.deepEqual(manifest.sourceState.moodle.restriction.scopes, {
+    active_assignments: { afterUnix: T0 + 100 },
+    recent_announcements: { afterUnix: T0 + 300 },
+  });
+  liftRestrictionWithEvidence(manifest, "moodle", { moodle: {
+    active_assignments: { committedAtUnix: T0 + 200 }, recent_announcements: { committedAtUnix: T0 + 200 },
+  } });
+  assert.deepEqual(Object.keys(manifest.sourceState.moodle.restriction.scopes), ["recent_announcements"]);
+  liftRestrictionWithEvidence(manifest, "moodle", { moodle: { recent_announcements: { committedAtUnix: T0 + 300 } } });
+  assert.notEqual(manifest.sourceState.moodle.restriction, null, "equal seconds do not prove order");
+  liftRestrictionWithEvidence(manifest, "moodle", { moodle: { recent_announcements: { committedAtUnix: T0 + 301 } } });
+  assert.equal(manifest.sourceState.moodle.restriction, null);
+  assert.throws(() => addRestriction(manifest, "moodle", "refresh_failed", T0, ["calendar_registry"]),
+    { code: "publication_restriction_scope_invalid" });
+});
+
+test("#181 P1-1: a Calendar success does not lift the Moodle restriction; source date is the oldest canonical scope", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 10, { moodle: "verified", calendar: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  await attempt(root, T0 + 100, { moodle: "failed", calendar: "verified" },
+    { candidate: dummyCandidate(root, evidenceAll(T0 + 150)), outcome: "stopped" });
+  const manifest = await manifestOf(root);
+  assert.equal(manifest.sourceState.moodle.restriction.reason, "refresh_failed");
+  assert.equal(manifest.sourceState.calendar.restriction, null);
+  const view = publicationSourceView(manifest);
+  assert.equal(view.moodle.restriction, "refresh_failed");
+  assert.equal(view.calendar.restriction, null);
+
+  const mixed = evidenceAll(T0 + 500);
+  mixed.moodle.active_courses = { committedAtUnix: T0 + 90 };
+  assert.equal(oldestCanonicalVerification("moodle", mixed), T0 + 90);
+  mixed.moodle.active_grade_items = null;
+  assert.equal(oldestCanonicalVerification("moodle", mixed), null);
+});
+
+test("#181 P1-1: an attempt that never finished becomes refresh_unconfirmed; a restart gives no refresh evidence", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 100 });
+  let manifest = await manifestOf(root);
+  assert.equal(publicationSourceView(manifest).moodle.unconfirmed, true);
+  await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 200 });
+  manifest = await manifestOf(root);
+  assert.equal(manifest.sourceState.moodle.restriction.reason, "refresh_unconfirmed");
+  assert.ok(Object.values(manifest.sourceState.moodle.restriction.scopes).every((scope) => scope.afterUnix === T0 + 200));
+});
+
+// ------------------------------------------------------------------ P1-2 retention and pins
+
+async function publishTwo(root) {
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  const first = await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 20)) });
+  return first.generation;
+}
+
+test("#181 P1-2: an empty, truncated, oversized or foreign pin entry skips the whole retention pass", async (t) => {
+  const { root } = fixture(t);
+  const first = await publishTwo(root);
+  const p = publicationPaths(root);
+  const sid = newServerInstanceId();
+  const invalid = [
+    ["empty", () => fs.writeFileSync(path.join(p.pins, `${sid}.1.pin`), "")],
+    ["truncated", () => fs.writeFileSync(path.join(p.pins, `${sid}.1.pin`), first.slice(0, 12))],
+    ["padded", () => fs.writeFileSync(path.join(p.pins, `${sid}.1.pin`), `${first}\n`)],
+    ["oversized", () => fs.writeFileSync(path.join(p.pins, `${sid}.1.pin`), "g".repeat(PUBLICATION_LIMITS.maxPinBytes + 1))],
+    ["foreign-name", () => fs.writeFileSync(path.join(p.pins, "synthetic.1.pin"), first)],
+    ["directory", () => fs.mkdirSync(path.join(p.pins, `${sid}.1.pin`))],
+  ];
+  for (const [label, make] of invalid) {
+    make();
+    const second = await attempt(root, T0 + 100, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 120)) });
+    assert.equal(second.retention.skipped, "pin_evidence_invalid", label);
+    assert.equal(second.retention.deleted, 0, label);
+    assert.ok(fs.existsSync(path.join(p.generations, first)), `${label}: the unidentified pin keeps every copy`);
+    fs.rmSync(path.join(p.pins, label === "foreign-name" ? "synthetic.1.pin" : `${sid}.1.pin`), { recursive: true, force: true });
+  }
+  // after a confirmed exact cleanup, retention may proceed
+  const manifest = await manifestOf(root);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const report = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => runPublicationRetention(root, manifest));
+    assert.equal(report.skipped, null);
+    assert.ok(report.deleted <= PUBLICATION_LIMITS.maxRetentionDeleteAttemptsPerHold);
+  }
+  assert.equal(fs.existsSync(path.join(p.generations, first)), false);
+  assert.deepEqual(fs.readdirSync(p.generations), [manifest.generation.name]);
+  assert.ok(fs.existsSync(path.join(p.generations, manifest.generation.name)));
+});
+
+test("#181 P1-2: a valid pin protects its copy; retention budget counts failed attempts and pin entries", async (t) => {
+  const { root } = fixture(t);
+  const first = await publishTwo(root);
+  const p = publicationPaths(root);
+  const sid = newServerInstanceId();
+  fs.writeFileSync(path.join(p.pins, `${sid}.7.pin`), first);
+  for (let index = 0; index < 6; index += 1) {
+    fs.writeFileSync(path.join(p.generations, `gen-17000000${String(index).padStart(2, "0")}-0000000${index}.sqlite`), "x");
+  }
+  const third = await attempt(root, T0 + 200, { moodle: "verified" }, { candidate: dummyCandidate(root, evidenceAll(T0 + 220)) });
+  assert.equal(third.retention.skipped, null);
+  assert.ok(third.retention.deleted + third.retention.failed <= PUBLICATION_LIMITS.maxRetentionDeleteAttemptsPerHold);
+  assert.ok(fs.existsSync(path.join(p.generations, first)), "the pinned generation survives");
+
+  for (let index = 0; index <= PUBLICATION_LIMITS.maxRetentionPinEntries; index += 1) {
+    fs.writeFileSync(path.join(p.pins, `${sid}.${index + 100}.pin`), first);
+  }
+  const manifest = await manifestOf(root);
+  const overBudget = await withPublicationLock(root, { deadlineAt: Date.now() + 2_000 }, () => runPublicationRetention(root, manifest));
+  assert.equal(overBudget.skipped, "pin_evidence_over_budget");
+  assert.equal(overBudget.deleted, 0);
+});
+
+test("#181 P1-2: cleanup counts every unlink attempt against the 64-operation budget", (t) => {
+  const { root } = fixture(t);
+  const p = publicationPaths(root);
+  fs.mkdirSync(p.pins, { recursive: true });
+  const sid = newServerInstanceId();
+  const confirmed = [];
+  for (let index = 1; index <= 70; index += 1) {
+    const rid = String(index);
+    confirmed.push(rid);
+    if (index % 3 === 0) fs.mkdirSync(path.join(p.pins, `${sid}.${rid}.pin`)); // unlink fails: entry stays
+    else if (index % 3 === 1) fs.writeFileSync(path.join(p.pins, `${sid}.${rid}.pin`), "gen-1800000000-00000000.sqlite");
+  }
+  const report = cleanConfirmedPins(root, sid, confirmed);
+  assert.equal(report.operations, 64);
+  assert.equal(report.deferred, 6);
+  assert.equal(report.removed.length + report.absent.length + report.errors, 64);
+  assert.ok(report.errors > 0);
+  assert.ok(report.removed.every((rid) => Number(rid) % 3 === 1));
+});
+
+test("#181 P1-2: a pin write that fails after create removes the file or reports uncertainty", async (t) => {
+  const { root } = fixture(t);
+  await publishTwo(root);
+  const sid = newServerInstanceId();
+  const p = publicationPaths(root);
+  const originalFsync = fs.fsyncSync;
+  const originalUnlink = fs.unlinkSync;
+  t.after(() => { fs.fsyncSync = originalFsync; fs.unlinkSync = originalUnlink; });
+
+  // fsync fails after create; the exact removal succeeds -> clear, no file left
+  fs.fsyncSync = (fd) => { if (fs.fstatSync(fd).size < 64) throw Object.assign(new Error("EIO"), { code: "EIO" }); return originalFsync(fd); };
+  await assert.rejects(admitPublishedRead({ root, deadlineAt: Date.now() + 2_000, readerBindingSetId: null, sid, rid: "1" }),
+    (error) => error.code === "publication_pin_write_failed" && error.pinState === "clear");
+  assert.equal(fs.existsSync(path.join(p.pins, `${sid}.1.pin`)), false);
+
+  // fsync fails and the removal fails too -> uncertain (the slot must wait for an exact cleanup)
+  fs.unlinkSync = (file) => { if (String(file).endsWith(".pin")) throw Object.assign(new Error("EPERM"), { code: "EPERM" }); return originalUnlink(file); };
+  await assert.rejects(admitPublishedRead({ root, deadlineAt: Date.now() + 2_000, readerBindingSetId: null, sid, rid: "2" }),
+    (error) => error.code === "publication_pin_write_failed" && error.pinState === "uncertain");
+  fs.fsyncSync = originalFsync;
+  fs.unlinkSync = originalUnlink;
+  assert.ok(fs.existsSync(path.join(p.pins, `${sid}.2.pin`)), "an interrupted pin stays until an exact cleanup");
+  const manifest = await manifestOf(root);
+  // its content is complete here, so it protects exactly that generation (truncated content is
+  // covered by the retention test above and skips the whole pass)
+  assert.equal(fs.readFileSync(path.join(p.pins, `${sid}.2.pin`), "utf8"), manifest.generation.name);
+  const cleaned = cleanConfirmedPins(root, sid, ["2"]);
+  assert.deepEqual(cleaned.removed, ["2"]);
+  const allowed = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => runPublicationRetention(root, manifest));
+  assert.equal(allowed.skipped, null);
+
+  // an existing directory at the pin path: create fails, exact removal fails -> uncertain
+  fs.mkdirSync(path.join(p.pins, `${sid}.3.pin`));
+  await assert.rejects(admitPublishedRead({ root, deadlineAt: Date.now() + 2_000, readerBindingSetId: null, sid, rid: "3" }),
+    (error) => error.code === "publication_pin_write_failed" && error.pinState === "uncertain");
+  assert.equal(releaseOwnPin(root, sid, "4"), true, "a never-written pin is proven absent");
+});

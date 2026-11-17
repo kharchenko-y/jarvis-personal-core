@@ -7,6 +7,8 @@ const GMAIL_ACCOUNT = /^gmail\.[a-f0-9]{24}$/;
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STORE_ROLES = new Set(["production", "staging", "development", "test"]);
 const MODES = new Set(["bound", "disabled"]);
+const READ_SOURCES = new Set(["live_world_state", "published_generation"]);
+const PUBLICATION_ROOT = /^(?:[A-Za-z]:\\|\/)[ -~]{0,1021}$/;
 const PROVIDER_SECRET_KEYS = Object.freeze([
   "VU_MOODLE_TOKEN",
   "GOOGLE_CALENDAR_ACCESS_TOKEN", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_CALENDAR_REFRESH_TOKEN",
@@ -60,14 +62,25 @@ export function loadAcademicRefreshMcpConfig(env = process.env) {
       ? env.JARVIS_INSTANCE_ID
       : fail("mcp_configuration_invalid");
 
-  const bindingSetId = createHash("sha256")
-    .update(JSON.stringify([
-      ["moodle", "bound", moodleAccount],
-      ["calendar", calendarMode, calendarAccount],
-      ["gmail", gmailMode, gmailAccount],
-    ]))
-    .digest("hex")
-    .slice(0, 24);
+  const bindingSetId = computeBindingSetId(publicationBindingOf({
+    moodleAccount, calendarMode, calendarAccount, gmailMode, gmailAccount,
+  }));
+
+  // Read source: the live World State (default, unchanged) or a published generation. The two
+  // are exclusive: published mode never falls back to the live database.
+  const readSource = env.ACADEMIC_REFRESH_READ_SOURCE === undefined || env.ACADEMIC_REFRESH_READ_SOURCE === ""
+    ? "live_world_state"
+    : READ_SOURCES.has(env.ACADEMIC_REFRESH_READ_SOURCE)
+      ? env.ACADEMIC_REFRESH_READ_SOURCE
+      : fail("mcp_configuration_invalid");
+  let publicationRoot = null;
+  if (readSource === "published_generation") {
+    const root = env.ACADEMIC_REFRESH_PUBLICATION_ROOT;
+    if (typeof root !== "string" || !PUBLICATION_ROOT.test(root) || !path.isAbsolute(root)) fail("mcp_configuration_invalid");
+    publicationRoot = root;
+  } else if (nonEmpty(env.ACADEMIC_REFRESH_PUBLICATION_ROOT)) {
+    fail("mcp_configuration_invalid");
+  }
 
   return deepFreeze({
     dbPath,
@@ -83,8 +96,64 @@ export function loadAcademicRefreshMcpConfig(env = process.env) {
     runningSha,
     instanceId,
     bindingSetId,
+    readSource,
+    publicationRoot,
     horizonDays: ACADEMIC_REFRESH_MCP_LIMITS.fixedHorizonDays,
   });
+}
+
+/** The exact source binding shared by the MCP and the publication authorization. */
+export function publicationBindingOf({ moodleAccount, calendarMode, calendarAccount, gmailMode, gmailAccount }) {
+  return deepFreeze({
+    moodle: { mode: "bound", account: moodleAccount },
+    calendar: { mode: calendarMode, account: calendarMode === "bound" ? calendarAccount : null },
+    gmail: { mode: gmailMode, account: gmailMode === "bound" ? gmailAccount : null },
+  });
+}
+
+/**
+ * Validate a binding read from publication metadata with the MCP's own rules: exact keys, exact
+ * modes, account formats; unknown fields are rejected. Returns a frozen copy or throws.
+ */
+export function validatePublicationBinding(value) {
+  const sources = { moodle: GENERIC_ACCOUNT, calendar: GENERIC_ACCOUNT, gmail: GMAIL_ACCOUNT };
+  if (!plainRecord(value) || !exactRecordKeys(value, Object.keys(sources))) fail("source_binding_invalid");
+  const out = {};
+  for (const [source, regex] of Object.entries(sources)) {
+    const entry = value[source];
+    if (!plainRecord(entry) || !exactRecordKeys(entry, ["mode", "account"])) fail("source_binding_invalid");
+    if (!MODES.has(entry.mode) || (source === "moodle" && entry.mode !== "bound")) fail("source_binding_invalid");
+    if (entry.mode === "bound") account(entry.account, regex);
+    else if (entry.account !== null) fail("source_binding_invalid");
+    out[source] = { mode: entry.mode, account: entry.account };
+  }
+  return deepFreeze(out);
+}
+
+export function computeBindingSetId(binding) {
+  return createHash("sha256")
+    .update(JSON.stringify([
+      ["moodle", "bound", binding.moodle.account],
+      ["calendar", binding.calendar.mode, binding.calendar.account],
+      ["gmail", binding.gmail.mode, binding.gmail.account],
+    ]))
+    .digest("hex")
+    .slice(0, 24);
+}
+
+export function publicationBindingFromConfig(config) {
+  return publicationBindingOf(config);
+}
+
+function plainRecord(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function exactRecordKeys(value, keys) {
+  const actual = Object.keys(value);
+  return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
 export function workerRuntimeConfig(config) {
@@ -99,6 +168,8 @@ export function workerRuntimeConfig(config) {
     runningSha: config.runningSha,
     instanceId: config.instanceId,
     bindingSetId: config.bindingSetId,
+    readSource: config.readSource ?? "live_world_state",
+    publicationRoot: config.publicationRoot ?? null,
     horizonDays: ACADEMIC_REFRESH_MCP_LIMITS.fixedHorizonDays,
   });
 }

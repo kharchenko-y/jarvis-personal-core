@@ -1,6 +1,6 @@
 import express from "express";
 import http from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -24,6 +24,7 @@ import {
   loadAcademicRefreshMcpConfig,
   workerRuntimeConfig,
 } from "./academic-refresh-config.js";
+import { PublishedReaderPool, waitBounded } from "../publication/published-reader-pool.js";
 
 const TOOL_DESCRIPTION = "Read the current admitted Jarvis academic state from local read-only World State. This tool does not contact Moodle, Gmail, Calendar, or any provider; does not perform a live refresh; does not compute temporal new/no-changes; Gmail is health-only; omitted safety families are not evidence of absence.";
 const SENSITIVE_HEADERS = new Set(["host", "authorization", "origin", "content-type", "content-encoding"]);
@@ -39,17 +40,25 @@ const SDK_JSON_RPC_ERROR_MAP = new Map([
   [-32603, Object.freeze({ message: "Internal transport error", failureCode: "internal_transport_error" })],
 ]);
 const RECOVERY_FAILURE_SATURATION = 8;
+const PUBLISHED_CLEANUP_WORKER_DEADLINE_MS = 2_000;
 const RECOVERY_PERSISTENT_FAILURE_THRESHOLD = 3;
 
 export function createAcademicRefreshMcpApp({
   config,
-  workerRunner = runRequestWorker,
+  workerRunner: injectedWorkerRunner = null,
   nowMs = () => Date.now(),
   logger = defaultLogger,
   responseCommitScheduler = queueMicrotask,
 } = {}) {
+  // Published mode (#181) reads only admitted generations through pins; it never falls back to the
+  // live database. The default live mode keeps the existing request worker unchanged.
+  const workerRunner = injectedWorkerRunner
+    ?? (config?.readSource === "published_generation" ? createPublishedRequestRunner() : runRequestWorker);
   const app = express();
   app.set("trust proxy", false);
+  app.locals.academicRefreshPublishedReader = workerRunner.pool
+    ? Object.freeze({ snapshot: () => workerRunner.pool.snapshot() })
+    : null;
   let activeResources = 0;
   const recoveryDiagnostics = createRecoveryDiagnostics();
   app.locals.academicRefreshRecoveryDiagnostics = Object.freeze({
@@ -519,6 +528,136 @@ export function runRequestWorker({
       );
     });
   });
+}
+
+/**
+ * Published-generation request runner (#181). Slots are reserved before the worker starts and
+ * freed only by a proven-clear own pin plus the worker's exit, or by an exact-path cleanup of a
+ * confirmed exit. When every slot is used, one single-flight cleanup-only worker runs inside the
+ * request's own absolute deadline. The worker's `exit` is processed even after the reply was sent.
+ */
+export function createPublishedRequestRunner({
+  pool = new PublishedReaderPool(),
+  serverInstanceId = randomUUID().replaceAll("-", ""),
+  createWorker = (url, options) => new Worker(url, options),
+} = {}) {
+  const readerUrl = new URL("./academic-refresh-worker.js", import.meta.url);
+  const cleanupUrl = new URL("../publication/published-cleanup-worker.js", import.meta.url);
+
+  const startCleanupWorker = (config) => (confirmed, deadlineAt) => {
+    const worker = createWorker(cleanupUrl, {
+      workerData: { root: config.publicationRoot, sid: serverInstanceId, confirmed, deadlineAt },
+      env: {},
+    });
+    return new Promise((resolve) => {
+      let report = null;
+      const timer = setTimeout(() => { worker.terminate(); }, Math.max(0, deadlineAt - Date.now()));
+      timer.unref?.();
+      worker.on("message", (message) => {
+        if (message?.type === "cleanup_report") report = message;
+      });
+      worker.on("error", () => {});
+      worker.on("exit", () => {
+        clearTimeout(timer);
+        resolve(report);
+      });
+    });
+  };
+
+  const runner = async ({
+    config, nowUnix, deadlineAtMs, signal, nowMs = () => Date.now(), testLifecycleControl = null,
+  }) => {
+    const remainingMs = () => deadlineAtMs - nowMs();
+    if (remainingMs() <= 0 || signal?.aborted) throw workerFailure("request_deadline_exceeded");
+    const wallDeadline = () => Date.now() + Math.max(0, remainingMs());
+    let rid = pool.tryReserve();
+    if (rid === null) {
+      // The shared cleanup has its own short bound, independent of whichever request started it;
+      // every joined request still leaves at its own absolute deadline.
+      const outcome = await waitBounded(pool.runCleanup(Date.now() + PUBLISHED_CLEANUP_WORKER_DEADLINE_MS, startCleanupWorker(config)), {
+        deadlineAt: deadlineAtMs, signal, now: nowMs,
+      });
+      if (outcome.status === "cancelled" || outcome.status === "deadline" || remainingMs() <= 0) {
+        throw workerFailure("request_deadline_exceeded");
+      }
+      rid = pool.tryReserve();
+      if (rid === null) {
+        return buildAdapterFailureWireObject({
+          runtimeBoundary: buildRuntimeBoundary(config),
+          stage: "database",
+          code: "database_unavailable",
+          domainCode: "publication_reader_backlog",
+        });
+      }
+    }
+
+    let worker;
+    try {
+      worker = createWorker(readerUrl, {
+        workerData: {
+          config,
+          nowUnix,
+          published: {
+            root: config.publicationRoot,
+            sid: serverInstanceId,
+            rid,
+            confirmed: pool.confirmedBatch(),
+            deadlineAt: wallDeadline(),
+          },
+          testLifecycleControl,
+        },
+        env: {},
+      });
+    } catch {
+      pool.releaseUnstarted(rid);
+      throw workerFailure("internal_transport_error");
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let terminationSelected = false;
+      const onAbort = () => selectTermination();
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn(value);
+      };
+      const selectTermination = () => {
+        if (settled || terminationSelected) return;
+        terminationSelected = true;
+        cleanup();
+        Promise.resolve(worker.terminate()).then(
+          () => settle(reject, workerFailure("request_deadline_exceeded")),
+          () => settle(reject, workerFailure("request_deadline_exceeded")),
+        );
+      };
+      const timer = setTimeout(selectTermination, Math.max(0, remainingMs()));
+      timer.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      worker.on("message", (message) => {
+        if (message?.type === "cleanup_report") pool.onCleanupReport(message);
+        else if (message?.type === "own_pin_clear") pool.onOwnPinClear(rid);
+        else if (message?.type === "result" && !terminationSelected) settle(resolve, message.result);
+      });
+      worker.on("error", () => {
+        if (!terminationSelected) settle(reject, workerFailure("internal_transport_error"));
+      });
+      worker.on("exit", () => {
+        pool.onExit(rid);
+        if (!terminationSelected) settle(reject, workerFailure("internal_transport_error"));
+      });
+      if (signal?.aborted) selectTermination();
+    });
+  };
+  runner.pool = pool;
+  runner.serverInstanceId = serverInstanceId;
+  return runner;
 }
 
 export function validateRequestStructure(root) {

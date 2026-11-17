@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — proposal, revision 6
+# Published generation contract (H1.2) — revision 7 (offline integration)
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -42,6 +42,14 @@ one absolute request deadline covers cleanup, worker start, lock, SHA-256 and SQ
 writes authorization then manifest in one hold; a supported root path format (printable ASCII) and
 an IPC name check before `listen`; retention keeps no unreferenced copies; a source is as fresh as
 its oldest scope; the SMB / instance-creator boundary becomes an **activation condition**.
+
+Revision 7 (2026-11-17) follows `CODEX_REVIEW_PUBLISHED_GENERATION_01.REV6.REVIEW.md` and is the
+offline integration into the real MCP worker and the SDR-1 entry (`jarvis-core/src/publication/`).
+It fixes the three REV6 P1s: restrictions carry a **per-scope watermark** over the canonical scope
+set, so an older check never lifts a restriction advanced by a newer failure and a missing scope
+always keeps it; retention requires **complete and valid pin evidence** and an interrupted pin write
+never reports its pin as clear; the single-flight cleanup can no longer be pinned by a failed worker
+start. Production activation stays a separate decision; the default read source is unchanged.
 
 ## Problem
 
@@ -240,11 +248,21 @@ not yet known.
   (`publication_not_applied`).
 - `skipped`, `not_due`, `not_granted` and a whole-attempt `no_op` **keep** an existing restriction
   and add nothing. A newer attempt can widen `scopes` but never narrow them without new evidence.
-- A restriction is **lifted for one source only** by a manifest commit that publishes a new
-  generation whose `verifiedScopes` for that source contain a new verification of **every scope**
-  in the restriction (verified at a time after `sinceUnix`). Other sources' restrictions stay.
-  No other event lifts it. If the publication fails or is deferred, the restriction and the old
-  generation's verification times stay.
+- **Per-scope watermarks (revision 7, REV6 P1-1).** A restriction is
+  `{ reason, sinceUnix, scopes: { <scope>: { afterUnix } } }`. `sinceUnix` is only the displayed
+  start (the earliest). The scopes come from the **canonical configuration** of the source (Moodle:
+  the nine MCP identity scopes; Calendar: registry and occurrences; Gmail: academic mail receipts),
+  never from what a copy happens to contain. A new failure of a scope advances that scope's
+  `afterUnix` to the failure time; scopes keep their own thresholds.
+- A scope is **lifted** only by evidence in the final copy of a commit that also renames that copy
+  (or is byte-identical to the current one): the latest `scope_commit` of exactly that source type,
+  bound account and scope is `complete_scope`, its run is the projection's `last_complete_run_id`
+  with status `verified`, and its `committed_at` is **strictly after** `afterUnix`. Equal seconds do
+  not prove order and keep the scope. A missing scope keeps it whatever the age of the others. The
+  restriction disappears when no scope remains. Failures of the same attempt are applied before
+  lifts. A failed, blocked or excluded source is never lifted in that attempt; another source's
+  success never lifts it. No other event lifts it. If the publication fails or is deferred, the
+  restriction and the old generation stay.
 - The success of a whole run is never transferred to a source: per-source results come from the
   coordinator's per-source outcomes. `excluded_error` (a source excluded before contact because
   of an error, e.g. `moodle_preflight_http_error`) is distinct from `skipped` (not due or not
@@ -253,7 +271,16 @@ not yet known.
 ### Reader semantics (only ever downgrade)
 
 - Data age and `lastVerifiedAtUnix` per source come from the generation, never from an attempt.
-  A source is only as fresh as its **oldest** verified scope in the copy.
+  A source is only as fresh as its **oldest** canonical scope; a missing canonical scope makes the
+  publication-side date unknown.
+- **MCP overlay (revision 7).** The reader builds the response with the unchanged live read path on
+  the pinned copy, then applies the restriction (or an unfinished attempt) only as a downgrade:
+  `fresh_verified` → `stale_verified`, freshness `fresh` → `stale`; `expired`, `unknown`,
+  `incomplete`, `uninitialized`, timestamps and ages are kept. The source gets a limitation code and
+  a warning (`publication_refresh_failed | publication_refresh_blocked |
+  publication_refresh_unconfirmed | publication_not_applied | publication_reset`), coverage is
+  recomputed with the core's rule (it can only narrow), `absenceClaimAllowed` and
+  `globalAbsenceClaimAllowed` stay `false`. The tool's text content is the same object.
 - A source with a restriction is presented at most as `stale_verified` — or stays `unknown` /
   `expired` if the existing freshness policy already says so (a restriction never makes a state
   less strict) — with a bounded reason equal to the restriction's `reason`, its `sinceUnix`, and a
@@ -682,7 +709,56 @@ Verified only in the prototype, not yet in the real MCP worker: the integration 
 World State replay/fingerprint checks of the writer, and the SDR-1 entry. `npm run verify` belongs to
 the implementation package.
 
+## Offline integration (revision 7)
+
+Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader pool, cleanup worker),
+`src/mcp/*` (read source, shared binding schema, published runner and worker path) and
+`src/academic/sdr1-publication.js` (SDR-1 entry).
+
+- **MCP.** `ACADEMIC_REFRESH_READ_SOURCE=live_world_state` (default, unchanged) or
+  `published_generation` with `ACADEMIC_REFRESH_PUBLICATION_ROOT`; a root without the published read
+  source is a configuration error. Published mode uses the existing request worker (empty
+  environment, the same 15 s deadline from arrival and wire validation) and never opens the live
+  database: every publication failure is `database_unavailable` with a bounded publication
+  `domainCode`; no admitted generation (after enable/reset) is `publication_generation_unavailable`.
+  The authorization binding uses the MCP's own binding schema (exact keys, modes and account
+  formats, unknown fields rejected) and the same `bindingSetId` formula.
+- **Reader file checks.** Before SQLite opens the pinned copy: plain regular file, recorded size,
+  no `-journal`/`-wal`/`-shm` sidecar, SHA-256 per 1 MiB chunk against the deadline. The copy is
+  opened read-only without a World State access lease (the pin protects it).
+- **Pins (REV6 P1-2).** Create-new, write, fsync, close. If anything fails after the file may exist,
+  the pin is removed by its exact path; `own_pin_clear` is reported only when absence is proven,
+  otherwise the slot waits for the confirmed exit and an exact cleanup.
+- **Retention (REV6 P1-2).** Every pin entry must match `<32 hex>.<id>.pin`, be a regular file of
+  1–64 bytes whose whole content is a valid generation name; anything else (empty, truncated,
+  padded, oversized, foreign, directory, unreadable), or more than 300 pin entries, skips the whole
+  pass. At most 4 delete attempts (failures count) and 64 scanned generation entries per hold.
+- **Cleanup (REV6 P1-2/P1-3).** At most 64 unlink attempts per hold, errors included. The
+  single-flight cleanup state is set only after the cleanup worker started and is cleared on every
+  outcome; a constructor failure leaves no flight, so the next request retries. The cleanup worker
+  has its own 2 s bound, independent of the request that started it; every joined request waits with
+  its own deadline and removes its timer and abort listener. The parent keeps one entry per slot and
+  counters, no reports.
+- **SDR-1 publisher** (`--generation-publication-root <path>`, off by default). The attempt is
+  recorded before the cycle. After SDR-1's own post-run check (ownership released, replay matched),
+  the publisher holds the World State **write slot** while it takes a verified snapshot and the
+  source durable fingerprint, converts the candidate to `journal_mode=DELETE`, checks sidecars,
+  `user_version`, `integrity_check`, `verifyReplay`, and requires the candidate's durable fingerprint
+  to equal the source's; the SHA-256 covers exactly the renamed bytes. A busy lock or write slot →
+  `deferred`; any other failure → `failed`/`refused`; the admitted generation stays and the SDR-1 run
+  status and exit code are unchanged (the receipt carries a bounded `publication` field).
+  Recovery-required and stopped runs publish restrictions (stopped runs with a clean post-check also
+  a copy).
+
+Evidence: `test/publication-store.test.js`, `test/published-reader-pool.test.js`,
+`test/published-generation-mcp.test.js`, `test/sdr1-publication.test.js`; the REV6 reproducer
+(`codex-exchange/published-generation-rev6-edge-check.mjs`) reproduces all three defects on the
+revision 6 prototype (RED) and the regressions above assert the opposite on this code (GREEN).
+
+Not covered offline (activation condition, lock section): the SMB / instance-creator boundary on
+the target laptop. No owner CLI for enable/reset/revoke is part of this package; activation adds it.
+
 ## Open questions for review
 
-None for the prototype. The production activation condition (lock section) needs the owner's
-confirmation on the target laptop.
+None for the offline integration. Activation needs the owner's confirmation of the lock boundary
+and a separate decision.

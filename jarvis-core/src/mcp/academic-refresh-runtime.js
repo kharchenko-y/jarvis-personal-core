@@ -351,3 +351,91 @@ function plain(value) {
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
+
+// ---------------------------------------------------------------- published generation (#181)
+
+const PUBLICATION_DOMAIN_CODES = new Set([
+  "publication_not_enabled", "publication_revoked", "publication_binding_mismatch", "publication_metadata_invalid",
+  "publication_epoch_mismatch", "publication_lock_contended", "publication_lock_unavailable", "publication_root_invalid",
+  "publication_generation_unavailable", "publication_pin_write_failed", "publication_admission_failed",
+  "publication_reader_backlog", "generation_missing", "generation_path_invalid", "generation_size_invalid",
+  "generation_sidecar_present", "generation_checksum_mismatch", "generation_open_failed",
+]);
+
+export function publicationFailureV2(config, code) {
+  if (code === "request_deadline_exceeded") {
+    return adapterFailureV2(config, initialRepresentations(config), {
+      stage: "deadline", code: "request_deadline_exceeded", domainCode: null,
+    });
+  }
+  return adapterFailureV2(config, initialRepresentations(config), {
+    stage: "database",
+    code: "database_unavailable",
+    domainCode: PUBLICATION_DOMAIN_CODES.has(code) ? code
+      : code === "publication_root_unsupported_format" || code === "publication_root_reparse_or_not_directory"
+        || code === "publication_lock_name_invalid" || code === "publication_lock_platform_unsupported"
+        ? "publication_root_invalid"
+        : "publication_admission_failed",
+  });
+}
+
+/**
+ * Published read: admission (pair check + pin under the lock), file verification and SHA-256, the
+ * unchanged read path on the pinned copy, the downgrade-only overlay, then the own-pin removal.
+ * Never falls back to the live database. `post` reports pin/cleanup events to the parent.
+ */
+export async function executePublishedAcademicRefreshV2({
+  config, nowUnix, published, post, dependencies = {}, publication, testLifecycleControl = null,
+}) {
+  const {
+    admitPublishedRead, verifyPinnedGeneration, releaseOwnPin, publicationSourceView, applyPublicationOverlayV2,
+  } = publication;
+  const { root, sid, rid, confirmed, deadlineAt } = published;
+  for (let attempt = 1; ; attempt += 1) {
+    let admitted;
+    try {
+      admitted = await admitPublishedRead({
+        root,
+        deadlineAt,
+        readerBindingSetId: config.bindingSetId,
+        sid,
+        rid,
+        confirmed: attempt === 1 ? confirmed : [],
+        onCleanupReport: (report) => post({ type: "cleanup_report", removed: report.removed, absent: report.absent }),
+      });
+    } catch (error) {
+      if (error?.pinState === "clear") post({ type: "own_pin_clear" });
+      return publicationFailureV2(config, error?.code);
+    }
+    if (admitted.generation === null) {
+      post({ type: "own_pin_clear" });
+      return publicationFailureV2(config, "publication_generation_unavailable");
+    }
+    post({ type: "pinned" });
+    if (attempt === 1) applyTestLifecycleControl(testLifecycleControl);
+    let result;
+    let missing = false;
+    let file = null;
+    try {
+      file = verifyPinnedGeneration(root, admitted.generation, { deadlineAt });
+    } catch (error) {
+      if (error?.code === "generation_missing") missing = true;
+      else result = publicationFailureV2(config, error?.code);
+    }
+    if (file !== null) {
+      const openPublished = (dbPath) => openReadOnlyStore(dbPath, { publishedGeneration: true });
+      result = executeAcademicRefreshRuntimeV2({
+        config: { ...config, dbPath: file },
+        nowUnix,
+        dependencies: { ...dependencies, openReadOnlyStore: dependencies.openReadOnlyStore || openPublished },
+      });
+      if (result?.kind === "academic_refresh") {
+        result = applyPublicationOverlayV2(result, publicationSourceView(admitted.manifest));
+      }
+    }
+    const cleared = releaseOwnPin(root, sid, rid);
+    if (missing && attempt === 1 && cleared) continue; // once, same request id
+    if (cleared) post({ type: "own_pin_clear" });
+    return missing ? publicationFailureV2(config, "generation_missing") : result;
+  }
+}

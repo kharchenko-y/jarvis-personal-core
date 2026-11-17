@@ -36,6 +36,7 @@ import {
   runSupervisedAcademicAcquisitionCycle,
 } from "./supervised-acquisition-cycle.js";
 import { buildCurrentAcademicAcquisitionPlan } from "./supervised-acquisition-existing-sources.js";
+import { sdr1PublicationSourceResults } from "./sdr1-publication.js";
 
 export const SDR1_VERSION = "sdr1-supervised-refresh-v1";
 export const SDR1_GRANT_VERSION = "sdr1-supervised-refresh-grant-v1";
@@ -219,6 +220,7 @@ export async function runSdr1SupervisedRefresh({
   publicationMaxWaitMs = 5_000,
   buildPlan = buildCurrentAcademicAcquisitionPlan,
   preflights = {},
+  publisher = null,
 } = {}) {
   const root = requireAbsoluteDirectory(stateDir, "stateDir");
   const grantFile = requireAbsolutePath(grantPath, "grantPath");
@@ -227,7 +229,8 @@ export async function runSdr1SupervisedRefresh({
     || typeof nowUnix !== "function" || typeof createRunId !== "function"
     || typeof isProcessAlive !== "function" || typeof buildPlan !== "function"
     || preflights === null || typeof preflights !== "object"
-    || Object.values(preflights).some((check) => typeof check !== "function")) {
+    || Object.values(preflights).some((check) => typeof check !== "function")
+    || (publisher !== null && (typeof publisher?.begin !== "function" || typeof publisher?.complete !== "function"))) {
     throw new Sdr1RefreshError("SDR-1 run dependencies are invalid", "sdr1_invalid_configuration");
   }
   const runId = createRunId();
@@ -381,6 +384,23 @@ export async function runSdr1SupervisedRefresh({
       }
     }
 
+    // Published generation (#181, off unless configured): the attempt is recorded before the cycle,
+    // so a run that never finishes is shown as refresh_unconfirmed, never as fresh.
+    const publicationAttempt = publisher
+      ? await publisher.begin({ sources: grant.allowedSources, nowUnix: safeSample(nowUnix, startedAtUnix) })
+      : null;
+    const publish = async ({ outcome, cycle = null, publishCopy = false }) => {
+      if (!publicationAttempt) return;
+      const sources = sdr1PublicationSourceResults({ plan, excluded, cycle, outcome });
+      const published = await publisher.complete({
+        attempt: publicationAttempt, outcome, sources, publishCopy, nowUnix: safeSample(nowUnix, startedAtUnix),
+      });
+      receipt.setPublication(published);
+      if (published && ["deferred", "failed", "refused"].includes(published.status)) {
+        receipt.addWarning(`publication_${published.status}`);
+      }
+    };
+
     let result;
     try {
       result = await runSupervisedAcademicAcquisitionCycle({
@@ -394,11 +414,13 @@ export async function runSdr1SupervisedRefresh({
         publicationMaxWaitMs,
       });
     } catch (error) {
+      await publish({ outcome: "stopped" });
       return finish({ status: "stopped", stopReason: safeErrorCode(error, "sdr1_cycle_rejected") });
     }
     receipt.setCycle(result, snapshotTelemetry(bundle));
 
     if (result.recoveryRequired === true || result.status === "recovery_required") {
+      await publish({ outcome: "recovery_required", cycle: result });
       writeRecoveryLatch(root, runId, result.stopReason);
       return finish({ status: "recovery_required", stopReason: safeErrorCode({ code: result.stopReason }, "recovery_required") });
     }
@@ -409,9 +431,11 @@ export async function runSdr1SupervisedRefresh({
       const post = verifyPostRunWorldState(databasePath);
       receipt.setPostRun(post);
       if (!post.ok) {
+        await publish({ outcome: "recovery_required", cycle: result });
         writeRecoveryLatch(root, runId, post.reason);
         return finish({ status: "recovery_required", stopReason: post.reason });
       }
+      await publish({ outcome: result.status, cycle: result, publishCopy: true });
       try {
         const after = buildPlan({
           dbPath: databasePath,
@@ -433,9 +457,11 @@ export async function runSdr1SupervisedRefresh({
     const postStop = verifyPostRunWorldState(databasePath);
     receipt.setPostRun(postStop);
     if (!postStop.ok) {
+      await publish({ outcome: "recovery_required", cycle: result });
       writeRecoveryLatch(root, runId, postStop.reason);
       return finish({ status: "recovery_required", stopReason: postStop.reason });
     }
+    await publish({ outcome: "stopped", cycle: result, publishCopy: true });
     // A verified-clean ordinary stop leaves no recovery evidence to keep;
     // without pruning here, a source failing every run (e.g. Gmail) would
     // accumulate World State staging copies twice a day.
@@ -477,6 +503,7 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
     worldStateAdvanced: null,
     postRunCheck: null,
     telemetry: null,
+    publication: null,
     warnings: [],
     excludedSources: [],
   };
@@ -526,6 +553,15 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
         || (gmailStep.decision === "refresh" && after.gmail !== "fresh");
       if (notFresh) addWarning("refreshed_scope_not_fresh");
     },
+    setPublication(value) {
+      state.publication = value ? Object.freeze({
+        status: safeErrorCode({ code: value.status }, "unknown"),
+        code: value.code == null ? null : safeErrorCode({ code: value.code }, "unknown"),
+        generationChanged: value.generationChanged === true,
+        restrictedSources: Object.freeze((value.restrictedSources || []).filter((source) => SDR1_SOURCES.includes(source))),
+        retentionSkipped: value.retentionSkipped == null ? null : safeErrorCode({ code: value.retentionSkipped }, "unknown"),
+      }) : null;
+    },
     setPostRun(post) {
       state.postRunCheck = Object.freeze({
         ok: post.ok === true,
@@ -571,6 +607,7 @@ function createReceiptBuilder({ runId, startedAtUnix }) {
         postRunCheck: state.postRunCheck,
         freshnessAfter: state.freshnessAfter,
         telemetry: state.telemetry,
+        publication: state.publication,
         recoveryLatchSet: status === "recovery_required",
         providerReadAuthorized: state.grant !== null,
         providerWriteAuthorized: false,

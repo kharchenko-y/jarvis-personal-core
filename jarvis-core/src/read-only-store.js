@@ -23,12 +23,16 @@ export class ReadOnlyStoreError extends Error {
  * The facade intentionally implements only the read methods required by local
  * read models and source-health evaluation.
  */
-export function openReadOnlyStore(dbPath) {
+export function openReadOnlyStore(dbPath, { publishedGeneration = false } = {}) {
   validatePath(dbPath);
   let accessLease;
   let db;
   try {
-    accessLease = acquireWorldStateReadLease(dbPath);
+    // A published generation is an immutable copy protected by the reader's pin; it has no World
+    // State access area, so no lease file is created next to it.
+    accessLease = publishedGeneration === true
+      ? Object.freeze({ release() {} })
+      : acquireWorldStateReadLease(dbPath);
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
     db.exec("PRAGMA query_only = ON; BEGIN");
     const schemaVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
