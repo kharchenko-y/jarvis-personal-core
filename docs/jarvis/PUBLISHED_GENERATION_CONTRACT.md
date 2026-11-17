@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — proposal, revision 5
+# Published generation contract (H1.2) — proposal, revision 6
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -34,6 +34,15 @@ cancellation (offline prototype, `codex-exchange/published-generation-prototype/
 invalid metadata is **never restored from the generation set**: recovery is an explicit owner reset
 followed by a new verified publication (P1-2). The instance-liveness pipe is deferred.
 
+Revision 6 (2026-11-17) follows `CODEX_REVIEW_PUBLISHED_GENERATION_01.REV5.REVIEW.md` (accepted for
+the synthetic-SQLite prototype) and records what that prototype established
+(`codex-exchange/published-generation-prototype/SQLITE_PROTOTYPE_RESULTS.md`): pins are named by
+`serverInstanceId` + `requestId` only, so cleanup checks an exact path and never lists a directory;
+one absolute request deadline covers cleanup, worker start, lock, SHA-256 and SQLite; the reset
+writes authorization then manifest in one hold; a supported root path format (printable ASCII) and
+an IPC name check before `listen`; retention keeps no unreferenced copies; a source is as fresh as
+its oldest scope; the SMB / instance-creator boundary becomes an **activation condition**.
+
 ## Problem
 
 The writer (SDR-1) and the reader (Academic Refresh MCP) share one database and one
@@ -67,7 +76,7 @@ published\
   (lock)                    OS named pipe \\.\pipe\jarvis-publication-<hash of the canonical root>; no lock file
   generations\gen-<unix>-<id8>.sqlite     immutable, publisher-only, unique names
   generations\.staging-<pid>-<processStart>-<uuid>.sqlite   never served; removed only after its owner is gone
-  pins\<generation>.<serverInstanceId>.<requestId>.pin       reader pins (admission moment)
+  pins\<serverInstanceId>.<requestId>.pin   reader pins (admission moment); content = the pinned generation name
 ```
 
 - All paths are resolved relative to the root's canonical identity. Every component from the
@@ -244,6 +253,7 @@ not yet known.
 ### Reader semantics (only ever downgrade)
 
 - Data age and `lastVerifiedAtUnix` per source come from the generation, never from an attempt.
+  A source is only as fresh as its **oldest** verified scope in the copy.
 - A source with a restriction is presented at most as `stale_verified` — or stays `unknown` /
   `expired` if the existing freshness policy already says so (a restriction never makes a state
   less strict) — with a bounded reason equal to the restriction's `reason`, its `sinceUnix`, and a
@@ -309,8 +319,9 @@ All of the following happen inside the request worker, in this order:
 1. **Holding the publication lock** (bounded wait, below): read and validate `authorization.json` and
    `manifest.json`; check `state = enabled`, equal `installationId`, `epoch`, `bindingSetId`, and
    the reader's own `bindingSetId`; select exactly `manifest.generation.name`; **write the pin**
-   `pins\<generation>.<serverInstanceId>.<requestId>.pin`. Release the lock. The pin write is
-   the admission moment for revocation, epoch change and deletion.
+   `pins\<serverInstanceId>.<requestId>.pin` (create-new, content = that generation name). Release
+   the lock. The pin write is the admission moment for revocation, epoch change and deletion. With
+   `generation: null` no pin is written and every source is answered `unknown`.
 2. **Outside the lock:** reparse-point check of every path component; size ≤ 64 MiB; streaming
    SHA-256 of the pinned file equals `fileSha256` (every admission, no cache in v1; measured
    ≈ 9 MiB today, bounded by the request deadline); open SQLite read-only from the pinned path;
@@ -320,7 +331,16 @@ All of the following happen inside the request worker, in this order:
 Publication commits, revocation, epoch changes and deletion use the same lock. The lock is held
 only for metadata reads/writes and the deletion of one bounded batch; hashing, SQLite, backup and
 directory scans never run under it. If the generation file is missing in step 2 the reader
-releases its pin and repeats step 1 **once**; it never selects a file by directory scan.
+releases its pin and repeats step 1 **once** with the same `requestId`; it never selects a file by
+directory scan.
+
+**One absolute deadline.** The parent fixes `deadlineAtMs` when the request arrives (today's MCP
+contract: 15 s, `academic-refresh-server.js:59-83`). Waiting for a cleanup worker, starting the
+reading worker, every lock wait (`min(500 ms, remaining)`), the SHA-256 loop (checked per 1 MiB
+chunk), SQLite and the own-pin removal all use that same deadline; the parent terminates the worker
+at it and ignores any result that arrives later. A request cancelled while waiting for a cleanup
+holds no slot. If the worker constructor throws, the reserved slot is released at once (no worker,
+no pin).
 
 ### Pin lifecycle: removal only on exact exit confirmations (revision 4 P1-1)
 
@@ -328,7 +348,7 @@ The MCP parent server must not import `node:fs` (conformance G10/G12), so it nev
 It holds only in-memory facts:
 
 - `serverInstanceId`: random per server process start; `requestId`: unique per request, never
-  reused within a `serverInstanceId`; both are written into the pin name.
+  reused within a `serverInstanceId`; the pin name is exactly `<serverInstanceId>.<requestId>.pin`.
 - **Exit confirmations**: when a worker's `exit` event fires — on every settle path: normal
   result, client cancel, deadline `terminate()`, worker error — the parent records
   `{serverInstanceId, requestId}` as *exited*. A result message, a call to `terminate()` or the
@@ -342,9 +362,11 @@ It holds only in-memory facts:
   back which ids it removed or found already absent. The parent drops an entry only on that report.
   A stale set merely delays cleanup; it can never authorize removing a live pin (a request that
   started after the snapshot is not in the confirmed set).
-- **Absent** is reported only after a complete listing of `pins\` under the lock showed no pin
-  of that `serverInstanceId` + `requestId`, or a delete returned "not found". A failed or partial
-  listing, or any other delete error, reports nothing for that id: the entry stays.
+- **Exact-path cleanup, no listing.** Because the pin name carries no generation, the worker deletes
+  `pins\<serverInstanceId>.<requestId>.pin` directly: success → `removed`, "not found" → `absent`,
+  any other error → nothing reported (the entry stays). At most **64 deletions per lock hold**;
+  the rest is reported as deferred and continues in the next hold (the next request or cleanup).
+  No directory listing is needed, so no partial scan can ever be read as absence.
 - In the normal path the worker removes its **own** pin after closing SQLite, then reports
   `own_pin_clear`, then posts its result. A worker that never wrote a pin (lock contended,
   denied before the pin) also reports `own_pin_clear`.
@@ -371,7 +393,7 @@ It holds only in-memory facts:
   removed 256 pins, created none, the request was admitted; 250 entries + 6 live readers exiting
   together while a request arrives → maximum 256, all cleaned; lost report, busy lock (5 requests,
   one cleanup worker), already-removed pins, a foreign instance's pin (kept) and a failed listing
-  (nothing reported absent) behave as above; 200 sequential + 50 concurrent ordinary requests left
+  (nothing reported absent; revision 4 naming, since replaced by exact-path cleanup) behave as above; 200 sequential + 50 concurrent ordinary requests left
   0 entries and 0 pins.
 - Verified on Windows (lock check, run 2): a worker terminated while holding an open read-only
   `DatabaseSync` releases the database file — rename and delete succeed after `terminate()`, and
@@ -398,11 +420,14 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
 
 ## Retention, lock and interruption on Windows (P2, revision 3 P1-2)
 
-- Target: keep 4 generations, plus a byte budget (initially 4 × current size; the live database
-  is ~9 MiB). Pinned or current generations may temporarily exceed the target. If the budget
-  prevents staging, keep serving the current generation and report `publication = failed (budget)`.
-- Reclaim only generations that are neither current nor pinned, holding the publication lock, one
-  bounded batch per lock hold. A failed Windows delete (sharing violation) leaves the candidate
+- Keep only the current generation and pinned generations. Unreferenced copies are not kept as
+  "rollback copies": nothing may ever select an unreferenced file (Metadata recovery), so they have
+  no use. A byte budget (initially 4 × current size; the live database is ~9 MiB) bounds staging;
+  pinned generations may temporarily exceed it. If the budget prevents staging, keep serving the
+  current generation and report `publication = failed (budget)`.
+- Reclaim only generations that are neither current nor pinned, holding the publication lock, at
+  most 4 per lock hold. Pinned names are read from the pin files' content; if any pin cannot be
+  read the pass deletes nothing. A failed Windows delete (sharing violation) leaves the candidate
   for a later pass; it never fails the run.
 
 ### Publication lock: OS named pipe (revision 4 P1-2, revision 5)
@@ -415,7 +440,11 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
   name never depends on `authorization.json` or `manifest.json`, so every participant of one root
   computes it before reading anything, across bootstrap, revoke, re-enable, reset and epoch changes;
   two participants can never get different names from different metadata snapshots. A root that
-  cannot be canonicalized fails closed. Prototype: the root given as is, upper case, lower case,
+  cannot be canonicalized fails closed. **Supported format:** the final path must be a local drive
+  path of printable ASCII (`^[A-Za-z]:\\[ -~]*$`), so Node's `toUpperCase()` and .NET's
+  `ToUpperInvariant()` give the same key; anything else → `publication_root_unsupported_format`
+  (the owner chooses an ASCII root). Both helpers check the IPC name against
+  `jarvis-publication-[0-9a-f]{32}` before creating the pipe (`publication_lock_name_invalid`). Prototype: the root given as is, upper case, lower case,
   with a trailing backslash and as its 8.3 short name gave one name in Node, PowerShell 5.1 and 7; a
   junction to the root was rejected by both.
 - **One shared helper per runtime, fixed settings** (`published-generation-prototype/
@@ -449,13 +478,24 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
   25 entries each, 3 rounds: 175/175 entries per round, shared counter equal, 0 overlaps detected by
   an exclusive-create marker; a contender of each kind cancelled while waiting changed nothing;
   late listen closed without entry; 200/200 immediate re-acquisitions after `release()`.
-- **Access boundary.** The pipe carries no data, so a connection learns nothing and changes
-  nothing; only `CreateNamedPipe` on this machine can create an instance, so a client (local or
-  remote) can neither take nor free the lock. The prototype observed that a connection through
-  `\\127.0.0.1\pipe\…` (the SMB path, `LanmanServer` running) **succeeds**: Node cannot set
-  `PIPE_REJECT_REMOTE_CLIENTS`. Such a connection is destroyed at once. A local process of the same
-  user can squat the name (denial of service, no access). Accepting this boundary is an open
-  question below.
+- **Access boundary (measured scope).** The prototype measures the mutual-exclusion semantics of the
+  regular local participants. The pipe carries no application data and accepts no commands. A
+  connection through the SMB loopback path (`\\127.0.0.1\pipe\…`, `LanmanServer` running)
+  succeeded under the tested account and was destroyed at once; external reachability, other
+  accounts and the effective DACL were **not** measured, and the existence of the pipe is
+  observable. Connecting and creating a server instance are separate rights in Windows: the
+  `maxNumberOfServerInstances = 1` setting proves compatibility of the regular participants in the
+  tested configurations, it does not limit a Node holder, and the negative control shows that
+  exclusivity also depends on who may create instances.
+- **Activation condition (production enable).** Publication mode is switched on only after the owner
+  has confirmed, on the target laptop: (1) the inbound SMB boundary that actually applies to the used
+  network profiles/interfaces (or that the SMB server is not reachable from outside), (2) that every
+  regular participant runs locally under the approved account, and (3) who may create instances of
+  the pipe name, from the pipe's security descriptor read with `GetSecurityInfo` (not
+  `Directory.GetAccessControl`, which failed). If the boundary cannot be confirmed, publication mode
+  stays off. If SMB must stay reachable from outside on the same host, a supported primitive with an
+  IPC-level restriction is chosen instead, or the lock choice is reopened. Any check beyond this
+  machine is agreed separately. No native helper is added only for architectural purity.
 - **After every acquisition** the holder validates `authorization.json` and `manifest.json`
   (parse, exact keys, epochs, hashes of the referenced generation's metadata) before acting, and
   deletes temp manifests left by a dead holder (temps are only written while holding the lock, so
@@ -472,8 +512,11 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
   that it was admitted.
 - Invalid or missing `manifest.json` or `authorization.json` → closed failure for readers and the
   writer; retention stops (pins and files stay); only temp manifests of a dead holder are removed.
-- **v1 recovery = explicit owner reset, then a new verified publication.** The owner script, holding
-  the lock:
+- **v1 recovery = explicit owner reset, then a new verified publication.** Enable and reset write
+  **`authorization.json` first, then `manifest.json` of the same epoch, in one lock hold**. A crash
+  between the two leaves authorization at the new epoch and the manifest at the old one: every
+  reader and writer fails closed (`publication_epoch_mismatch`); repeating the reset completes a new
+  consistent pair at a still newer epoch, never the old one. The owner script, holding the lock:
   - if `authorization.json` is valid and `enabled`: writes a new enabled epoch (`epoch + 1`, same
     binding unless the owner gives a new one) and a fresh manifest of that epoch with
     `generation: null`, no attempt, and on every bound source a restriction
@@ -558,7 +601,7 @@ deletion. If an implementation cannot enforce them, it must not claim that bindi
 | Request A started before request B; B pins the generation before A is admitted | A keeps B's pin (B is not in A's confirmed-exit set); after B's `exit` the next worker removes exactly B's pin and reports it. |
 | Client cancels with SQLite open; normal result posted before `exit`; the cleanup report is lost | Pin stays until the confirmed exit; cleanup is repeated idempotently; every report refers to the same `requestId`. |
 | All 256 slots are confirmed exits, zero live workers | A cleanup-only worker starts, creates no pin, frees the slots; requests pass again. |
-| Several workers exit together at the 256 boundary; lost cleanup report; lock busy during cleanup; pin already removed; failed listing | Total never above 256; entries kept until an exact report; one cleanup worker at a time, no task queue; absent only after a complete listing; a foreign instance's pin untouched. |
+| Several workers exit together at the 256 boundary; lost cleanup report; lock busy during cleanup; pin already removed; delete error | Total never above 256; entries kept until an exact report; one cleanup worker at a time, no task queue; absent only on "not found" for the exact pin path; at most 64 deletions per hold, the rest continues; a foreign instance's pin untouched. |
 | Ordinary successful requests | Entry count stays 0; no pins left. |
 | Lock between Node ↔ Node, Node ↔ PowerShell (both directions), PowerShell ↔ PowerShell; simultaneous start; cancellation of a waiting contender; holder ended by close/`Dispose()` and by kill/`terminate()` | Exactly one participant in the critical section; the next enters after close or holder exit; bounded waits; failures give a non-zero exit code. |
 | Root given in different spellings (case, trailing separator, 8.3 name); root reached through a junction; metadata changes (bootstrap, revoke, re-enable, reset, epoch) | One pipe name in every runtime, independent of metadata; reparse paths rejected. |
@@ -575,7 +618,7 @@ answer with the old `lastVerifiedAtUnix` and a growing age.
 ## Rollout
 
 1. Writer: authorization (owner enable), manifest with attempt status, publication under the
-   write slot. Reader unchanged. Gives same-disk rollback copies. Low risk.
+   write slot. Reader unchanged. Low risk.
 2. Reader with `JARVIS_PUBLICATION_ROOT` support shipped through the release folder (H1.3).
 3. Switch the MCP to the publication root (owner-visible, one config line; rollback = back to
    `JARVIS_DB_PATH`).
@@ -599,10 +642,47 @@ Revision 4 review answers:
    another; ambiguity keeps pins. If it is ever added it must be ready before the first pin, held
    until every reader is closed, and a refused connection alone never authorizes deletion.
 
+REV5 review answer:
+
+6. **SMB / pipe access.** Sufficient for the synthetic prototype; for production it is the activation
+   condition in the lock section.
+
+## Synthetic-SQLite prototype (revision 6 evidence)
+
+`codex-exchange/published-generation-prototype/sqlite-prototype-test.mjs`, exit 0, Windows 11 /
+Node 22.23.2, temp roots, a synthetic ~11 MB World State copy, real request workers under a parent
+without `node:fs`, the real pipe helper, crashes as real process exits while holding the lock:
+
+- full path (pair check, pin, SHA-256, read-only SQLite, own-pin removal) in one 15 s deadline:
+  median 69 ms, max 73 ms sequential; 8 concurrent max 173 ms; no pins or slots left;
+- revocation committed before the pin → `publication_revoked`, no pin; after the pin → the
+  in-flight request completes, the next is denied; owner holding the lock 1.5 s → reader bounded
+  at ~560 ms (`publication_lock_contended`), then denied; revoke + re-enable during a pinned read →
+  in-flight completes, then `generation: null` / `publication_reset` until a new verified publication;
+- reset killed between the two writes → `publication_epoch_mismatch`; repeat → epoch 3, consistent
+  pair, `generation: null`; the old epoch's in-flight attempt → `attempt_finish_rejected`;
+- publisher killed between final rename and manifest commit → the previous generation is served, the
+  orphan is never served or promoted, retention deletes it;
+- corrupt manifest → closed for reader and writer, reset recovers; revoked + corrupt manifest →
+  reset refuses; corrupt authorization → reset and plain enable refuse, only a fresh enable opens;
+- checksum mismatch, a non-SQLite file with a matching hash, a missing file → bounded failures,
+  pins released; deadline during the read → terminated at ~1.02 s, pin kept until the confirmed
+  exit, cleaned by the next request;
+- all slots taken: cleanup inside the request deadline (157 ms); 100 entries → 64 removed + 36
+  deferred in one hold, the rest by the next hold; a request cancelled during the shared cleanup
+  holds nothing; a throwing worker constructor leaves no slot;
+- restrictions: kept through `no_op` and partial re-verification, lifted only when every scope is
+  newer in the final copy; another source's restriction stays; dates stay the old ones;
+- a pinned generation survives 3 rotations and is read intact; a sharing violation (`EBUSY`) only
+  delays its deletion;
+- a non-ASCII root is rejected by Node and PowerShell; a non-conforming pipe name is refused.
+
+Verified only in the prototype, not yet in the real MCP worker: the integration with
+`academic-refresh-server.js` (its own absolute deadline, settle paths, conformance tests), the real
+World State replay/fingerprint checks of the writer, and the SDR-1 entry. `npm run verify` belongs to
+the implementation package.
+
 ## Open questions for review
 
-1. **Pipe access boundary.** Node cannot set `PIPE_REJECT_REMOTE_CLIENTS`; a connection through the
-   SMB path succeeds and is destroyed at once, carrying no data and unable to create an instance.
-   Is that acceptable for v1, or must the pipe be made unreachable remotely (for example a
-   firewall/SMB policy owned by the owner, or a native helper)? The pipe's DACL could not be read
-   from PowerShell in the prototype; the default pipe DACL is assumed, not verified.
+None for the prototype. The production activation condition (lock section) needs the owner's
+confirmation on the target laptop.
