@@ -332,6 +332,17 @@ export async function runSdr1SupervisedRefresh({
         receipt.addWarning(`publication_${begun.status}`);
         return finish({ status: "stopped", stopReason: `publication_start_${begun.status}` });
       }
+      // Defensive: the recorded set must be exactly the granted set used by every later stage.
+      const recorded = [...begun.identity.boundSources].sort().join(",");
+      if (recorded !== [...grant.allowedSources].sort().join(",")) {
+        await publisher.complete({
+          attempt: begun, outcome: "stopped",
+          sources: Object.fromEntries(begun.identity.boundSources.map((source) => [source, "blocked"])),
+          publishCopy: false, nowUnix: startedAtUnix,
+        });
+        receipt.addWarning("publication_refused");
+        return finish({ status: "stopped", stopReason: "publication_source_set_mismatch" });
+      }
       publicationAttempt = begun;
     }
     const publish = async ({ outcome, cycle = null, publishCopy = false, override = null }) => {

@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — revision 8 (offline integration)
+# Published generation contract (H1.2) — revision 9 (offline integration)
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -743,9 +743,16 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
   the pin is removed by its exact path; `own_pin_clear` is reported only when absence is proven,
   otherwise the slot waits for the confirmed exit and an exact cleanup.
 - **Size (revision 8).** One supported bound: 64 MiB per generation (the REV6 bound). The source
-  (main file + WAL) is checked before any staging file is created
-  (`publication_source_too_large`), and generations + staging + the new candidate must fit
-  4 × 64 MiB (`publication_budget_exceeded`; an incomplete budget scan refuses). Measured at the
+  (main file + WAL) is measured while the World State write slot is held (stable view) and checked
+  before any staging file is created (`publication_source_too_large`). **Budget reservation
+  (revision 9, REV8 P1-2):** before copying, the publisher reserves the source's bytes holding the
+  publication lock briefly (`staging/res-<ownerId>-<id>.json`); the check counts generations,
+  every reservation (instead of its still-growing candidate) and any other staging file, so two
+  publishers can never both pass 4 × 64 MiB (`publication_budget_exceeded`; an incomplete scan
+  refuses). A finished candidate larger than its reservation is refused. The reservation is
+  released by the commit (the generation then holds the capacity), by the owner's own failure
+  cleanup, or, after a crash, only by `ownerClearStaging` (revoked + publishers stopped); until
+  then it keeps counting. The backup itself runs outside the publication lock. Measured at the
   bound (63.2 MiB synthetic World State, Windows 11): candidate 5.5 s in SDR-1, commit 18 ms, SHA-256
   53 ms, full MCP summary from the published copy 250–418 ms (5 requests) against the 15 s deadline.
 - **Staging (revision 8, REV7 P1-3).** A candidate is private to its owner until commit: named
@@ -764,7 +771,13 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
   its own deadline and removes its timer and abort listener. The parent keeps one entry per slot and
   counters, no reports.
 - **SDR-1 publisher** (`--generation-publication-root <path>`, off by default). SDR-1 with a
-  publisher is a publication-coupled writer (revision 8, REV7 P1-1): the attempt is recorded after
+  publisher is a publication-coupled writer (revision 8, REV7 P1-1). **One source set (revision 9,
+  REV8 P1-1):** every granted source must be bound in the publication authorization; a grant that
+  reaches outside the binding refuses the start (`publication_grant_outside_binding`) before any
+  credential read, so the recorded `boundSources` equal the granted set used by account
+  resolution, the plan, preflights, the refresh factory and the terminal outcome. To refresh an
+  unbound source the owner changes the grant or the binding; a partial mode is not supported. The
+  attempt is recorded after
   the grant, single-flight and World State checks and **before any credential read, preflight or
   provider call**. If it cannot be recorded (busy lock, revoked, epoch mismatch, observed writer
   recovery, invalid metadata) the run stops with `publication_start_<status>` and contacts no

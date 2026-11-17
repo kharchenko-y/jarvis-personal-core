@@ -517,13 +517,18 @@ export async function ownerRevokePublication(root, { nowUnix = nowUnixDefault(),
  * `refresh_unconfirmed` restriction of its bound sources: a restart never yields refresh evidence.
  */
 export async function startPublicationAttempt(root, {
-  boundSources: requested, onlyBound = false, nowUnix = nowUnixDefault(), waitMs = 2_000, deadlineAt = Date.now() + waitMs,
+  boundSources: requested, onlyBound = false, requireAllBound = false, nowUnix = nowUnixDefault(), waitMs = 2_000, deadlineAt = Date.now() + waitMs,
 } = {}) {
   return withPublicationLock(root, { deadlineAt, waitMs }, () => {
     const { authorization, manifest } = readPublicationPair(root);
     // An observed writer recovery blocks new attempts until the owner's confirmed reset.
     if (manifest.operational.writerRecoveryRequiredSinceUnix !== null) fail("publication_writer_recovery_required");
     const bound = boundSourcesOf(authorization.binding);
+    // A publication-coupled writer may touch only bound sources: one verified set for the attempt
+    // and for every writer stage. A requested source outside the binding refuses the start.
+    if (requireAllBound && (!Array.isArray(requested) || requested.some((source) => !bound.includes(source)))) {
+      fail("publication_grant_outside_binding");
+    }
     const boundSources = onlyBound && Array.isArray(requested) ? requested.filter((source) => bound.includes(source)) : requested;
     if (!Array.isArray(boundSources) || boundSources.length === 0
       || new Set(boundSources).size !== boundSources.length
@@ -571,8 +576,13 @@ export async function commitPublicationAttempt(root, identity, {
   outcome, sources, failureScopes = {}, candidate = null, nowUnix = nowUnixDefault(), faults = null,
   waitMs = 2_000, deadlineAt = Date.now() + waitMs,
 } = {}) {
+  const releaseCandidate = () => {
+    if (!candidate) return;
+    if (fs.existsSync(candidate.stagingPath)) removeQuietly(candidate.stagingPath);
+    if (candidate.reservationPath) removeQuietly(candidate.reservationPath);
+  };
   if (!OUTCOMES.has(outcome) || outcome === "started") {
-    if (candidate) removeQuietly(candidate.stagingPath);
+    releaseCandidate();
     fail("publication_attempt_outcome_invalid");
   }
   const p = publicationPaths(root);
@@ -624,6 +634,7 @@ export async function commitPublicationAttempt(root, identity, {
           liftRestrictionWithEvidence(next, source, candidate.evidence);
         }
       }
+      if (candidate?.reservationPath) removeQuietly(candidate.reservationPath); // capacity now held by the generation
       next.attempt = { ...attempt, finishedAtUnix: Math.max(nowUnix, attempt.startedAtUnix), outcome, publication, sources: { ...sources } };
       if (outcome === "recovery_required" && next.operational.writerRecoveryRequiredSinceUnix === null) {
         next.operational = { writerRecoveryRequiredSinceUnix: nowUnix };
@@ -638,7 +649,7 @@ export async function commitPublicationAttempt(root, identity, {
       });
     });
   } catch (error) {
-    if (candidate && fs.existsSync(candidate.stagingPath)) removeQuietly(candidate.stagingPath);
+    releaseCandidate();
     throw error;
   }
 }

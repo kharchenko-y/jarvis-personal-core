@@ -1,5 +1,7 @@
 // SDR-1 entry of the published generation (#181). Off unless a publication root is configured.
-// With a publisher, SDR-1 is a publication-coupled writer: begin() records the attempt after the
+// With a publisher, SDR-1 is a publication-coupled writer: every granted source must be bound in
+// the publication authorization (one verified source set for the attempt and every SDR-1 stage;
+// a grant reaching outside the binding refuses the start). begin() records the attempt after the
 // grant and single-flight checks and BEFORE any credential read or provider contact; a run whose
 // attempt could not be recorded contacts no source. complete() closes the attempt on every exit,
 // and after SDR-1's own post-run check builds a verified candidate (World State write slot held
@@ -26,7 +28,7 @@ function statusForCode(code) {
   if (code === "publication_lock_contended" || code === "publication_write_slot_busy") return "deferred";
   if (["publication_not_enabled", "publication_revoked", "publication_binding_mismatch", "publication_epoch_mismatch",
     "publication_metadata_invalid", "attempt_finish_rejected", "publication_writer_recovery_required",
-    "publication_attempt_sources_invalid"].includes(code)) return "refused";
+    "publication_attempt_sources_invalid", "publication_grant_outside_binding"].includes(code)) return "refused";
   return "failed";
 }
 
@@ -43,7 +45,7 @@ export function createSdr1Publisher({
     async begin({ sources, nowUnix }) {
       try {
         const identity = await startPublicationAttempt(root, {
-          boundSources: sources, onlyBound: true, nowUnix, waitMs: lockWaitMs,
+          boundSources: sources, requireAllBound: true, nowUnix, waitMs: lockWaitMs,
         });
         return Object.freeze({ status: "started", code: null, identity });
       } catch (error) {

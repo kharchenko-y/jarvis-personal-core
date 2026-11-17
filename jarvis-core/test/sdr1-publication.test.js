@@ -47,7 +47,7 @@ const BINDING = Object.freeze({
   gmail: { mode: "disabled", account: null },
 });
 
-function createFixture(t, { omitScope = null } = {}) {
+function createFixture(t, { omitScope = null, grantSources = ["moodle"] } = {}) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "jarvis-sdr1-pub-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const stateDir = path.join(dir, "state");
@@ -71,7 +71,7 @@ function createFixture(t, { omitScope = null } = {}) {
   fs.writeFileSync(grantPath, JSON.stringify({
     version: SDR1_GRANT_VERSION,
     scope: SDR1_GRANT_SCOPE,
-    allowedSources: ["moodle"],
+    allowedSources: grantSources,
     issuedAt: new Date((START - 3_600) * 1_000).toISOString(),
     expiresAt: new Date((START + 20 * 86_400) * 1_000).toISOString(),
   }));
@@ -383,7 +383,7 @@ test("#181 REV7 P1-3: preparing a second candidate never removes a finished one 
   await assert.rejects(ownerClearStaging(fixture.root, { publishersStopped: true }), { code: "publication_staging_cleanup_requires_revoked" });
   await ownerRevokePublication(fixture.root, { nowUnix: START + 2 });
   await assert.rejects(ownerClearStaging(fixture.root), { code: "publication_publishers_not_confirmed_stopped" });
-  assert.deepEqual(await ownerClearStaging(fixture.root, { publishersStopped: true }), { removed: 1, failed: 0 });
+  assert.deepEqual(await ownerClearStaging(fixture.root, { publishersStopped: true }), { removed: 2, failed: 0 }, "the orphan candidate and its reservation");
   assert.equal(fs.existsSync(second.stagingPath), false);
 });
 
@@ -397,4 +397,159 @@ test("#181 REV7: a source above the supported size or the root budget is refused
     limits: { ...PUBLICATION_LIMITS, maxPublicationRootBytes: size - 1 } }), { code: "publication_budget_exceeded" });
   assert.deepEqual(fs.readdirSync(publicationPaths(fixture.root).staging), []);
   assert.equal(PUBLICATION_LIMITS.maxGenerationBytes, 64 * 1024 * 1024);
+});
+
+// ------------------------------------------------------------------ REV8 review regressions
+
+function mixedRun(fixture, { calls, calendarPreflight = null }) {
+  const at = fixture.nextRun();
+  return runSdr1SupervisedRefresh({
+    stateDir: fixture.stateDir,
+    grantPath: fixture.grantPath,
+    dbPath: fixture.dbPath,
+    nowUnix: () => at,
+    publicationMaxWaitMs: 0,
+    resolveAccount: async (source) => {
+      calls.accounts.push(source);
+      return source === "moodle" ? ACCOUNT : `${source}-synthetic`;
+    },
+    preflights: {
+      moodle: async () => { calls.preflights.push("moodle"); },
+      calendar: async () => {
+        calls.preflights.push("calendar");
+        if (calendarPreflight) await calendarPreflight();
+      },
+      gmail: async () => { calls.preflights.push("gmail"); },
+    },
+    createOperations: async ({ plan }) => {
+      calls.operations.push(plan.sources.filter((step) => step.decision === "refresh").map((step) => step.source));
+      return {
+        operations: {
+          moodle: async ({ dbPath }) => ({ status: "verified_in_place", nextReplayDigest: verifyReplay(dbPath).actualDigest }),
+        },
+      };
+    },
+    publisher: createSdr1Publisher({ root: fixture.root, dbPath: fixture.dbPath, lockWaitMs: 500 }),
+  });
+}
+
+for (const extra of ["calendar", "gmail"]) {
+  test(`#181 REV8 P1-1: a grant with ${extra} outside a Moodle-only publication binding stops before any credential or provider stage`, async (t) => {
+    const fixture = createFixture(t, { grantSources: ["moodle", extra] });
+    await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+    const calls = { accounts: [], preflights: [], operations: [] };
+    const receipt = await mixedRun(fixture, { calls });
+    assert.equal(receipt.status, "stopped");
+    assert.equal(receipt.stopReason, "publication_start_refused");
+    assert.equal(receipt.publication.code, "publication_grant_outside_binding");
+    assert.deepEqual(calls, { accounts: [], preflights: [], operations: [] }, `${extra} reaches no resolver, preflight or refresh callback`);
+    const manifest = await manifestOf(fixture.root);
+    assert.equal(manifest.attempt, null, "the previous manifest stays");
+  });
+}
+
+test("#181 REV8 P1-1: with both sources bound, the attempt, accounts, preflights and outcome use the same set", async (t) => {
+  const fixture = createFixture(t, { grantSources: ["moodle", "calendar"] });
+  const binding = { ...BINDING, calendar: { mode: "bound", account: "calendar-synthetic" } };
+  await ownerEnablePublication(fixture.root, { binding, nowUnix: OBSERVED - 1_000 });
+  const calls = { accounts: [], preflights: [], operations: [] };
+  let seen = null;
+  const receipt = await mixedRun(fixture, {
+    calls,
+    calendarPreflight: async () => {
+      seen = (await manifestOf(fixture.root)).attempt;
+      throw Object.assign(new Error("synthetic calendar refusal"), { code: "calendar_credential_invalid" });
+    },
+  });
+  assert.deepEqual(seen.boundSources, ["moodle", "calendar"]);
+  assert.deepEqual(calls.accounts, ["moodle", "calendar"]);
+  assert.deepEqual(calls.preflights, ["moodle", "calendar"]);
+  assert.deepEqual(calls.operations, [["moodle"]], "the excluded source never reaches the refresh callback");
+  assert.equal(receipt.status, "completed");
+  const manifest = await manifestOf(fixture.root);
+  assert.deepEqual(manifest.attempt.sources, { moodle: "verified", calendar: "excluded_error" });
+  assert.equal(manifest.sourceState.calendar.restriction.reason, "refresh_failed");
+  assert.ok(receipt.excludedSources.some((entry) => entry.source === "calendar" && entry.reason === "calendar_credential_invalid"));
+});
+
+test("#181 REV8 P1-1: a writer account different from the authorization is still refused (existing case)", async (t) => {
+  const fixture = createFixture(t);
+  await ownerEnablePublication(fixture.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const receipt = await run(fixture, { account: "other.example" });
+  assert.equal(receipt.stopReason, "publication_binding_mismatch");
+});
+
+function sourceBytesOf(dbPath) {
+  return fs.statSync(dbPath).size + (fs.existsSync(`${dbPath}-wal`) ? fs.statSync(`${dbPath}-wal`).size : 0);
+}
+
+function stagingFiles(root) {
+  return fs.readdirSync(publicationPaths(root).staging).filter((name) => !name.endsWith(".acq-access"));
+}
+
+test("#181 REV8 P1-2: two publishers cannot both pass the shared budget; the first candidate survives the refusal", async (t) => {
+  const a = createFixture(t);
+  const b = createFixture(t);
+  const one = Math.max(sourceBytesOf(a.dbPath), sourceBytesOf(b.dbPath));
+  const limits = { ...PUBLICATION_LIMITS, maxPublicationRootBytes: Math.floor(one * 1.5) };
+  let releaseFirst;
+  const firstReserved = new Promise((resolve) => { releaseFirst = resolve; });
+  let continueFirst;
+  const gate = new Promise((resolve) => { continueFirst = resolve; });
+  const first = createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits,
+    afterReservation: async () => { releaseFirst(); await gate; } });
+  await firstReserved;
+  await assert.rejects(createPublicationCandidate({ root: a.root, dbPath: b.dbPath, binding: BINDING, limits }),
+    { code: "publication_budget_exceeded" });
+  continueFirst();
+  const prepared = await first;
+  assert.ok(fs.existsSync(prepared.stagingPath), "the refusal did not touch the first candidate");
+  assert.ok(fs.existsSync(prepared.reservationPath));
+
+  // the first publisher fails: its own cleanup releases the capacity; the second may then prepare
+  fs.rmSync(prepared.stagingPath);
+  fs.rmSync(prepared.reservationPath);
+  const second = await createPublicationCandidate({ root: a.root, dbPath: b.dbPath, binding: BINDING, limits });
+  assert.ok(fs.existsSync(second.stagingPath));
+
+  // committed: the reservation is released and the generation holds the capacity
+  await ownerEnablePublication(a.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const identity = await startPublicationAttempt(a.root, { boundSources: ["moodle"], nowUnix: START });
+  await commitPublicationAttempt(a.root, identity, { outcome: "completed", sources: { moodle: "verified" }, candidate: second, nowUnix: START + 1 });
+  assert.equal(fs.existsSync(second.reservationPath), false);
+  await assert.rejects(createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits }),
+    { code: "publication_budget_exceeded" }, "the current generation counts against the budget");
+  assert.deepEqual(stagingFiles(a.root), []);
+});
+
+test("#181 REV8 P1-2: a crashed publisher's reservation keeps counting until the owner clears staging", async (t) => {
+  const a = createFixture(t);
+  await ownerEnablePublication(a.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const one = sourceBytesOf(a.dbPath);
+  const limits = { ...PUBLICATION_LIMITS, maxPublicationRootBytes: Math.floor(one * 1.5) };
+  const staging = publicationPaths(a.root).staging;
+  fs.mkdirSync(staging, { recursive: true });
+  fs.writeFileSync(path.join(staging, "res-00000000000000aa-11111111-2222-4333-8444-555555555555.json"), JSON.stringify({ bytes: one }));
+  await assert.rejects(createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits }),
+    { code: "publication_budget_exceeded" });
+  await ownerRevokePublication(a.root, { nowUnix: START });
+  assert.deepEqual(await ownerClearStaging(a.root, { publishersStopped: true }), { removed: 1, failed: 0 });
+  const prepared = await createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits });
+  assert.ok(fs.existsSync(prepared.stagingPath));
+});
+
+test("#181 REV8 P1-2: rotation frees capacity for the next candidate", async (t) => {
+  const a = createFixture(t);
+  await ownerEnablePublication(a.root, { binding: BINDING, nowUnix: OBSERVED - 1_000 });
+  const one = sourceBytesOf(a.dbPath);
+  const limits = { ...PUBLICATION_LIMITS, maxPublicationRootBytes: Math.floor(one * 2.5) };
+  for (let index = 0; index < 3; index += 1) {
+    const identity = await startPublicationAttempt(a.root, { boundSources: ["moodle"], nowUnix: START + index * 10 });
+    const candidate = await createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits });
+    // make each candidate distinct so it is published (not "unchanged")
+    const committed = await commitPublicationAttempt(a.root, identity, { outcome: "completed", sources: { moodle: "verified" },
+      candidate: { ...candidate, fileSha256: index.toString(16).padStart(64, "0") }, nowUnix: START + index * 10 + 1 });
+    assert.equal(committed.publication, "published");
+    assert.equal(fs.readdirSync(publicationPaths(a.root).generations).length, 1, "the previous unpinned copy was rotated out");
+  }
 });
