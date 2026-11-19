@@ -22,6 +22,17 @@ const MAX_HEADER_VALUE = 998;
 const MAX_ATTACHMENT_HINTS = 32;
 const MAX_ATTACHMENT_FILENAME = 255;
 
+export const GMAIL_CONTENT_LIMIT_REASONS = Object.freeze([
+  "mime_depth", "mime_parts", "inline_bytes", "attachment_metadata", "header_length", "text_length",
+]);
+
+/** A size limit of the content parser (never identity, never transport): the message degrades. */
+function contentLimit(message, reason) {
+  const error = new GmailReadonlyAcquisitionError(message, "response_too_large");
+  error.contentLimitReason = reason;
+  return error;
+}
+
 export class GmailReadonlyAcquisitionError extends Error {
   constructor(message, code = "malformed_provider_response", cause) {
     super(message, { cause });
@@ -113,6 +124,7 @@ export async function executeGmailReadonlyPoll({ client, plan } = {}) {
   let duplicateProviderIds = 0;
   let paginationTruncated = false;
   let bodyCoverageLimited = false;
+  let contentLimitedMessages = 0;
 
   try {
     for (const family of plan.queries) {
@@ -177,9 +189,12 @@ export async function executeGmailReadonlyPoll({ client, plan } = {}) {
         id,
         format: "full",
       });
+      // Identity (id, threadId, internalDate) is parsed and matched against the list entry BEFORE
+      // the content parser runs; only content-parser size limits degrade a message.
       const envelope = normalizeGmailMessageEnvelope({
         message: response,
         matchedQueryFamilyIds: [...ref.queryFamilyIds],
+        expectedIdentity: { id, threadId: ref.threadId },
         limits: {
           maxRawMessageBytes: plan.maxRawMessageBytes,
           maxBodyChars: plan.maxBodyChars,
@@ -190,7 +205,10 @@ export async function executeGmailReadonlyPoll({ client, plan } = {}) {
       if (envelope.providerMessageId !== id || envelope.threadId !== ref.threadId) {
         throw new GmailReadonlyAcquisitionError("Gmail get response does not match list identity", "malformed_provider_response");
       }
-      if (envelope.bodyCoverage !== "complete") bodyCoverageLimited = true;
+      if (envelope.bodyCoverage !== "complete") {
+        bodyCoverageLimited = true;
+        contentLimitedMessages += 1;
+      }
       envelopes.push(envelope);
     }
 
@@ -205,6 +223,7 @@ export async function executeGmailReadonlyPoll({ client, plan } = {}) {
       paginationTruncated,
       responseTruncated: false,
       bodyCoverageLimited,
+      contentLimitedMessages: scopeComplete ? contentLimitedMessages : null,
       matchedMessages: refs.size,
       acquiredMessages: envelopes.length,
       duplicateProviderIds,
@@ -223,11 +242,13 @@ export async function executeGmailReadonlyPoll({ client, plan } = {}) {
       paginationTruncated,
       responseTruncated: false,
       bodyCoverageLimited,
+      contentLimitedMessages: null,
       matchedMessages: refs.size,
       acquiredMessages: envelopes.length,
       duplicateProviderIds,
       familyStats,
-      envelopes,
+      // A failed poll publishes nothing: no envelope of it may reach receipts or consumers.
+      envelopes: [],
       errorCode: classifyGmailReadError(error),
       checkpointAdvanced: false,
       nextCheckpointUnix: plan.previousCheckpointUnix,
@@ -239,26 +260,74 @@ export function normalizeGmailMessageEnvelope({
   message,
   matchedQueryFamilyIds = [],
   limits = {},
+  expectedIdentity = null,
 } = {}) {
   if (!message || typeof message !== "object") {
     throw new GmailReadonlyAcquisitionError("Gmail message response is invalid", "malformed_provider_response");
   }
+  // 1. Identity, strictly (any failure fails the poll; identity limits never degrade).
   const providerMessageId = boundedRequiredString(message.id, MAX_PROVIDER_ID, "message.id");
   const threadId = boundedRequiredString(message.threadId, MAX_PROVIDER_ID, "message.threadId");
   const internalDateMs = parseEpochMilliseconds(message.internalDate);
   const receivedUnix = Math.floor(internalDateMs / 1000);
+  // 2. Match the list identity before the content parser runs.
+  if (expectedIdentity !== null
+    && (providerMessageId !== expectedIdentity.id || threadId !== expectedIdentity.threadId)) {
+    throw new GmailReadonlyAcquisitionError("Gmail get response does not match list identity", "malformed_provider_response");
+  }
   if (!message.payload || typeof message.payload !== "object") {
     throw new GmailReadonlyAcquisitionError("Gmail message payload is missing", "malformed_provider_response");
   }
-
-  const topHeaders = selectedHeaders(message.payload.headers);
+  const queryFamilyIds = normalizeMatchedFamilyIds(matchedQueryFamilyIds);
+  const providerSizeEstimate = optionalSafeInteger(message.sizeEstimate, "message.sizeEstimate");
   const normalizedLimits = normalizeBodyLimits(limits);
-  const body = extractMimeBody(message.payload, normalizedLimits);
+
+  // 3. Content. Only a size limit raised by the content parser itself degrades the message;
+  // malformed content (or anything else) still fails the poll. The parser stops at the limit:
+  // nothing beyond it is read or reported as valid.
+  let topHeaders;
+  let body;
+  let contentLimitReason = null;
+  try {
+    topHeaders = selectedHeaders(message.payload.headers);
+    body = extractMimeBody(message.payload, normalizedLimits);
+  } catch (error) {
+    if (!(error instanceof GmailReadonlyAcquisitionError) || !GMAIL_CONTENT_LIMIT_REASONS.includes(error.contentLimitReason)) {
+      throw error;
+    }
+    contentLimitReason = error.contentLimitReason;
+  }
+  if (contentLimitReason !== null) {
+    return Object.freeze({
+      version: ENVELOPE_VERSION,
+      provider: "gmail",
+      durability: "transient_only",
+      providerMessageId,
+      id: providerMessageId,
+      threadId,
+      internetMessageId: null,
+      receivedUnix,
+      internalDateMs,
+      subject: null,
+      from: null,
+      bodyText: "",
+      bodyHtml: null,
+      bodyCoverage: "content_limit_exceeded",
+      contentLimitReason,
+      inlineBodyBytes: 0,
+      providerSizeEstimate,
+      attachmentHints: Object.freeze([]),
+      matchedQueryFamilyIds: Object.freeze(queryFamilyIds),
+      deliveryIdentity: sha256({ provider: "gmail", providerMessageId }),
+      contentTrust: "untrusted",
+      instructionAuthority: "none",
+      externalWriteAuthorized: false,
+      recognitionAuthority: "none",
+    });
+  }
   const subject = normalizeHeaderValue(topHeaders.subject);
   const from = normalizeHeaderValue(topHeaders.from);
   const internetMessageId = normalizeHeaderValue(topHeaders.internetMessageId);
-  const queryFamilyIds = normalizeMatchedFamilyIds(matchedQueryFamilyIds);
-  const providerSizeEstimate = optionalSafeInteger(message.sizeEstimate, "message.sizeEstimate");
 
   return Object.freeze({
     version: ENVELOPE_VERSION,
@@ -275,6 +344,7 @@ export function normalizeGmailMessageEnvelope({
     bodyText: body.bodyText,
     bodyHtml: body.bodyHtml,
     bodyCoverage: body.bodyCoverage,
+    contentLimitReason: null,
     inlineBodyBytes: body.inlineBodyBytes,
     providerSizeEstimate,
     attachmentHints: Object.freeze(body.attachmentHints),
@@ -320,11 +390,11 @@ function walkMimePart(part, depth, context) {
     throw new GmailReadonlyAcquisitionError("Gmail MIME part is invalid", "malformed_provider_response");
   }
   if (depth > context.limits.maxMimeDepth) {
-    throw new GmailReadonlyAcquisitionError("Gmail MIME nesting exceeds the configured limit", "response_too_large");
+    throw contentLimit("Gmail MIME nesting exceeds the configured limit", "mime_depth");
   }
   context.state.partCount += 1;
   if (context.state.partCount > context.limits.maxMimeParts) {
-    throw new GmailReadonlyAcquisitionError("Gmail MIME part count exceeds the configured limit", "response_too_large");
+    throw contentLimit("Gmail MIME part count exceeds the configured limit", "mime_parts");
   }
 
   const mimeType = typeof part.mimeType === "string" ? part.mimeType.toLowerCase().trim() : "";
@@ -381,7 +451,7 @@ function decodeBoundedBase64Url(data, declaredSize, context) {
   const estimatedBytes = Math.floor((unpadded.length * 3) / 4);
   const largestExpected = Math.max(declaredSize, estimatedBytes);
   if (context.state.inlineBodyBytes + largestExpected > context.limits.maxRawMessageBytes) {
-    throw new GmailReadonlyAcquisitionError("Gmail inline message body exceeds the configured byte limit", "response_too_large");
+    throw contentLimit("Gmail inline message body exceeds the configured byte limit", "inline_bytes");
   }
 
   let bytes;
@@ -391,7 +461,7 @@ function decodeBoundedBase64Url(data, declaredSize, context) {
     throw new GmailReadonlyAcquisitionError("Could not decode Gmail MIME body", "malformed_provider_response", cause);
   }
   if (context.state.inlineBodyBytes + bytes.byteLength > context.limits.maxRawMessageBytes) {
-    throw new GmailReadonlyAcquisitionError("Gmail inline message body exceeds the configured byte limit", "response_too_large");
+    throw contentLimit("Gmail inline message body exceeds the configured byte limit", "inline_bytes");
   }
   context.state.inlineBodyBytes += bytes.byteLength;
   return bytes;
@@ -482,7 +552,7 @@ function safeCodePoint(value) {
 
 function addAttachmentHint(hints, hint) {
   if (hints.length >= MAX_ATTACHMENT_HINTS) {
-    throw new GmailReadonlyAcquisitionError("Gmail attachment metadata exceeds the configured limit", "response_too_large");
+    throw contentLimit("Gmail attachment metadata exceeds the configured limit", "attachment_metadata");
   }
   hints.push(Object.freeze(hint));
 }
@@ -506,6 +576,7 @@ function freezePollResult({
   paginationTruncated,
   responseTruncated,
   bodyCoverageLimited,
+  contentLimitedMessages,
   matchedMessages,
   acquiredMessages,
   duplicateProviderIds,
@@ -523,6 +594,9 @@ function freezePollResult({
     paginationTruncated,
     responseTruncated,
     bodyCoverageLimited,
+    // Content assessment of exactly this window: null unless the enumeration is complete.
+    contentLimitedMessages,
+    contentCoverage: contentLimitedMessages === null ? "unknown" : contentLimitedMessages > 0 ? "limited" : "complete",
     pollStartedUnix: plan.pollStartedUnix,
     previousCheckpointUnix: plan.previousCheckpointUnix,
     nextCheckpointUnix,
@@ -643,7 +717,7 @@ function normalizeHeaderValue(value) {
 
 function boundedHeader(value, field) {
   if (value.length > MAX_HEADER_VALUE) {
-    throw new GmailReadonlyAcquisitionError(`Gmail ${field} header exceeds ${MAX_HEADER_VALUE} characters`, "response_too_large");
+    throw contentLimit(`Gmail ${field} header exceeds ${MAX_HEADER_VALUE} characters`, "header_length");
   }
   return normalizeHeaderValue(value);
 }
@@ -658,7 +732,7 @@ function normalizeBodyText(value) {
 function boundedCombinedText(value, maxChars, label) {
   const normalized = normalizeBodyText(value);
   if (normalized.length > maxChars) {
-    throw new GmailReadonlyAcquisitionError(`${label} exceeds the configured character limit`, "response_too_large");
+    throw contentLimit(`${label} exceeds the configured character limit`, "text_length");
   }
   return normalized;
 }
@@ -666,7 +740,7 @@ function boundedCombinedText(value, maxChars, label) {
 function boundedAttachmentFilename(value) {
   const normalized = normalizeHeaderValue(value) || "";
   if (normalized.length > MAX_ATTACHMENT_FILENAME) {
-    throw new GmailReadonlyAcquisitionError("Gmail attachment filename exceeds the configured limit", "response_too_large");
+    throw contentLimit("Gmail attachment filename exceeds the configured limit", "attachment_metadata");
   }
   return normalized;
 }

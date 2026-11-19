@@ -177,6 +177,8 @@ export function evaluateTeamsMailSemanticIntake({
   let selected = null;
   let selectedIdentityCount = 0;
   let discardedUnrelatedCount = 0;
+  let contentLimitedCount = 0;
+  let selectedContentLimited = false;
 
   for (const raw of envelopes) {
     const envelope = normalizeTransientEnvelope(raw);
@@ -186,7 +188,15 @@ export function evaluateTeamsMailSemanticIntake({
         candidateMessages: envelopes.length,
         selectedMessages: selectedIdentityCount,
         discardedUnrelatedCount,
+        contentLimitedCount,
       });
+    }
+    // Content coverage is checked BEFORE recognition: a message whose content was not fully read
+    // (e.g. content-limited: empty headers and body) is unknown, never "not a Teams notice".
+    if (envelope.bodyCoverage !== "complete") {
+      if (envelope.providerMessageId === selectedId) selectedContentLimited = true;
+      else contentLimitedCount += 1;
+      continue;
     }
     const recognized = recognizeTeamsMissedActivityEmail(envelope).recognized;
     if (!recognized) {
@@ -201,6 +211,16 @@ export function evaluateTeamsMailSemanticIntake({
       candidateMessages: envelopes.length,
       selectedMessages: selectedIdentityCount,
       discardedUnrelatedCount,
+      contentLimitedCount,
+    });
+  }
+
+  if (!selected && selectedContentLimited) {
+    return outcome(normalizedContract, "message_body_incomplete", {
+      candidateMessages: envelopes.length,
+      selectedMessages: 1,
+      discardedUnrelatedCount,
+      contentLimitedCount,
     });
   }
 
@@ -210,6 +230,7 @@ export function evaluateTeamsMailSemanticIntake({
       candidateMessages: envelopes.length,
       selectedMessages: 0,
       discardedUnrelatedCount,
+      contentLimitedCount,
     });
   }
 
@@ -218,6 +239,7 @@ export function evaluateTeamsMailSemanticIntake({
       candidateMessages: envelopes.length,
       selectedMessages: 1,
       discardedUnrelatedCount,
+      contentLimitedCount,
     });
   }
   if (selected.attachmentHints.length !== 0) {
@@ -225,6 +247,7 @@ export function evaluateTeamsMailSemanticIntake({
       candidateMessages: envelopes.length,
       selectedMessages: 1,
       discardedUnrelatedCount,
+      contentLimitedCount,
     });
   }
 
@@ -255,6 +278,7 @@ export function evaluateTeamsMailSemanticIntake({
         candidateMessages: envelopes.length,
         selectedMessages: 1,
         discardedUnrelatedCount,
+        contentLimitedCount,
       });
     }
     if (code === "not_teams_missed_activity_email") {
@@ -262,12 +286,14 @@ export function evaluateTeamsMailSemanticIntake({
         candidateMessages: envelopes.length,
         selectedMessages: 1,
         discardedUnrelatedCount,
+        contentLimitedCount,
       });
     }
     return outcome(normalizedContract, "candidate_invalid", {
       candidateMessages: envelopes.length,
       selectedMessages: 1,
       discardedUnrelatedCount,
+      contentLimitedCount,
     });
   }
 
@@ -280,6 +306,7 @@ export function evaluateTeamsMailSemanticIntake({
     candidateMessages: envelopes.length,
     selectedMessages: 1,
     discardedUnrelatedCount,
+    contentLimitedCount,
     normalizedNotice,
     reviewCandidate,
     canonicalProvenanceEligible: true,
@@ -569,6 +596,7 @@ function outcome(contract, status, extra = {}) {
     candidateMessages: extra.candidateMessages ?? 0,
     selectedMessages: extra.selectedMessages ?? 0,
     discardedUnrelatedCount: extra.discardedUnrelatedCount ?? 0,
+    contentLimitedCount: extra.contentLimitedCount ?? 0,
     normalizedNotice: extra.normalizedNotice ?? null,
     reviewCandidate: extra.reviewCandidate ?? null,
     canonicalProvenanceEligible: extra.canonicalProvenanceEligible === true,
