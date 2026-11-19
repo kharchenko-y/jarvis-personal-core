@@ -338,7 +338,9 @@ function removeDeadTemps(root) {
 
 // ------------------------------------------------------------------ lock
 
-export async function withPublicationLock(root, { deadlineAt, waitMs = PUBLICATION_LIMITS.defaultLockWaitMs, now = Date.now }, fn) {
+export async function withPublicationLock(root, {
+  deadlineAt, waitMs = PUBLICATION_LIMITS.defaultLockWaitMs, now = Date.now, housekeeping = true,
+}, fn) {
   let endpoint;
   try {
     endpoint = publicationLockName(root).endpoint;
@@ -350,7 +352,7 @@ export async function withPublicationLock(root, { deadlineAt, waitMs = PUBLICATI
   if (lock.status === "contended") fail("publication_lock_contended");
   if (lock.status !== "acquired") fail(lock.code === "publication_lock_name_invalid" ? lock.code : "publication_lock_unavailable");
   try {
-    removeDeadTemps(root);
+    if (housekeeping) removeDeadTemps(root);
     return await fn();
   } finally {
     await lock.release();
@@ -444,7 +446,11 @@ export async function ownerEnablePublication(root, {
   } catch {
     fail("publication_binding_invalid");
   }
-  initRoot(root);
+  try {
+    publicationLockName(root); // canonical plain ASCII root (whole chain) before anything is created
+  } catch (error) {
+    fail(typeof error?.code === "string" && error.code.startsWith("publication_") ? error.code : "publication_root_invalid");
+  }
   return withPublicationLock(root, { deadlineAt: Date.now() + waitMs, waitMs }, () => {
     const p = publicationPaths(root);
     let previous = null;
@@ -467,34 +473,56 @@ export async function ownerEnablePublication(root, {
     } else {
       fail("authorization_invalid_full_enable_required");
     }
-    const authorization = {
-      version: PUBLICATION_AUTHORIZATION_VERSION,
-      installationId,
-      epoch,
-      state: "enabled",
-      binding: structuredClone(validBinding),
-      bindingSetId: computeBindingSetId(validBinding),
-      changedAtUnix: nowUnix,
-    };
-    writeJsonAtomic(p.authorization, authorization);
-    faultPoint(faults, "after_authorization");
-    writeJsonAtomic(p.manifest, freshManifest(authorization, nowUnix));
-    return { epoch, installationId, bindingSetId: authorization.bindingSetId };
+    initRoot(root); // working folders only after every check passed, under the lock
+    return writeNewEpoch(p, { installationId, epoch, binding: validBinding, nowUnix, faults });
   });
 }
 
+/** Authorization FIRST, then the manifest of the same epoch. Called only while holding the lock. */
+function writeNewEpoch(p, { installationId, epoch, binding, nowUnix, faults }) {
+  const authorization = {
+    version: PUBLICATION_AUTHORIZATION_VERSION,
+    installationId,
+    epoch,
+    state: "enabled",
+    binding: structuredClone(binding),
+    bindingSetId: computeBindingSetId(binding),
+    changedAtUnix: nowUnix,
+  };
+  writeJsonAtomic(p.authorization, authorization);
+  faultPoint(faults, "after_authorization");
+  writeJsonAtomic(p.manifest, freshManifest(authorization, nowUnix));
+  return Object.freeze({ action: "enabled", state: "enabled", epoch, bindingSetId: authorization.bindingSetId, changedAtUnix: nowUnix });
+}
+
+/**
+ * Reset never enables: it reads the authorization, checks `enabled` and uses the CURRENT binding
+ * inside the same lock hold that writes the new epoch, so a concurrent revoke or binding change
+ * can never be undone by a stale read. A pair left mismatched by an interrupted write is
+ * recovered: the valid enabled authorization moves to a still newer epoch.
+ */
 export async function ownerResetPublication(root, { nowUnix = nowUnixDefault(), faults = null, waitMs = 5_000 } = {}) {
-  let authorization;
-  try {
-    authorization = validateAuthorization(readMetadataJson(publicationPaths(root).authorization, {
-      missingCode: "publication_not_enabled", invalidCode: "publication_metadata_invalid",
-    }));
-  } catch {
-    authorization = null;
-  }
-  if (!authorization) fail("authorization_invalid_full_enable_required");
-  if (authorization.state !== "enabled") fail("publication_revoked");
-  return ownerEnablePublication(root, { binding: authorization.binding, nowUnix, faults, waitMs });
+  return withPublicationLock(root, { deadlineAt: Date.now() + waitMs, waitMs }, () => {
+    const p = publicationPaths(root);
+    let authorization = null;
+    try {
+      authorization = validateAuthorization(readMetadataJson(p.authorization, {
+        missingCode: "publication_not_enabled", invalidCode: "publication_metadata_invalid",
+      }));
+    } catch {
+      authorization = null;
+    }
+    if (!authorization) fail("authorization_invalid_full_enable_required");
+    if (authorization.state !== "enabled") fail("publication_revoked");
+    const result = writeNewEpoch(p, {
+      installationId: authorization.installationId,
+      epoch: authorization.epoch + 1,
+      binding: authorization.binding,
+      nowUnix,
+      faults,
+    });
+    return Object.freeze({ ...result, action: "reset" });
+  });
 }
 
 export async function ownerRevokePublication(root, { nowUnix = nowUnixDefault(), holdInsideLockMs = 0, waitMs = 5_000 } = {}) {
@@ -506,7 +534,7 @@ export async function ownerRevokePublication(root, { nowUnix = nowUnixDefault(),
     if (!authorization) fail("publication_metadata_invalid");
     if (holdInsideLockMs > 0) await new Promise((resolve) => setTimeout(resolve, holdInsideLockMs));
     writeJsonAtomic(p.authorization, { ...authorization, state: "revoked", changedAtUnix: nowUnix });
-    return { epoch: authorization.epoch };
+    return Object.freeze({ action: "revoked", state: "revoked", epoch: authorization.epoch, bindingSetId: authorization.bindingSetId, changedAtUnix: nowUnix });
   });
 }
 
@@ -574,7 +602,7 @@ function removeQuietly(file) {
  */
 export async function commitPublicationAttempt(root, identity, {
   outcome, sources, failureScopes = {}, candidate = null, nowUnix = nowUnixDefault(), faults = null,
-  waitMs = 2_000, deadlineAt = Date.now() + waitMs,
+  waitMs = 2_000, deadlineAt = Date.now() + waitMs, testHooks = null,
 } = {}) {
   const releaseCandidate = () => {
     if (!candidate) return;
@@ -587,6 +615,28 @@ export async function commitPublicationAttempt(root, identity, {
   }
   const p = publicationPaths(root);
   try {
+    // Two-phase `unchanged` (revision 12): the full SHA-256 of the current final file never runs
+    // under the shared lock. Phase A reads the pair in a short hold; phase B verifies the file
+    // outside the lock; phase C (the commit hold) accepts `unchanged` only for exactly the same
+    // installation, epoch and generation (name + SHA-256 + size) that phase B verified. Names are
+    // never reused, so a generation that is still current in phase C was never deleted between.
+    let verifiedCurrent = null;
+    if (candidate) {
+      const observed = await withPublicationLock(root, { deadlineAt, waitMs }, () => {
+        const { authorization, manifest } = readPublicationPair(root);
+        return { installationId: authorization.installationId, epoch: authorization.epoch, generation: manifest.generation };
+      });
+      if (observed.generation && observed.generation.fileSha256 === candidate.fileSha256) {
+        if (testHooks?.afterUnchangedPrecheck) await testHooks.afterUnchangedPrecheck();
+        try {
+          // The caller's absolute deadline stays the upper bound of every phase.
+          verifyPinnedGeneration(root, observed.generation, { deadlineAt: Math.min(deadlineAt, Date.now() + 10_000) });
+          verifiedCurrent = observed;
+        } catch {
+          verifiedCurrent = null;
+        }
+      }
+    }
     return await withPublicationLock(root, { deadlineAt, waitMs }, () => {
       const { authorization, manifest } = readPublicationPair(root);
       const attempt = manifest.attempt;
@@ -598,7 +648,17 @@ export async function commitPublicationAttempt(root, identity, {
       const next = structuredClone(manifest);
       let publication = "not_attempted";
       if (candidate) {
-        if (next.generation && next.generation.fileSha256 === candidate.fileSha256) {
+        // `unchanged` only for the very generation verified outside the lock (phase B), in the same
+        // installation and epoch; any change in between publishes the verified candidate instead.
+        const g = next.generation;
+        const currentVerified = verifiedCurrent !== null && g !== null
+          && verifiedCurrent.installationId === authorization.installationId
+          && verifiedCurrent.epoch === authorization.epoch
+          && verifiedCurrent.generation.name === g.name
+          && verifiedCurrent.generation.fileSha256 === g.fileSha256
+          && verifiedCurrent.generation.sizeBytes === g.sizeBytes
+          && g.fileSha256 === candidate.fileSha256;
+        if (currentVerified) {
           removeQuietly(candidate.stagingPath);
           publication = "unchanged";
         } else {
@@ -628,8 +688,12 @@ export async function commitPublicationAttempt(root, identity, {
           addRestriction(next, source, "publication_not_applied", nowUnix, "*");
         }
       }
+      // Lifts use only the final copy's evidence, which is writer-independent (revision 10): every
+      // bound source of the authorization may be lifted, including sources outside this attempt
+      // (e.g. Gmail updated by its own path), except a source that failed, was blocked or was
+      // excluded in this attempt. A source outside the attempt never gets a new restriction here.
       if (candidate && publication !== "not_attempted") {
-        for (const source of attempt.boundSources) {
+        for (const source of boundSourcesOf(authorization.binding)) {
           if (["failed", "excluded_error", "blocked"].includes(sources[source])) continue;
           liftRestrictionWithEvidence(next, source, candidate.evidence);
         }
