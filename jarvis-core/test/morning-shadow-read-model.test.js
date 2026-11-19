@@ -7,6 +7,7 @@ import {
   normalizeGmailDeliveryReceipt,
 } from "../src/academic/gmail-readonly-receipts.js";
 import { buildLocalMorningShadowReadModel } from "../src/academic/morning-shadow-read-model.js";
+import { buildAcademicRefreshV2 } from "../src/academic/academic-refresh.js";
 
 const nowUnix = 2_000_000_000;
 const freshIso = new Date((nowUnix - 60) * 1000).toISOString();
@@ -14,7 +15,7 @@ const gmailRunId = "gmail-run-1";
 const gmailQueryPlanFingerprint = "a".repeat(64);
 const gmailQueryContractFingerprint = "c".repeat(64);
 
-function gmailFixture() {
+function gmailFixture({ contentLimited = 0 } = {}) {
   const checkpointUnix = nowUnix - 60;
   const bootstrapStart = checkpointUnix - 7 * 86_400;
   const health = buildGmailAcquisitionHeartbeat({
@@ -28,7 +29,9 @@ function gmailFixture() {
       zeroMatchingMessages: false,
       paginationTruncated: false,
       responseTruncated: false,
-      bodyCoverageLimited: false,
+      bodyCoverageLimited: contentLimited > 0,
+      contentLimitedMessages: contentLimited,
+      contentCoverage: contentLimited > 0 ? "limited" : "complete",
       pollStartedUnix: checkpointUnix,
       previousCheckpointUnix: checkpointUnix - 86_400,
       nextCheckpointUnix: checkpointUnix,
@@ -48,7 +51,7 @@ function gmailFixture() {
       payload: health,
       evidence: {
         provider: "gmail",
-        contract: "gmail-readonly-health-v1",
+        contract: health.version,
         queryPlanFingerprint: health.queryPlanFingerprint,
         coverageClaim: "gmail_query_scope_only",
         contentTrust: "untrusted",
@@ -122,7 +125,7 @@ function durableGmailRow({ entityType, entityKey, payload, evidence }) {
   };
 }
 
-function storeFixture() {
+function storeFixture({ gmailContentLimited = 0 } = {}) {
   const academicPayloads = {
     academic_course: [{ id: 1, name: "Course", endUnix: null }],
     academic_assignment: [{ id: 10, courseId: 1, courseName: "Course", name: "Task", dueUnix: nowUnix + 86_400 }],
@@ -198,7 +201,7 @@ function storeFixture() {
     startDate: null,
     endDateExclusive: null,
   }];
-  const gmail = gmailFixture();
+  const gmail = gmailFixture({ contentLimited: gmailContentLimited });
 
   return {
     getProjectionScope({ sourceType }) {
@@ -325,4 +328,25 @@ test("optional sources may be omitted without fabricating empty verified state",
   assert.equal(model.morning.sourceHealth.gmail.status, "not_connected");
   assert.equal(model.morning.summary.actionRequired, 1);
   assert.equal(model.morning.summary.crossSourceConflicts, null);
+});
+
+test("H2.1: limited Gmail content reaches the academic-refresh projection only as a limitation", () => {
+  const model = buildLocalMorningShadowReadModel({
+    store: storeFixture({ gmailContentLimited: 1 }),
+    moodleAccount: "emokymai.vu.lt",
+    gmailAccount: "default",
+    calendarAccount: null,
+    manualAccount: null,
+    nowUnix,
+  });
+  assert.equal(model.gmail.durableStateValid, true, JSON.stringify(model.gmail.contractFailureCodes));
+  assert.equal(model.gmail.healthState, "healthy_content_limited");
+  assert.equal(model.gmail.freshness.state, "fresh");
+  const refresh = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(refresh.outcome, "success");
+  const gmail = refresh.sources.find((source) => source.sourceId === "gmail");
+  assert.ok(gmail.limitations.includes("gmail_content_limited"), JSON.stringify(gmail.limitations));
+  assert.equal(gmail.absenceClaimAllowed, false);
+  assert.notEqual(refresh.coverage.state, "complete");
+  assert.equal(refresh.coverage.globalAbsenceClaimAllowed, false);
 });

@@ -311,3 +311,75 @@ test("Teams intake: an exact duplicate of the selected id stays a refusal; a com
   const negative = teamsEnvelope({ subject: "Lunch", from: "friend@example.invalid", bodyText: "See you at noon." });
   assert.equal(intake([negative]).status, "message_not_teams_notice");
 });
+
+// ------------------------------------------------------------------ #193 review P1/P2
+
+test("#193 P1: a malformed base64url string already read is malformed, not a size limit", async () => {
+  for (const data of ["A", "AAAAA", "QQ=", "QQQ==", "Q===", "QUJD=", "=QQ"]) {
+    const bad = message("b64", { payload: { mimeType: "text/plain", filename: "", headers: [{ name: "Subject", value: "x" }],
+      body: { size: 9_000, data } } });
+    const { client: c } = client({ families: { "from:vu.lt": { messages: [ref("b64")] } }, messages: { b64: bad } });
+    const result = await executeGmailReadonlyPoll({ client: c, plan: plan() });
+    assert.equal(result.pollSucceeded, false, data);
+    assert.equal(result.errorCode, "malformed_provider_response", data);
+    assert.equal(result.checkpointAdvanced, false, data);
+  }
+});
+
+test("#193 P1: a JSON array where a MIME object is expected is malformed", async () => {
+  const cases = [
+    message("arr1", { payload: [] }),
+    message("arr2", { payload: { mimeType: "multipart/mixed", filename: "", headers: [], parts: [[]] } }),
+    message("arr3", { payload: { mimeType: "text/plain", filename: "", headers: [], body: [] } }),
+  ];
+  for (const bad of cases) {
+    const { client: c } = client({ families: { "from:vu.lt": { messages: [ref(bad.id)] } }, messages: { [bad.id]: bad } });
+    const result = await executeGmailReadonlyPoll({ client: c, plan: plan() });
+    assert.equal(result.pollSucceeded, false, bad.id);
+    assert.equal(result.errorCode, "malformed_provider_response", bad.id);
+  }
+});
+
+test("#193 P1: positive control — valid base64url with and without padding is accepted", async () => {
+  for (const data of ["QQ", "QQ==", "QUI", "QUI=", "QUJD", ""]) {
+    const ok = message("ok", { payload: { mimeType: "text/plain", filename: "", headers: [{ name: "Subject", value: "x" }],
+      body: { size: Buffer.from(data, "base64url").length, data } } });
+    const { client: c } = client({ families: { "from:vu.lt": { messages: [ref("ok")] } }, messages: { ok } });
+    const result = await executeGmailReadonlyPoll({ client: c, plan: plan() });
+    assert.equal(result.pollSucceeded, true, data);
+  }
+});
+
+test("#193 P2: the transport limit of the real client is a distinct outcome, never a content limit", async () => {
+  const { GmailReadonlyClient } = await import("../src/connectors/gmail-readonly-client.js");
+  const { buildGmailAcquisitionHeartbeat } = await import("../src/academic/gmail-readonly-health.js");
+  const json = (value) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
+  const real = new GmailReadonlyClient({
+    accessToken: "synthetic-token-value",
+    maxRetries: 0,
+    fetchImpl: async (url) => {
+      if (!url.searchParams.has("format")) return json({ messages: [ref("huge")] });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json", "content-length": String(5 * 1024 * 1024) } });
+    },
+  });
+  const result = await executeGmailReadonlyPoll({ client: real, plan: plan({ queryFamilies: [{ id: "vu_academic", query: "from:vu.lt" }] }) });
+  assert.equal(result.pollSucceeded, false);
+  assert.equal(result.errorCode, "transport_response_too_large");
+  assert.equal(result.contentCoverage, "unknown");
+  assert.deepEqual(result.envelopes, []);
+  const health = buildGmailAcquisitionHeartbeat({ checkedAtUnix: POLL_UNIX, credentialsState: "present", poll: result });
+  assert.equal(health.failureCode, "transport_response_too_large");
+  assert.equal(health.state, "degraded");
+  assert.equal(health.contentCoverage, "unknown");
+  assert.equal(health.contentLimitedMessages, null);
+
+  // a content-parser limit on a normal-size response is a content limit, not the transport one
+  const content = new GmailReadonlyClient({
+    accessToken: "synthetic-token-value",
+    maxRetries: 0,
+    fetchImpl: async (url) => (!url.searchParams.has("format") ? json({ messages: [ref("big")] }) : json(message("big", { bodyBytes: 9_000 }))),
+  });
+  const limited = await executeGmailReadonlyPoll({ client: content, plan: plan({ queryFamilies: [{ id: "vu_academic", query: "from:vu.lt" }] }) });
+  assert.equal(limited.pollSucceeded, true);
+  assert.equal(limited.envelopes[0].contentLimitReason, "inline_bytes");
+});

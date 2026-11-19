@@ -248,6 +248,8 @@ test("pagination limit is degraded incomplete coverage and never advances the ch
   assert.equal(result.checkpointAdvanced, false);
   assert.equal(result.nextCheckpointUnix, oneFamilyPlan.previousCheckpointUnix);
   assert.equal(health.state, "degraded");
+  assert.equal(health.contentCoverage, "unknown", "no content assessment without a complete enumeration (A10)");
+  assert.equal(health.contentLimitedMessages, null);
   assert.equal(health.scopeComplete, false);
   assert.equal(health.absenceClaimAllowed, false);
 });
@@ -381,9 +383,12 @@ test("oversized inline body degrades that message only (content unknown, identit
   assert.equal(result.envelopes[0].bodyCoverage, "content_limit_exceeded");
   assert.equal(result.envelopes[0].bodyText, "");
   assert.equal(result.envelopes[0].subject, null, "no content of a limited message survives");
-  // until health v2 lands, the v1 heartbeat keeps such a poll non-promotable
+  // health v2: the enumeration is complete, only content is limited
   const health = buildGmailAcquisitionHeartbeat({ checkedAtUnix: POLL_UNIX, credentialsState: "present", poll: result });
-  assert.equal(health.state, "degraded");
+  assert.equal(health.version, "gmail-readonly-health-v2");
+  assert.equal(health.state, "healthy_content_limited");
+  assert.equal(health.contentCoverage, "limited");
+  assert.equal(health.contentLimitedMessages, 1);
 });
 
 test("externalized text body is never downloaded and makes body coverage explicitly limited", async () => {
@@ -423,7 +428,9 @@ test("externalized text body is never downloaded and makes body coverage explici
   assert.equal(result.envelopes[0].bodyText, "");
   assert.equal(calls.get.length, 1);
   assert.equal(calls.write, 0);
-  assert.equal(health.state, "degraded");
+  // H2.1 (A11): an externalized body is limited content of a complete enumeration
+  assert.equal(health.state, "healthy_content_limited");
+  assert.equal(health.contentCoverage, "limited");
   assert.equal(health.teamsAbsenceClaimAllowed, false);
 });
 

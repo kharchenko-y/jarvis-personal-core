@@ -81,7 +81,7 @@ function assertPoll(poll) {
 }
 
 function assertHealth(health) {
-  if (!health || typeof health !== "object" || health.version !== "gmail-readonly-health-v1") {
+  if (!health || typeof health !== "object" || !["gmail-readonly-health-v1", "gmail-readonly-health-v2"].includes(health.version)) {
     throw new TypeError("Unsupported Gmail health record for live dry-run summary");
   }
 }

@@ -1,6 +1,7 @@
 import { sha256 } from "../canonical.js";
 
-const HEALTH_STATES = new Set(["healthy", "degraded", "unavailable", "unknown"]);
+const HEALTH_STATES = new Set(["healthy", "healthy_content_limited", "degraded", "unavailable", "unknown"]);
+const CONTENT_COVERAGES = new Set(["complete", "limited", "unknown"]);
 const CREDENTIAL_STATES = new Set(["present", "absent", "unknown"]);
 const FORWARDING_STATES = new Set(["verified", "unknown", "stale", "unavailable"]);
 const RETRYABLE_ERRORS = new Set([
@@ -15,6 +16,7 @@ const KNOWN_ERROR_CODES = new Set([
   "transient_provider_error",
   "network_error",
   "response_too_large",
+  "transport_response_too_large",
   "malformed_provider_response",
   "pagination_limit_reached",
   "external_body_part_unavailable",
@@ -86,8 +88,16 @@ export function buildGmailAcquisitionHeartbeat({
     ? normalizedPoll.pollStartedUnix
     : lastSuccessfulPollUnix;
 
+  // Enumeration coverage (receipts + checkpoint) and content coverage (bodies) are separate
+  // (H2.1). A content assessment exists only for a completed enumeration of this window.
+  const enumerationComplete = normalizedPoll !== null
+    && normalizedPoll.pollSucceeded && normalizedPoll.scopeComplete
+    && !normalizedPoll.paginationTruncated && !normalizedPoll.responseTruncated;
+  const contentCoverage = enumerationComplete ? normalizedPoll.contentCoverage : "unknown";
+  const contentLimitedMessages = enumerationComplete ? normalizedPoll.contentLimitedMessages : null;
+
   const durable = {
-    version: "gmail-readonly-health-v1",
+    version: "gmail-readonly-health-v2",
     state,
     checkedAtUnix,
     lastSuccessfulPollUnix: successfulUnix,
@@ -107,6 +117,9 @@ export function buildGmailAcquisitionHeartbeat({
     previousCheckpointUnix: normalizedPoll?.previousCheckpointUnix ?? null,
     nextCheckpointUnix: normalizedPoll?.nextCheckpointUnix ?? null,
     checkpointAdvanced: normalizedPoll?.checkpointAdvanced ?? false,
+    enumerationComplete,
+    contentCoverage,
+    contentLimitedMessages,
     failureCode: normalizedPoll?.errorCode ?? (credentialsState === "absent" ? "authentication_required" : null),
     coverageClaim: "gmail_query_scope_only",
     providerContentTrust: "untrusted",
@@ -129,10 +142,10 @@ function deriveHealthState({ credentialsState, poll }) {
     if (["authentication_required", "permission_denied"].includes(poll.errorCode)) return "unavailable";
     return "degraded";
   }
-  if (!poll.scopeComplete || poll.paginationTruncated || poll.responseTruncated || poll.bodyCoverageLimited) {
-    return "degraded";
-  }
-  return "healthy";
+  if (!poll.scopeComplete || poll.paginationTruncated || poll.responseTruncated) return "degraded";
+  if (poll.contentCoverage === "complete") return "healthy";
+  if (poll.contentCoverage === "limited") return "healthy_content_limited";
+  return "degraded";
 }
 
 function normalizePollSummary(poll) {
@@ -159,6 +172,24 @@ function normalizePollSummary(poll) {
     throw new TypeError("queryPlanFingerprint is invalid");
   }
   if (poll.errorCode !== null && typeof poll.errorCode !== "string") throw new TypeError("errorCode is invalid");
+  // Content assessment of the window. A poll object without it (older shape) is "unknown" unless it
+  // proves complete content, so it can never become healthy_content_limited by default.
+  let contentCoverage;
+  let contentLimitedMessages;
+  if (poll.contentCoverage === undefined && poll.contentLimitedMessages === undefined) {
+    contentCoverage = poll.bodyCoverageLimited ? "unknown" : "complete";
+    contentLimitedMessages = contentCoverage === "complete" ? 0 : null;
+  } else {
+    contentCoverage = poll.contentCoverage;
+    contentLimitedMessages = poll.contentLimitedMessages;
+    if (!CONTENT_COVERAGES.has(contentCoverage)) throw new TypeError("contentCoverage is invalid");
+    if (contentCoverage === "unknown" ? contentLimitedMessages !== null
+      : !Number.isInteger(contentLimitedMessages) || contentLimitedMessages < 0
+        || (contentCoverage === "complete") !== (contentLimitedMessages === 0)
+        || contentLimitedMessages > poll.acquiredMessages) {
+      throw new TypeError("contentLimitedMessages is inconsistent with contentCoverage");
+    }
+  }
 
   return {
     pollSucceeded: poll.pollSucceeded,
@@ -177,6 +208,8 @@ function normalizePollSummary(poll) {
     queryFamilyIds: [...new Set(poll.queryFamilyIds)].sort(),
     queryPlanFingerprint: poll.queryPlanFingerprint,
     errorCode: poll.errorCode,
+    contentCoverage,
+    contentLimitedMessages,
   };
 }
 

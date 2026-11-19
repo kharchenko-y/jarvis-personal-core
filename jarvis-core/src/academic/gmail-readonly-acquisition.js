@@ -249,7 +249,9 @@ export async function executeGmailReadonlyPoll({ client, plan } = {}) {
       familyStats,
       // A failed poll publishes nothing: no envelope of it may reach receipts or consumers.
       envelopes: [],
-      errorCode: classifyGmailReadError(error),
+      // The transport limit (HTTP body over 4 MiB, raised by the client before JSON parsing) is a
+      // distinct outcome from identity/content parsing; it never degrades.
+      errorCode: isTransportResponseTooLarge(error) ? "transport_response_too_large" : classifyGmailReadError(error),
       checkpointAdvanced: false,
       nextCheckpointUnix: plan.previousCheckpointUnix,
     });
@@ -275,7 +277,7 @@ export function normalizeGmailMessageEnvelope({
     && (providerMessageId !== expectedIdentity.id || threadId !== expectedIdentity.threadId)) {
     throw new GmailReadonlyAcquisitionError("Gmail get response does not match list identity", "malformed_provider_response");
   }
-  if (!message.payload || typeof message.payload !== "object") {
+  if (!isPlainObject(message.payload)) {
     throw new GmailReadonlyAcquisitionError("Gmail message payload is missing", "malformed_provider_response");
   }
   const queryFamilyIds = normalizeMatchedFamilyIds(matchedQueryFamilyIds);
@@ -386,7 +388,7 @@ function extractMimeBody(payload, limits) {
 }
 
 function walkMimePart(part, depth, context) {
-  if (!part || typeof part !== "object") {
+  if (!isPlainObject(part)) {
     throw new GmailReadonlyAcquisitionError("Gmail MIME part is invalid", "malformed_provider_response");
   }
   if (depth > context.limits.maxMimeDepth) {
@@ -403,7 +405,7 @@ function walkMimePart(part, depth, context) {
   const isSupportedText = mimeType === "text/plain" || mimeType === "text/html";
   const isFileAttachment = filename.length > 0;
 
-  if (body !== undefined && body !== null && typeof body !== "object") {
+  if (body !== undefined && body !== null && !isPlainObject(body)) {
     throw new GmailReadonlyAcquisitionError("Gmail MIME body is invalid", "malformed_provider_response");
   }
 
@@ -444,7 +446,16 @@ function walkMimePart(part, depth, context) {
 }
 
 function decodeBoundedBase64Url(data, declaredSize, context) {
+  // The form of the string already read is checked BEFORE the size branch (RFC 4648 §4/§5): a
+  // final group of one character is impossible, and padding must complete a 4-character group.
+  // This needs no decoding, so a large body is still never decoded.
   if (typeof data !== "string" || !/^[A-Za-z0-9_-]*={0,2}$/.test(data)) {
+    throw new GmailReadonlyAcquisitionError("Gmail MIME body data is not valid base64url", "malformed_provider_response");
+  }
+  const padding = data.length - data.replace(/=+$/g, "").length;
+  const significant = data.length - padding;
+  if (significant % 4 === 1
+    || (padding > 0 && (data.length % 4 !== 0 || (significant % 4 === 2 && padding !== 2) || (significant % 4 === 3 && padding !== 1) || significant % 4 === 0))) {
     throw new GmailReadonlyAcquisitionError("Gmail MIME body data is not valid base64url", "malformed_provider_response");
   }
   const unpadded = data.replace(/=+$/g, "");
@@ -799,4 +810,12 @@ function assertIntegerRange(value, minimum, maximum, field) {
   if (!Number.isInteger(value) || value < minimum || value > maximum) {
     throw new GmailReadonlyAcquisitionError(`${field} must be between ${minimum} and ${maximum}`, "configuration_error");
   }
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isTransportResponseTooLarge(error) {
+  return error?.name === "GmailReadonlyClientError" && error?.code === "response_too_large";
 }

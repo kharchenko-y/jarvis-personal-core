@@ -81,6 +81,12 @@ export function buildLocalGmailReadonlyReadModel({
     currentPollDuplicateProviderIds: optionalNonNegativeInteger(trustedHealth?.duplicateProviderIds),
     zeroMatchingMessages: trustedHealth ? trustedHealth.zeroMatchingMessages === true : null,
     scopeComplete: trustedHealth ? trustedHealth.scopeComplete === true : null,
+    // Content assessment of the latest completed window only; v1 rows and missing assessments are
+    // "unknown" (H2.1 A13). A later complete window never confirms an earlier limited one.
+    contentCoverage: trustedHealth?.version === "gmail-readonly-health-v2"
+      && ["complete", "limited", "unknown"].includes(trustedHealth.contentCoverage) ? trustedHealth.contentCoverage : "unknown",
+    contentLimitedMessages: trustedHealth?.version === "gmail-readonly-health-v2"
+      ? optionalNonNegativeInteger(trustedHealth.contentLimitedMessages) : null,
     coverageClaim: trustedHealth?.coverageClaim === policy.coverageClaim ? policy.coverageClaim : null,
     forwardingState: safeForwardingState(trustedHealth?.forwardingState),
     semanticContentAvailable: false,
@@ -106,7 +112,8 @@ export function evaluateGmailMorningFreshness({ projection, health, nowUnix, pol
   if (projectionStatus === "uninitialized") state = "uninitialized";
   else if (projectionStatus === "stale") state = "stale";
   else if (projectionStatus !== "verified") state = "unknown";
-  else if (!health || health.state !== "healthy" || health.scopeComplete !== true) state = "incomplete";
+  // Receipt freshness follows the enumeration: limited content does not make receipts stale.
+  else if (!health || !["healthy", "healthy_content_limited"].includes(health.state) || health.scopeComplete !== true) state = "incomplete";
   else if (!Number.isInteger(lastVerifiedAtUnix) || lastVerifiedAtUnix > nowUnix) state = "unknown";
   else if (nowUnix - lastVerifiedAtUnix > policy.maxAgeSeconds) state = "expired";
   else state = "fresh";
@@ -177,8 +184,14 @@ function buildHealthLimitations({ projection, healthRows, health, freshness, dur
   }
   if (healthRows.length !== 1) {
     limitations.push(limitation("gmail_health_entity_count_invalid", "Exactly one Gmail acquisition health entity is required for bounded source health."));
-  } else if (durableStateValid && (!health || health.state !== "healthy")) {
+  } else if (durableStateValid && (!health || !["healthy", "healthy_content_limited"].includes(health.state))) {
     limitations.push(limitation("gmail_health_not_healthy", "The latest durable Gmail acquisition health is not healthy."));
+  }
+  if (durableStateValid && health?.contentCoverage === "limited" && Number.isInteger(health.contentLimitedMessages)) {
+    limitations.push(limitation(
+      "gmail_content_limited",
+      `${health.contentLimitedMessages} messages with limited content in the latest Gmail window; their content is unknown.`,
+    ));
   }
   if (durableStateValid && health && health.scopeComplete !== true) {
     limitations.push(limitation("gmail_scope_incomplete", "The latest Gmail query scope was not completely acquired."));
@@ -215,7 +228,7 @@ function validatePolicy(policy) {
 }
 
 function safeHealthState(value) {
-  return ["healthy", "degraded", "unavailable", "unknown"].includes(value) ? value : "unknown";
+  return ["healthy", "healthy_content_limited", "degraded", "unavailable", "unknown"].includes(value) ? value : "unknown";
 }
 
 function safeForwardingState(value) {

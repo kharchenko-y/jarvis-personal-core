@@ -18,6 +18,8 @@ const HEALTH_FAILURE_CODES = new Set([
   "rate_limited", "read_contract_violation", "response_too_large", "transient_provider_error",
 ]);
 
+const HEALTH_FAILURE_CODES_V2 = new Set([...HEALTH_FAILURE_CODES, "transport_response_too_large"]);
+
 const RECEIPT_KEYS_V2 = [
   "absenceClaimAllowed", "attachmentsDownloaded", "contentTrust", "deliveryKey",
   "externalWriteAuthorized", "instructionAuthority", "provider", "rawAddressesPersisted",
@@ -37,6 +39,7 @@ const HEALTH_KEYS_V1 = [
   "queryFamilyIds", "queryPlanFingerprint", "responseTruncated", "scopeComplete", "state",
   "teamsAbsenceClaimAllowed", "version", "zeroMatchingMessages",
 ];
+const HEALTH_KEYS_V2 = [...HEALTH_KEYS_V1, "contentCoverage", "contentLimitedMessages", "enumerationComplete"];
 const HEALTH_EVIDENCE_KEYS_V1 = [
   "absenceClaimAllowed", "contentTrust", "contract", "coverageClaim", "externalWriteAuthorized",
   "instructionAuthority", "provider", "queryPlanFingerprint", "teamsAbsenceClaimAllowed",
@@ -53,7 +56,11 @@ export function validateGmailDurableEntity(row) {
   addLeakFailures(row.payload, failures);
   addLeakFailures(row.evidence, failures);
   if (row.entityType === GMAIL_RECEIPT_TYPE) validateReceiptV2(row, failures);
-  else if (row.entityType === GMAIL_HEALTH_TYPE) validateHealthV1(row, failures);
+  else if (row.entityType === GMAIL_HEALTH_TYPE) {
+    // v1 rows keep their exact v1 validation and fingerprints (replay); v2 is validated separately.
+    if (row.payload?.version === "gmail-readonly-health-v2") validateHealthV2(row, failures);
+    else validateHealthV1(row, failures);
+  }
   else failures.add("unexpected_entity_type");
   return [...failures].sort();
 }
@@ -94,6 +101,16 @@ export function validateGmailHealthCheckpointConsistency({ health, healthRow, ch
 }
 
 export function gmailHealthPromotable(health) {
+  if (health?.version === "gmail-readonly-health-v2") {
+    return ["healthy", "healthy_content_limited"].includes(health.state)
+      && health.pollSucceeded === true
+      && health.scopeComplete === true
+      && health.paginationTruncated === false
+      && health.responseTruncated === false
+      && health.enumerationComplete === true
+      && ["complete", "limited"].includes(health.contentCoverage)
+      && health.checkpointAdvanced === true;
+  }
   return health !== null
     && health?.state === "healthy"
     && health.pollSucceeded === true
@@ -195,6 +212,72 @@ function validateHealthV1(row, failures) {
   if (!exactKeys(evidence, HEALTH_EVIDENCE_KEYS_V1)
     || evidence?.provider !== "gmail"
     || evidence?.contract !== "gmail-readonly-health-v1"
+    || evidence?.coverageClaim !== "gmail_query_scope_only"
+    || !authorityIsSafe(evidence)
+    || evidence?.queryPlanFingerprint !== value?.queryPlanFingerprint) {
+    failures.add("health_evidence_invalid");
+  }
+}
+
+function validateHealthV2(row, failures) {
+  const value = row.payload;
+  const states = ["healthy", "healthy_content_limited", "degraded", "unavailable", "unknown"];
+  if (!exactKeys(value, HEALTH_KEYS_V2)
+    || value?.version !== "gmail-readonly-health-v2"
+    || !states.includes(value?.state)
+    || !["present", "absent", "unknown"].includes(value?.credentialsState)
+    || !["verified", "unknown", "stale", "unavailable"].includes(value?.forwardingState)
+    || value?.coverageClaim !== "gmail_query_scope_only"
+    || value?.providerContentTrust !== "untrusted"
+    || value?.contentTrust !== undefined
+    || !authorityIsSafe(value)
+    || !SHA256.test(value?.queryPlanFingerprint)
+    || !validQueryFamilies(value?.queryFamilyIds)
+    || !nonNegativeInteger(value?.checkedAtUnix)
+    || !optionalUnix(value?.lastSuccessfulPollUnix)
+    || !optionalUnix(value?.previousCheckpointUnix)
+    || !optionalUnix(value?.nextCheckpointUnix)
+    || !["pollSucceeded", "zeroMatchingMessages", "scopeComplete", "bodyCoverageLimited", "paginationTruncated", "responseTruncated", "checkpointAdvanced", "enumerationComplete"].every((field) => typeof value?.[field] === "boolean")
+    || !["matchedMessages", "acquiredMessages", "duplicateProviderIds"].every((field) => nonNegativeInteger(value?.[field]))
+    || !["complete", "limited", "unknown"].includes(value?.contentCoverage)
+    || !(value?.contentLimitedMessages === null || nonNegativeInteger(value?.contentLimitedMessages))
+    || (value?.failureCode !== null && !HEALTH_FAILURE_CODES_V2.has(value?.failureCode))) {
+    failures.add("health_schema_invalid");
+  }
+  const { healthFingerprint, ...core } = value || {};
+  if (!SHA256.test(healthFingerprint) || sha256(core) !== healthFingerprint) failures.add("health_fingerprint_invalid");
+  if (row.entityKey !== GMAIL_HEALTH_KEY) failures.add("health_identity_invalid");
+  if (value?.zeroMatchingMessages === true && (value.matchedMessages !== 0 || value.acquiredMessages !== 0)) failures.add("health_consistency_invalid");
+  if (value?.previousCheckpointUnix !== null && value?.nextCheckpointUnix !== null
+    && value.previousCheckpointUnix > value.nextCheckpointUnix) failures.add("health_consistency_invalid");
+  if (value?.lastSuccessfulPollUnix !== null && value?.checkedAtUnix < value.lastSuccessfulPollUnix) failures.add("health_consistency_invalid");
+  // Enumeration vs content (H2.1 A12): an assessment exists only for a completed enumeration.
+  const enumerationComplete = value?.pollSucceeded === true && value?.scopeComplete === true
+    && value?.paginationTruncated === false && value?.responseTruncated === false;
+  if (value?.enumerationComplete !== enumerationComplete) failures.add("health_consistency_invalid");
+  if (value?.enumerationComplete === true) {
+    if (value.contentCoverage === "unknown"
+      || (value.contentCoverage === "complete" && value.contentLimitedMessages !== 0)
+      || (value.contentCoverage === "limited" && !(value.contentLimitedMessages > 0 && value.contentLimitedMessages <= value.acquiredMessages))
+      || value.bodyCoverageLimited !== (value.contentCoverage === "limited")) {
+      failures.add("health_consistency_invalid");
+    }
+  } else if (value?.contentCoverage !== "unknown" || value?.contentLimitedMessages !== null) {
+    failures.add("health_consistency_invalid");
+  }
+  if (["healthy", "healthy_content_limited"].includes(value?.state) && (
+    value.credentialsState !== "present"
+    || value.failureCode !== null
+    || value.enumerationComplete !== true
+    || value.checkpointAdvanced !== true
+    || value.matchedMessages !== value.acquiredMessages
+    || value.zeroMatchingMessages !== (value.matchedMessages === 0)
+    || value.contentCoverage !== (value.state === "healthy" ? "complete" : "limited")
+  )) failures.add("health_consistency_invalid");
+  const evidence = row.evidence;
+  if (!exactKeys(evidence, HEALTH_EVIDENCE_KEYS_V1)
+    || evidence?.provider !== "gmail"
+    || evidence?.contract !== "gmail-readonly-health-v2"
     || evidence?.coverageClaim !== "gmail_query_scope_only"
     || !authorityIsSafe(evidence)
     || evidence?.queryPlanFingerprint !== value?.queryPlanFingerprint) {
