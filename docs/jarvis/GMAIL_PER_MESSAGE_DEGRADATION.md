@@ -1,7 +1,13 @@
-# Gmail per-message degradation (H2.1) — design proposal
+# Gmail per-message degradation (H2.1) — design proposal, revision 2
 
 Status: **design only**. Changes Gmail World State promotion semantics (dangerous class): needs
 Codex review before implementation, then the owner's yes to put `gmail` back into the SDR-1 grant.
+
+Revision 2 (2026-11-19) answers `CODEX_REVIEW_GMAIL_DEGRADATION_01.REVIEW.md`: the review accepted
+separating enumeration from content and asked for two refinements, the exact enumeration contract
+with the two different size limits kept apart, and the Teams intake checking content coverage
+before recognition. Both are below ("Enumeration contract and the two limits", "Teams intake
+order"), with the P2 notes on health v2 and the MCP answer.
 
 ## Problem
 
@@ -52,12 +58,89 @@ whether the **receipt enumeration** is complete. Two coverages are being conflat
 4. **Promotion uses enumeration coverage.** `gmailHealthPromotable` accepts `healthy` and
    `healthy_content_limited`. The checkpoint advances when enumeration is complete. Receipts for
    content-limited messages are written exactly like other receipts (they never had content).
-5. **Consumers treat limited content as unknown.** Semantic consumers must already require
-   `bodyCoverage === "complete"` (`teams-mail-semantic-intake.js:216` does); a content-limited
-   message yields "content unknown", never "no relevant content". The MCP answer reports
-   `contentLimitedMessages` in Gmail health so the owner can see "N messages too large to read".
+5. **Consumers treat limited content as unknown.** Semantic consumers must check
+   `bodyCoverage === "complete"` **before** recognition (revision 2: the Teams intake checks it too
+   late today, see "Teams intake order"); a content-limited message yields "content unknown", never
+   "no relevant content". The MCP answer reports `contentLimitedMessages` in Gmail health as
+   "N messages with limited content".
 6. **Unchanged:** Gmail absence claims stay disallowed; Teams absence is never claimed from Gmail;
    no raw content becomes durable; query plan, scopes, OAuth scope and limits unchanged.
+
+## Enumeration contract and the two limits (revision 2, review P1-1)
+
+**The checkpoint advances only for a complete enumeration of the current window** with the same
+query plan and account: every page of every query family read; exactly one verified receipt per
+unique message id; `id`/`threadId` of every `get` equal to the `list` entry; `internalDate` valid;
+`matchedMessages === acquiredMessages`; no transport error, no pagination or response truncation.
+A healthy zero describes only that window and those queries. Corrupt identity, a `list`/`get`
+mismatch, an unrecognised transport error or any incomplete enumeration blocks promotion and the
+checkpoint, as today. A successful enumeration never lifts the semantic-completeness limits.
+
+**Two different `response_too_large` sources are kept apart:**
+
+| Layer | Where | Limit | Behaviour |
+| --- | --- | --- | --- |
+| Transport | `gmail-readonly-client.js` (response body read before JSON parsing) | 4 MiB per HTTP response | **Fail closed, unchanged.** The message's identity was never established from that response, so it cannot be enumerated. Any future extra read to recover identity after a transport refusal is a separate change needing its own allowlist and request-bound review. |
+| Content | `gmail-readonly-acquisition.js` content parser (inline MIME bytes, default 256 KiB; MIME depth/parts; attachment metadata; header and combined text length) | per message, on already-parsed JSON | **Degrade** to a content-limited envelope, only after identity is established and matched. |
+
+The two get distinct codes in telemetry and tests (`transport_response_too_large` vs
+`content_limit_exceeded:<reason>`), so a past run's single `response_too_large` code is not taken
+as proof of which layer stopped it.
+
+**Order inside one message:** (1) parse identity strictly (`id`, `threadId`, `internalDate`);
+(2) match it against the `list` entry and check duplicates **before** the content parser runs;
+(3) only then call the content parser. The parser may degrade only for a closed set of reasons it
+raises itself (`mime_depth | mime_parts | inline_bytes | attachment_metadata | header_length |
+text_length`); malformed JSON, malformed MIME, invalid base64 or any other error still fails the
+poll. If the walk over pages stops at a limit, everything not yet verified is `unknown` (the poll
+is not successful, nothing advances).
+
+**Content-limited envelope**, in the format current consumers already accept
+(`teams-mail-semantic-intake.js` `normalizeTransientEnvelope`): `providerMessageId`/`id`,
+`threadId`, `receivedUnix`, `matchedQueryFamilyIds` as for any message; `subject: null`,
+`from: null`, `internetMessageId: null` (normalised to `""`/`""`/`null`); `bodyText: ""`,
+`bodyHtml: null`, `attachmentHints: []`; `bodyCoverage: "content_limit_exceeded"`,
+`contentLimitReason: <one of the closed set>`; the existing read-only authority flags unchanged.
+
+Synthetic tests (in addition to the list below): a foreign id or thread **together with** an
+oversized body → poll fails (identity first); malformed JSON and malformed MIME on an oversized
+message → poll fails; a transport 4 MiB refusal → poll fails, no checkpoint; duplicate ids in
+`list` → poll fails; an error on a late page after earlier content-limited messages → poll fails,
+nothing advances, earlier envelopes are not promoted.
+
+## Teams intake order (revision 2, review P1-2)
+
+Today `teams-mail-semantic-intake.js` recognises a Teams notice before it looks at
+`bodyCoverage`; a content-limited envelope (empty subject, from and body) is therefore discarded
+as `message_not_teams_notice` and counted in `discardedUnrelatedCount` (reproduced by the reviewer
+with the real function). Change: after `normalizeTransientEnvelope` and the exact-id/duplicate
+checks, an envelope whose `bodyCoverage !== "complete"` is **not** passed to recognition:
+- the selected message → `message_body_incomplete` (unknown), before recognition;
+- any other limited envelope → counted in a separate `contentLimitedCount`, never in
+  `discardedUnrelatedCount`.
+No fact, no authoritative absence and no new durable content is derived from it.
+
+Regression with the real intake function: a known synthetic Teams candidate whose headers and body
+were cleared by the content limit → `message_body_incomplete`; an exact duplicate of the selected
+id → still `duplicate_selected_provider_message`; a complete negative sample → still
+`message_not_teams_notice`; counters as above.
+
+## Health v2, replay and the answer (revision 2, review P2)
+
+- v1 rows keep their strict exact-key and fingerprint validation. v2 is validated separately
+  (payload, evidence version, bounds, field relations): `healthy_content_limited` requires a
+  complete enumeration and `0 < contentLimitedMessages ≤ acquiredMessages`; complete content with a
+  successful enumeration requires `contentLimitedMessages = 0`; a failed or incomplete poll cannot
+  claim any content assessment. Switching the writer to v2 does not recompute old fingerprints or
+  rewrite old rows. Tests: v1 → v2, replay, repeated promotion.
+- `contentLimitedMessages` belongs to one completed window. For v1 rows (no counter) and without a
+  valid assessment the answer is `unknown`. A later complete poll with zero does not confirm the
+  content of an earlier limited window. The MCP keeps Gmail `health_only`; durable semantic
+  coverage of accumulated mail would need its own contract for durable gaps.
+- Promotion, verifier, read model and the exact MCP projector change together
+  (`evaluateGmailMorningFreshness` accepts only `healthy` today). Fresh receipts may coexist with
+  limited content. The answer says "N messages with limited content" (the counter includes every
+  reason, not only size). No change to retention, data access, OAuth scope or MCP capabilities.
 
 ## Why advancing the checkpoint is acceptable here
 
