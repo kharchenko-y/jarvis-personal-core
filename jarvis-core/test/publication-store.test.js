@@ -673,3 +673,33 @@ test("#192 rev12: an enable refused under the lock creates no working folders", 
   await assert.rejects(ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 }), { code: "authorization_invalid_full_enable_required" });
   assert.deepEqual(fs.readdirSync(root), ["authorization.json"]);
 });
+
+test("#192 rev13: an expired deadline without a candidate finalizes nothing", async (t) => {
+  const { root } = fixture(t);
+  await publishedOnce(root);
+  const before = await manifestOf(root);
+  const identity = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 30 });
+  await assert.rejects(commitPublicationAttempt(root, identity, {
+    outcome: "completed", sources: { moodle: "verified" }, nowUnix: T0 + 31, deadlineAt: Date.now() - 100,
+  }), { code: "publication_lock_contended" });
+  const after = await manifestOf(root);
+  assert.equal(after.attempt.outcome, "started", "the attempt is not finalized");
+  assert.deepEqual(after.generation, before.generation);
+});
+
+test("#192 rev13: a deadline that expires between the precheck and the commit finalizes nothing", async (t) => {
+  const { root } = fixture(t);
+  const bytes = await publishedOnce(root);
+  const before = await manifestOf(root);
+  const identity = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 30 });
+  const candidate = realCandidate(root, bytes, evidenceAll(T0 + 40));
+  await assert.rejects(commitPublicationAttempt(root, identity, {
+    outcome: "completed", sources: { moodle: "verified" }, candidate, nowUnix: T0 + 31,
+    deadlineAt: Date.now() + 400,
+    testHooks: { afterUnchangedPrecheck: () => new Promise((resolve) => setTimeout(resolve, 600)) },
+  }), { code: "publication_lock_contended" });
+  const after = await manifestOf(root);
+  assert.equal(after.attempt.outcome, "started");
+  assert.deepEqual(after.generation, before.generation, "the published generation is unchanged");
+  assert.equal(fs.existsSync(candidate.stagingPath), false, "the candidate is released");
+});

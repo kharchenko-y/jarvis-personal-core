@@ -629,14 +629,15 @@ export async function commitPublicationAttempt(root, identity, {
       if (observed.generation && observed.generation.fileSha256 === candidate.fileSha256) {
         if (testHooks?.afterUnchangedPrecheck) await testHooks.afterUnchangedPrecheck();
         try {
-          verifyPinnedGeneration(root, observed.generation, { deadlineAt: Date.now() + 10_000 });
+          // The caller's absolute deadline stays the upper bound of every phase.
+          verifyPinnedGeneration(root, observed.generation, { deadlineAt: Math.min(deadlineAt, Date.now() + 10_000) });
           verifiedCurrent = observed;
         } catch {
           verifiedCurrent = null;
         }
       }
     }
-    return await withPublicationLock(root, { deadlineAt: Date.now() + waitMs, waitMs }, () => {
+    return await withPublicationLock(root, { deadlineAt, waitMs }, () => {
       const { authorization, manifest } = readPublicationPair(root);
       const attempt = manifest.attempt;
       if (!identity || authorization.epoch !== identity.epoch || authorization.installationId !== identity.installationId

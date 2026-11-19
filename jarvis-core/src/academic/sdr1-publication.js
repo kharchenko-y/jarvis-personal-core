@@ -18,6 +18,7 @@ import {
 } from "../publication/publication-store.js";
 
 const SAFE_CODE = /^[a-z0-9][a-z0-9_.-]{0,95}$/;
+const COMMIT_DEADLINE_MS = 15_000;
 
 function safeCode(error, fallback) {
   const code = error?.code;
@@ -80,7 +81,10 @@ export function createSdr1Publisher({
       }
       try {
         const committed = await commitPublicationAttempt(root, identity, {
-          outcome, sources: results, failureScopes, candidate, nowUnix, waitMs: lockWaitMs, faults,
+          // Absolute bound of the whole commit (precheck, file verification, commit hold); each lock
+          // wait stays bounded by lockWaitMs.
+          outcome, sources: results, failureScopes, candidate, nowUnix, waitMs: lockWaitMs,
+          deadlineAt: Date.now() + COMMIT_DEADLINE_MS, faults,
         });
         const status = candidateCode !== null ? statusForCode(candidateCode)
           : committed.publication === "published" ? "published"
