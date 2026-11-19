@@ -451,7 +451,6 @@ export async function ownerEnablePublication(root, {
   } catch (error) {
     fail(typeof error?.code === "string" && error.code.startsWith("publication_") ? error.code : "publication_root_invalid");
   }
-  initRoot(root);
   return withPublicationLock(root, { deadlineAt: Date.now() + waitMs, waitMs }, () => {
     const p = publicationPaths(root);
     let previous = null;
@@ -474,6 +473,7 @@ export async function ownerEnablePublication(root, {
     } else {
       fail("authorization_invalid_full_enable_required");
     }
+    initRoot(root); // working folders only after every check passed, under the lock
     return writeNewEpoch(p, { installationId, epoch, binding: validBinding, nowUnix, faults });
   });
 }
@@ -602,7 +602,7 @@ function removeQuietly(file) {
  */
 export async function commitPublicationAttempt(root, identity, {
   outcome, sources, failureScopes = {}, candidate = null, nowUnix = nowUnixDefault(), faults = null,
-  waitMs = 2_000, deadlineAt = Date.now() + waitMs,
+  waitMs = 2_000, deadlineAt = Date.now() + waitMs, testHooks = null,
 } = {}) {
   const releaseCandidate = () => {
     if (!candidate) return;
@@ -615,7 +615,28 @@ export async function commitPublicationAttempt(root, identity, {
   }
   const p = publicationPaths(root);
   try {
-    return await withPublicationLock(root, { deadlineAt, waitMs }, () => {
+    // Two-phase `unchanged` (revision 12): the full SHA-256 of the current final file never runs
+    // under the shared lock. Phase A reads the pair in a short hold; phase B verifies the file
+    // outside the lock; phase C (the commit hold) accepts `unchanged` only for exactly the same
+    // installation, epoch and generation (name + SHA-256 + size) that phase B verified. Names are
+    // never reused, so a generation that is still current in phase C was never deleted between.
+    let verifiedCurrent = null;
+    if (candidate) {
+      const observed = await withPublicationLock(root, { deadlineAt, waitMs }, () => {
+        const { authorization, manifest } = readPublicationPair(root);
+        return { installationId: authorization.installationId, epoch: authorization.epoch, generation: manifest.generation };
+      });
+      if (observed.generation && observed.generation.fileSha256 === candidate.fileSha256) {
+        if (testHooks?.afterUnchangedPrecheck) await testHooks.afterUnchangedPrecheck();
+        try {
+          verifyPinnedGeneration(root, observed.generation, { deadlineAt: Date.now() + 10_000 });
+          verifiedCurrent = observed;
+        } catch {
+          verifiedCurrent = null;
+        }
+      }
+    }
+    return await withPublicationLock(root, { deadlineAt: Date.now() + waitMs, waitMs }, () => {
       const { authorization, manifest } = readPublicationPair(root);
       const attempt = manifest.attempt;
       if (!identity || authorization.epoch !== identity.epoch || authorization.installationId !== identity.installationId
@@ -626,17 +647,16 @@ export async function commitPublicationAttempt(root, identity, {
       const next = structuredClone(manifest);
       let publication = "not_attempted";
       if (candidate) {
-        // `unchanged` only when the current final file itself is present and verified (plain
-        // regular file, size, no sidecars, SHA-256); otherwise the verified candidate replaces it.
-        let currentVerified = false;
-        if (next.generation && next.generation.fileSha256 === candidate.fileSha256) {
-          try {
-            verifyPinnedGeneration(root, next.generation, { deadlineAt: Date.now() + 10_000 });
-            currentVerified = true;
-          } catch {
-            currentVerified = false;
-          }
-        }
+        // `unchanged` only for the very generation verified outside the lock (phase B), in the same
+        // installation and epoch; any change in between publishes the verified candidate instead.
+        const g = next.generation;
+        const currentVerified = verifiedCurrent !== null && g !== null
+          && verifiedCurrent.installationId === authorization.installationId
+          && verifiedCurrent.epoch === authorization.epoch
+          && verifiedCurrent.generation.name === g.name
+          && verifiedCurrent.generation.fileSha256 === g.fileSha256
+          && verifiedCurrent.generation.sizeBytes === g.sizeBytes
+          && g.fileSha256 === candidate.fileSha256;
         if (currentVerified) {
           removeQuietly(candidate.stagingPath);
           publication = "unchanged";

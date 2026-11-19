@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — revision 11 (activation package)
+# Published generation contract (H1.2) — revision 12 (activation package)
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -837,14 +837,20 @@ the target laptop. No owner CLI for enable/reset/revoke is part of this package;
   current binding inside the same lock hold that writes the new epoch (authorization first, then
   manifest). A concurrent revoke can never be undone; a completed binding change is kept. `enable`
   stays the separate enabling authority.
-- **`unchanged` needs the real final file.** When the candidate's SHA-256 equals the manifest's,
-  the current generation file is verified under the lock (plain regular file, recorded size, no
-  sidecars, SHA-256; at most 64 MiB). Only then is the attempt `unchanged` and the candidate's
-  evidence used; otherwise the verified candidate is published as a new generation.
+- **`unchanged` needs the real final file, verified outside the lock (revision 12).** Hashing
+  never runs under the shared lock (consistent with the reader's 500 ms lock wait). Phase A reads
+  the pair in a short hold; if the candidate's SHA-256 equals the current generation's, phase B
+  verifies that file outside the lock (plain regular file, recorded size, no sidecars, SHA-256,
+  at most 64 MiB). Phase C, the commit hold, accepts `unchanged` only for exactly the verified
+  installation, epoch and generation (name, SHA-256, size); generation names are never reused, so
+  a generation still current in phase C was never deleted in between. Any change (reset, revoke,
+  another generation) refuses the commit or publishes the verified candidate as a new generation.
+  Readers and owner operations are admitted while phase B runs.
 - **Owner receipts.** `enable`/`reset`/`revoke` return the receipt produced inside the critical
   section that applied the change (`action`, `state`, `epoch`, `bindingSetId`, `changedAtUnix`);
   `status` is a separate, pure read (no temp housekeeping under its hold). `enable` checks the
-  canonical plain root chain before creating any directory. `clear-staging` reports `complete`
+  canonical plain root chain first and creates the working folders only after every check passed,
+  under the lock. `clear-staging` reports `complete`
   and fails on an unreadable staging directory. Reservations are read through a handle, at most
   256 bytes, exact `{ "bytes": n }`. The task registration accepts only `[A-Za-z0-9 ._-]` path
   components below a drive (never a drive root) and refuses a junction anywhere in the chain.

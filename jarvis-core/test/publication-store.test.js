@@ -580,3 +580,96 @@ test("#192 P1: unchanged is confirmed only for a present, verified final file", 
   assert.equal(corrupt.publication, "published");
   assert.notEqual((await manifestOf(root)).generation.name, manifest.generation.name);
 });
+
+// ------------------------------------------------------------------ revision 12: verification outside the lock
+
+async function publishedOnce(root, binding = BINDING) {
+  await ownerEnablePublication(root, { binding, nowUnix: T0 });
+  const bytes = randomBytes(512);
+  await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: realCandidate(root, bytes, evidenceAll(T0 + 20)) });
+  return bytes;
+}
+
+function gate() {
+  let open;
+  const opened = new Promise((resolve) => { open = resolve; });
+  let reached;
+  const reachedPromise = new Promise((resolve) => { reached = resolve; });
+  return { hook: async () => { reached(); await opened; }, open, reached: reachedPromise };
+}
+
+test("#192 rev12: while the final-file check is delayed, the lock stays free for a reader and the owner", async (t) => {
+  const { root } = fixture(t);
+  const bytes = await publishedOnce(root);
+  const g = gate();
+  const identity = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 30 });
+  const committing = commitPublicationAttempt(root, identity, {
+    outcome: "completed", sources: { moodle: "verified" }, candidate: realCandidate(root, bytes, evidenceAll(T0 + 40)),
+    nowUnix: T0 + 31, testHooks: { afterUnchangedPrecheck: g.hook },
+  });
+  await g.reached;
+  const sid = newServerInstanceId();
+  const started = Date.now();
+  const admitted = await admitPublishedRead({ root, deadlineAt: Date.now() + 2_000, readerBindingSetId: null, sid, rid: "1" });
+  assert.ok(Date.now() - started < 1_000, "a reader is admitted while the publisher verifies outside the lock");
+  assert.ok(admitted.generation);
+  assert.equal(releaseOwnPin(root, sid, "1"), true);
+  g.open();
+  const result = await committing;
+  assert.equal(result.publication, "unchanged", "nothing changed in between: the verified generation is confirmed");
+});
+
+test("#192 rev12: an epoch change during the delayed check refuses the commit; no unchanged by old evidence", async (t) => {
+  const { root } = fixture(t);
+  const bytes = await publishedOnce(root);
+  const g = gate();
+  const identity = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 30 });
+  const committing = commitPublicationAttempt(root, identity, {
+    outcome: "completed", sources: { moodle: "verified" }, candidate: realCandidate(root, bytes, evidenceAll(T0 + 40)),
+    nowUnix: T0 + 31, testHooks: { afterUnchangedPrecheck: g.hook },
+  });
+  await g.reached;
+  const started = Date.now();
+  await ownerResetPublication(root, { nowUnix: T0 + 32 });
+  assert.ok(Date.now() - started < 1_000, "the owner is not blocked by the verification");
+  g.open();
+  await assert.rejects(committing, { code: "attempt_finish_rejected" });
+  const manifest = await manifestOf(root);
+  assert.equal(manifest.generation, null);
+  assert.equal(manifest.sourceState.moodle.restriction.reason, "publication_reset");
+  assert.deepEqual(fs.readdirSync(publicationPaths(root).staging).filter((name) => name.endsWith(".sqlite")), []);
+});
+
+test("#192 rev12: a generation change during the delayed check publishes the candidate instead of unchanged", async (t) => {
+  const { root } = fixture(t);
+  const bytes = await publishedOnce(root);
+  const g = gate();
+  const identity = await startPublicationAttempt(root, { boundSources: ["moodle"], nowUnix: T0 + 30 });
+  const committing = commitPublicationAttempt(root, identity, {
+    outcome: "completed", sources: { moodle: "verified" }, candidate: realCandidate(root, bytes, evidenceAll(T0 + 40)),
+    nowUnix: T0 + 31, testHooks: { afterUnchangedPrecheck: g.hook },
+  });
+  await g.reached;
+  // another writer (synthetic) replaces the current generation with a different name, same bytes
+  const p = publicationPaths(root);
+  const replaced = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => {
+    const manifest = JSON.parse(fs.readFileSync(p.manifest, "utf8"));
+    const name = `gen-${T0 + 25}-abcdef01.sqlite`;
+    fs.copyFileSync(path.join(p.generations, manifest.generation.name), path.join(p.generations, name));
+    manifest.generation = { ...manifest.generation, name };
+    fs.writeFileSync(p.manifest, JSON.stringify(manifest));
+    return name;
+  });
+  g.open();
+  const result = await committing;
+  assert.equal(result.publication, "published", "the old verification does not confirm a different generation");
+  const after = await manifestOf(root);
+  assert.notEqual(after.generation.name, replaced);
+});
+
+test("#192 rev12: an enable refused under the lock creates no working folders", async (t) => {
+  const { root } = fixture(t);
+  fs.writeFileSync(path.join(root, "authorization.json"), "{corrupt");
+  await assert.rejects(ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 }), { code: "authorization_invalid_full_enable_required" });
+  assert.deepEqual(fs.readdirSync(root), ["authorization.json"]);
+});
