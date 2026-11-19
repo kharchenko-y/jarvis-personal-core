@@ -19,12 +19,15 @@
 #   -TestHolderHoldSeconds <n> how long the Node holder keeps the pipe (default 15)
 #   -TestHolderWaitSeconds <n> how long to wait for the holder to exit (default 25); a wait shorter
 #                              than the hold exercises the kill-and-confirm path
+#   -TestLeaveExtraFile        put one unexpected file into the temporary directory before cleanup
+#                              (exercises: directory kept, cleanup=failed, admitted=false)
 param(
   [Parameter(Mandatory = $true)][string]$NodeExe,
   [switch]$IncludeRaw,
   [string]$TestTempBase = "",
   [ValidateRange(1, 120)][int]$TestHolderHoldSeconds = 15,
-  [ValidateRange(1, 120)][int]$TestHolderWaitSeconds = 25
+  [ValidateRange(1, 120)][int]$TestHolderWaitSeconds = 25,
+  [switch]$TestLeaveExtraFile
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 3
@@ -185,12 +188,16 @@ setTimeout(async () => { await lock.release(); process.exit(0); }, Number(holdMs
 
 # Cleanup: only this run's own known files and then the (now empty) directory it created.
 $cleanup = "not_created"
+if ($createdByThisRun -and $TestLeaveExtraFile) {
+  Set-Content -LiteralPath (Join-Path $tempRoot "unexpected.txt") -Value "synthetic" -Encoding ASCII
+}
 if ($createdByThisRun) {
   if ($holderExit -eq "not_confirmed" -or $holderExit -eq "running") {
     $cleanup = "held_holder_not_confirmed"
   } else {
     foreach ($file in $ownFiles) { if (Test-Path -LiteralPath $file) { try { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } catch {} } }
-    try { Remove-Item -LiteralPath $tempRoot -Force -ErrorAction Stop } catch {}
+    # Non-recursive delete: an unexpected entry keeps the directory (no prompt, no recursion).
+    try { [System.IO.Directory]::Delete($tempRoot, $false) } catch {}
     $cleanup = $(if (Test-Path -LiteralPath $tempRoot) { "failed" } else { "verified" })
   }
 }
