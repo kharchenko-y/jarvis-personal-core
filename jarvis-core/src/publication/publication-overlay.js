@@ -1,4 +1,5 @@
-// Downgrade-only overlay of the publication restrictions onto an academic-refresh wire object (v2).
+// Downgrade-only overlay of the publication restrictions onto an academic-refresh wire object (v3;
+// the published path emits only wire v3).
 // It never improves anything: fresh_verified may become stale_verified, a "fresh" freshness state
 // may become "stale"; expired / unknown / uninitialized / incomplete states, timestamps and ages are
 // kept as they are. A restricted source always carries a limitation code and a warning, so neither
@@ -21,9 +22,12 @@ export function publicationLimitationCode(view) {
   return null;
 }
 
-export function applyPublicationOverlayV2(publicObject, sourceView) {
+export function applyPublicationOverlayV3(publicObject, sourceView) {
   if (!publicObject || publicObject.kind !== "academic_refresh" || publicObject.academicRefresh?.outcome !== "success") {
     return publicObject;
+  }
+  if (publicObject.version !== "academic-refresh-mcp-wire-v3" || !publicObject.gmailContentAssessment) {
+    throw new TypeError("The publication overlay accepts only a successful wire v3 object");
   }
   const next = structuredClone(publicObject);
   const refresh = next.academicRefresh;
@@ -41,6 +45,11 @@ export function applyPublicationOverlayV2(publicObject, sourceView) {
       && !refresh.warnings.some((warning) => warning.sourceId === record.sourceId && warning.code === code)) {
       refresh.warnings.push({ sourceId: record.sourceId, code });
     }
+  }
+  // A restricted Gmail source never keeps a confident content assessment (wire v3).
+  if (next.gmailContentAssessment.assessment !== "not_applicable" && publicationLimitationCode(sourceView?.gmail) !== null) {
+    next.gmailContentAssessment.assessment = "unknown";
+    next.gmailContentAssessment.limitedMessages = null;
   }
   // Coverage is recomputed with the core's own rule, so it can only get narrower.
   const sources = refresh.sources;

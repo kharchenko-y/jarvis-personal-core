@@ -152,6 +152,7 @@ function safeErrorMessage(error) {
   if (error?.code === "rate_limited") return "Gmail read-only provider rate limit was reached";
   if (error?.code === "network_error") return "Gmail read-only provider could not be reached";
   if (error?.code === "response_too_large") return "Gmail read-only bounded response limit was reached";
+  if (error?.code === "transport_response_too_large") return "A Gmail read-only response exceeded the transport limit";
   if (error?.code === "pagination_limit_reached") return "Gmail read-only pagination limit was reached";
   if (error?.code === "gmail_receipt_limit_reached") return "Gmail durable receipt bound was reached";
   if (error?.code === "gmail_receipt_identity_conflict") return "Gmail durable delivery identity conflict requires review";

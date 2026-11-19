@@ -1,6 +1,6 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
-import { executeAcademicRefreshRuntimeV2, executePublishedAcademicRefreshV2 } from "./academic-refresh-runtime.js";
-import { buildAdapterFailureWireObjectV2, buildRuntimeBoundary } from "./academic-refresh-contract.js";
+import { executeAcademicRefreshRuntimeV3, executePublishedAcademicRefreshV3 } from "./academic-refresh-runtime.js";
+import { buildAdapterFailureWireObjectV3, buildRuntimeBoundary } from "./academic-refresh-contract.js";
 
 export function runAcademicRefreshWorker(data = workerData) {
   const config = data?.config;
@@ -8,7 +8,7 @@ export function runAcademicRefreshWorker(data = workerData) {
   if (!config || !Number.isSafeInteger(nowUnix) || nowUnix < 0) {
     return transportFailure(config);
   }
-  return executeAcademicRefreshRuntimeV2({
+  return executeAcademicRefreshRuntimeV3({
     config,
     nowUnix,
     testLifecycleControl: data?.testLifecycleControl ?? null,
@@ -28,7 +28,7 @@ export async function runPublishedAcademicRefreshWorker(data, post) {
   // Loaded only in published mode: the default live path keeps its exact module graph.
   const store = await import("../publication/publication-store.js");
   const overlay = await import("../publication/publication-overlay.js");
-  return executePublishedAcademicRefreshV2({
+  return executePublishedAcademicRefreshV3({
     config,
     nowUnix,
     published,
@@ -39,13 +39,13 @@ export async function runPublishedAcademicRefreshWorker(data, post) {
       verifyPinnedGeneration: store.verifyPinnedGeneration,
       releaseOwnPin: store.releaseOwnPin,
       publicationSourceView: store.publicationSourceView,
-      applyPublicationOverlayV2: overlay.applyPublicationOverlayV2,
+      applyPublicationOverlayV3: overlay.applyPublicationOverlayV3,
     },
   });
 }
 
 function transportFailure(config) {
-  return buildAdapterFailureWireObjectV2({
+  return buildAdapterFailureWireObjectV3({
     runtimeBoundary: buildRuntimeBoundary(config || {
       storeRole: "test", calendarMode: "disabled", gmailMode: "disabled",
     }),

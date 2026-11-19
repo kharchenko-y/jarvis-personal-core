@@ -7,6 +7,7 @@ import {
   normalizeGmailDeliveryReceipt,
 } from "../src/academic/gmail-readonly-receipts.js";
 import { buildLocalMorningShadowReadModel } from "../src/academic/morning-shadow-read-model.js";
+import { buildAcademicRefreshV2 } from "../src/academic/academic-refresh.js";
 
 const nowUnix = 2_000_000_000;
 const freshIso = new Date((nowUnix - 60) * 1000).toISOString();
@@ -14,7 +15,7 @@ const gmailRunId = "gmail-run-1";
 const gmailQueryPlanFingerprint = "a".repeat(64);
 const gmailQueryContractFingerprint = "c".repeat(64);
 
-function gmailFixture() {
+function gmailFixture({ contentLimited = 0 } = {}) {
   const checkpointUnix = nowUnix - 60;
   const bootstrapStart = checkpointUnix - 7 * 86_400;
   const health = buildGmailAcquisitionHeartbeat({
@@ -28,7 +29,9 @@ function gmailFixture() {
       zeroMatchingMessages: false,
       paginationTruncated: false,
       responseTruncated: false,
-      bodyCoverageLimited: false,
+      bodyCoverageLimited: contentLimited > 0,
+      contentLimitedMessages: contentLimited,
+      contentCoverage: contentLimited > 0 ? "limited" : "complete",
       pollStartedUnix: checkpointUnix,
       previousCheckpointUnix: checkpointUnix - 86_400,
       nextCheckpointUnix: checkpointUnix,
@@ -48,7 +51,7 @@ function gmailFixture() {
       payload: health,
       evidence: {
         provider: "gmail",
-        contract: "gmail-readonly-health-v1",
+        contract: health.version,
         queryPlanFingerprint: health.queryPlanFingerprint,
         coverageClaim: "gmail_query_scope_only",
         contentTrust: "untrusted",
@@ -122,7 +125,7 @@ function durableGmailRow({ entityType, entityKey, payload, evidence }) {
   };
 }
 
-function storeFixture() {
+function storeFixture({ gmailContentLimited = 0 } = {}) {
   const academicPayloads = {
     academic_course: [{ id: 1, name: "Course", endUnix: null }],
     academic_assignment: [{ id: 10, courseId: 1, courseName: "Course", name: "Task", dueUnix: nowUnix + 86_400 }],
@@ -198,7 +201,7 @@ function storeFixture() {
     startDate: null,
     endDateExclusive: null,
   }];
-  const gmail = gmailFixture();
+  const gmail = gmailFixture({ contentLimited: gmailContentLimited });
 
   return {
     getProjectionScope({ sourceType }) {
@@ -325,4 +328,170 @@ test("optional sources may be omitted without fabricating empty verified state",
   assert.equal(model.morning.sourceHealth.gmail.status, "not_connected");
   assert.equal(model.morning.summary.actionRequired, 1);
   assert.equal(model.morning.summary.crossSourceConflicts, null);
+});
+
+test("H2.1: limited Gmail content reaches the academic-refresh projection only as a limitation", () => {
+  const model = buildLocalMorningShadowReadModel({
+    store: storeFixture({ gmailContentLimited: 1 }),
+    moodleAccount: "emokymai.vu.lt",
+    gmailAccount: "default",
+    calendarAccount: null,
+    manualAccount: null,
+    nowUnix,
+  });
+  assert.equal(model.gmail.durableStateValid, true, JSON.stringify(model.gmail.contractFailureCodes));
+  assert.equal(model.gmail.healthState, "healthy_content_limited");
+  assert.equal(model.gmail.freshness.state, "fresh");
+  const refresh = buildAcademicRefreshV2({ morningShadowReadModel: model });
+  assert.equal(refresh.outcome, "success");
+  const gmail = refresh.sources.find((source) => source.sourceId === "gmail");
+  assert.ok(gmail.limitations.includes("gmail_content_limited"), JSON.stringify(gmail.limitations));
+  assert.equal(gmail.absenceClaimAllowed, false);
+  assert.notEqual(refresh.coverage.state, "complete");
+  assert.equal(refresh.coverage.globalAbsenceClaimAllowed, false);
+});
+
+test("H2.1 wire v3: the standard MCP projector carries limited/N, complete/0 and unknown/null; wire v2 keeps its form", async () => {
+  const { gmailContentAssessment } = await import("../src/mcp/academic-refresh-runtime.js");
+  const contract = await import("../src/mcp/academic-refresh-contract.js");
+  const config = { storeRole: "test", calendarMode: "disabled", gmailMode: "bound" };
+  const runtimeBoundary = () => contract.buildRuntimeBoundary(config, { representations: { moodle: "represented", calendar: "disabled", gmail: "represented" } });
+  const build = (model) => {
+    const academicRefresh = buildAcademicRefreshV2({ morningShadowReadModel: model });
+    const wire = contract.buildAcademicWireObjectV3({ academicRefresh, runtimeBoundary: runtimeBoundary(), gmailContentAssessment: gmailContentAssessment(model, config) });
+    return contract.toolResultFromPublicObjectV3(wire);
+  };
+  const shape = (tool) => [tool.structuredContent.gmailContentAssessment.assessment, tool.structuredContent.gmailContentAssessment.limitedMessages];
+  const args = (n) => ({ store: storeFixture({ gmailContentLimited: n }), moodleAccount: "emokymai.vu.lt", gmailAccount: "default", calendarAccount: null, manualAccount: null, nowUnix });
+
+  const limited = build(buildLocalMorningShadowReadModel(args(2)));
+  assert.deepEqual(shape(limited), ["limited", 2]);
+  assert.deepEqual(JSON.parse(limited.content[0].text).gmailContentAssessment, limited.structuredContent.gmailContentAssessment);
+  assert.equal(limited.structuredContent.gmailContentAssessment.absenceClaimAllowed, false);
+  assert.equal(limited.structuredContent.gmailContentAssessment.mode, "health_only");
+
+  assert.deepEqual(shape(build(buildLocalMorningShadowReadModel(args(0)))), ["complete", 0]);
+
+  // an expired window and a v1 row never become a fresher or more confident claim
+  const base = buildLocalMorningShadowReadModel(args(2));
+  const expired = { ...base, gmail: { ...base.gmail, freshness: { ...base.gmail.freshness, state: "expired" } } };
+  assert.deepEqual(shape(build(expired)), ["unknown", null]);
+  const v1 = { ...base, gmail: { ...base.gmail, contentCoverage: "unknown", contentLimitedMessages: null } };
+  assert.deepEqual(shape(build(v1)), ["unknown", null]);
+  assert.equal(gmailContentAssessment(base, { gmailMode: "disabled" }).assessment, "not_applicable");
+
+  // the old wire v2 form is unchanged and strict
+  const academicRefresh = buildAcademicRefreshV2({ morningShadowReadModel: base });
+  const v2 = contract.buildAcademicWireObjectV2({ academicRefresh, runtimeBoundary: runtimeBoundary() });
+  assert.equal(v2.version, "academic-refresh-mcp-wire-v2");
+  assert.equal(Object.hasOwn(v2, "gmailContentAssessment"), false);
+  assert.throws(() => contract.validatePublicWireObjectV2({ ...v2, gmailContentAssessment: limited.structuredContent.gmailContentAssessment }));
+  // v3 rejects inconsistent assessments
+  for (const bad of [["limited", 0], ["complete", 1], ["unknown", 0], ["limited", null]]) {
+    assert.throws(() => contract.gmailContentAssessmentOf(bad[0], bad[1]), JSON.stringify(bad));
+  }
+});
+
+// ------------------------------------------------------------------ #193 review 03
+
+async function runtimeV3({ gmailMode = "bound", gmailContentLimited = 2, mutateModel = (model) => model, buildCore = null } = {}) {
+  const runtime = await import("../src/mcp/academic-refresh-runtime.js");
+  const contract = await import("../src/mcp/academic-refresh-contract.js");
+  const config = {
+    dbPath: "synthetic-not-opened.sqlite", storeRole: "test", moodleAccount: "emokymai.vu.lt",
+    calendarMode: "disabled", calendarAccount: null, gmailMode, gmailAccount: gmailMode === "bound" ? "default" : null,
+  };
+  const wire = runtime.executeAcademicRefreshRuntimeV3({
+    config,
+    nowUnix,
+    dependencies: {
+      openReadOnlyStore: () => ({ close() {} }),
+      buildBoundedLocalMorningShadowReadModel: (args) => mutateModel(buildLocalMorningShadowReadModel({
+        store: storeFixture({ gmailContentLimited }), moodleAccount: args.moodleAccount, gmailAccount: args.gmailAccount,
+        calendarAccount: null, manualAccount: null, nowUnix,
+      })),
+      ...(buildCore ? { buildAcademicRefreshV2: buildCore } : {}),
+    },
+  });
+  return { wire, tool: contract.toolResultFromPublicObjectV3(wire), contract };
+}
+
+test("#193 r3 P1: a snapshot the core rejects carries no Gmail assessment, even with a fresh local limited/2", async () => {
+  const control = await runtimeV3();
+  assert.equal(control.tool.isError, false);
+  assert.equal(control.tool.structuredContent.academicRefresh.outcome, "success");
+  assert.deepEqual([control.wire.gmailContentAssessment.assessment, control.wire.gmailContentAssessment.limitedMessages], ["limited", 2]);
+
+  const skewed = (model) => ({ ...model, morning: { ...model.morning, generatedAtUnix: model.generatedAtUnix - 1 } });
+  const { wire, tool, contract } = await runtimeV3({ mutateModel: skewed });
+  assert.equal(tool.isError, true);
+  assert.equal(wire.version, "academic-refresh-mcp-wire-v3");
+  assert.equal(wire.kind, "academic_refresh");
+  assert.deepEqual(wire.academicRefresh, { version: "academic-refresh-v2", outcome: "failed", failure: { code: "inconsistent_snapshot" } });
+  assert.equal(Object.hasOwn(wire, "gmailContentAssessment"), false);
+  assert.equal(Object.hasOwn(tool.structuredContent, "gmailContentAssessment"), false);
+  assert.ok(!tool.content[0].text.includes("gmailContentAssessment"));
+  assert.deepEqual(Object.keys(wire), ["version", "kind", "contentBoundary", "runtimeBoundary", "academicRefresh"]);
+
+  // the final strict validator refuses the block on a core failure and on an adapter failure
+  const limited2 = control.wire.gmailContentAssessment;
+  assert.throws(() => contract.validatePublicWireObjectV3({ ...wire, gmailContentAssessment: limited2 }));
+  assert.throws(() => contract.toolResultFromPublicObjectV3({ ...wire, gmailContentAssessment: limited2 }));
+  assert.throws(() => contract.wireV3FromV2({ ...wire, version: "academic-refresh-mcp-wire-v2" }, limited2));
+  const failure = contract.buildAdapterFailureWireObjectV3({
+    runtimeBoundary: control.wire.runtimeBoundary, stage: "database", code: "database_unavailable", domainCode: null,
+  });
+  assert.equal(Object.hasOwn(failure, "gmailContentAssessment"), false);
+  assert.throws(() => contract.validatePublicWireObjectV3({ ...failure, gmailContentAssessment: limited2 }));
+  // a successful object always carries it
+  const { gmailContentAssessment, ...withoutBlock } = control.wire;
+  assert.ok(gmailContentAssessment);
+  assert.throws(() => contract.validatePublicWireObjectV3(withoutBlock));
+});
+
+test("#193 r3 P1: the assessment must agree with the Gmail binding and the public Gmail source", async () => {
+  // disabled Gmail: not_applicable/null end to end, and nothing else is admitted
+  const disabled = await runtimeV3({ gmailMode: "disabled" });
+  assert.equal(disabled.tool.structuredContent.academicRefresh.outcome, "success");
+  assert.deepEqual(disabled.wire.gmailContentAssessment, {
+    sourceId: "gmail", mode: "health_only", window: "latest_completed_enumeration", assessment: "not_applicable",
+    limitedMessages: null, semanticCoverage: "not_proven", absenceClaimAllowed: false,
+  });
+  const { contract } = disabled;
+  const of = (assessment, count) => contract.gmailContentAssessmentOf(assessment, count);
+  for (const [assessment, count] of [["limited", 2], ["complete", 0], ["unknown", null]]) {
+    assert.throws(() => contract.validatePublicWireObjectV3({ ...disabled.wire, gmailContentAssessment: of(assessment, count) }),
+      `disabled + ${assessment}`);
+  }
+
+  // bound Gmail: never not_applicable; complete/limited only on a represented, fresh_verified, fresh source whose
+  // limitation codes agree; unknown/null is always admissible
+  const bound = await runtimeV3();
+  assert.throws(() => contract.validatePublicWireObjectV3({ ...bound.wire, gmailContentAssessment: of("not_applicable", null) }));
+  assert.throws(() => contract.validatePublicWireObjectV3({ ...bound.wire, gmailContentAssessment: of("complete", 0) }),
+    "the source carries gmail_content_limited");
+  assert.ok(contract.validatePublicWireObjectV3({ ...bound.wire, gmailContentAssessment: of("unknown", null) }));
+  const complete = await runtimeV3({ gmailContentLimited: 0 });
+  assert.deepEqual([complete.wire.gmailContentAssessment.assessment, complete.wire.gmailContentAssessment.limitedMessages], ["complete", 0]);
+  assert.throws(() => contract.validatePublicWireObjectV3({ ...complete.wire, gmailContentAssessment: of("limited", 2) }),
+    "the source carries no gmail_content_limited");
+  const stale = structuredClone(bound.wire);
+  const gmail = stale.academicRefresh.sources.find((source) => source.sourceId === "gmail");
+  gmail.status = "stale_verified";
+  gmail.freshnessState = "stale";
+  assert.throws(() => contract.validatePublicWireObjectV3(stale), "a stale public Gmail source cannot carry limited/2");
+  assert.ok(contract.validatePublicWireObjectV3({ ...stale, gmailContentAssessment: of("unknown", null) }));
+
+  // the runtime never emits an inadmissible block: a core result whose Gmail source is not fresh_verified while the
+  // local read model is fresh downgrades the assessment to unknown/null instead of failing or claiming more
+  const staleCore = (input) => {
+    const core = structuredClone(buildAcademicRefreshV2(input));
+    const record = core.sources.find((source) => source.sourceId === "gmail");
+    record.status = "stale_verified";
+    record.freshnessState = "stale";
+    return core;
+  };
+  const downgraded = await runtimeV3({ buildCore: staleCore });
+  assert.equal(downgraded.tool.isError, false);
+  assert.deepEqual([downgraded.wire.gmailContentAssessment.assessment, downgraded.wire.gmailContentAssessment.limitedMessages], ["unknown", null]);
 });

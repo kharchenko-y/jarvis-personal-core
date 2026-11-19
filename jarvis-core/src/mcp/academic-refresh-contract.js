@@ -1063,3 +1063,130 @@ function deepFreeze(root) {
   }
   return root;
 }
+
+// ---------------------------------------------------------------- wire v3 (H2.1)
+// v3 = v2 unchanged + one bounded `gmailContentAssessment` block on successful core results only: the content
+// assessment of the latest completed Gmail enumeration window. v2 stays available unchanged.
+export const ACADEMIC_REFRESH_MCP_ADAPTER_V3_VERSION = "academic-refresh-mcp-adapter-v3";
+export const ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION = "academic-refresh-mcp-wire-v3";
+const GMAIL_ASSESSMENTS = new Set(["complete", "limited", "unknown", "not_applicable"]);
+
+export function projectGmailContentAssessment(value) {
+  const root = plain(value);
+  exactKeys(root, ["sourceId", "mode", "window", "assessment", "limitedMessages", "semanticCoverage", "absenceClaimAllowed"]);
+  if (root.sourceId !== "gmail" || root.mode !== "health_only" || root.window !== "latest_completed_enumeration"
+    || !GMAIL_ASSESSMENTS.has(root.assessment) || root.semanticCoverage !== "not_proven" || root.absenceClaimAllowed !== false) bad();
+  const count = root.limitedMessages;
+  if (root.assessment === "complete" ? count !== 0
+    : root.assessment === "limited" ? !(Number.isSafeInteger(count) && count >= 1 && count <= 10_000)
+      : count !== null) bad();
+  return {
+    sourceId: "gmail",
+    mode: "health_only",
+    window: "latest_completed_enumeration",
+    assessment: root.assessment,
+    limitedMessages: count,
+    semanticCoverage: "not_proven",
+    absenceClaimAllowed: false,
+  };
+}
+
+export function gmailContentAssessmentOf(assessment, limitedMessages) {
+  return projectGmailContentAssessment({
+    sourceId: "gmail",
+    mode: "health_only",
+    window: "latest_completed_enumeration",
+    assessment,
+    limitedMessages,
+    semanticCoverage: "not_proven",
+    absenceClaimAllowed: false,
+  });
+}
+
+/**
+ * The Gmail content assessment admitted by the public v2 object it would be attached to: a disabled
+ * Gmail binding admits only not_applicable; a bound one never admits not_applicable; complete and
+ * limited need a represented, fresh_verified, fresh Gmail source whose limitation codes agree
+ * (limited carries gmail_content_limited, complete does not). "unknown" is always admissible for a
+ * bound Gmail.
+ */
+export function gmailContentAssessmentAdmissible(v2Object, gmailContentAssessment) {
+  const binding = v2Object.runtimeBoundary.sourceBindings.find((entry) => entry.sourceId === "gmail");
+  const source = v2Object.academicRefresh.sources.find((entry) => entry.sourceId === "gmail");
+  const { assessment } = gmailContentAssessment;
+  if (!binding || !source) return false;
+  if (binding.mode === "disabled") return assessment === "not_applicable";
+  if (assessment === "not_applicable") return false;
+  if (assessment === "unknown") return true;
+  if (binding.representation !== "represented" || source.status !== "fresh_verified" || source.freshnessState !== "fresh") {
+    return false;
+  }
+  return source.limitations.includes("gmail_content_limited") === (assessment === "limited");
+}
+
+/**
+ * Upgrade a validated v2 object to v3. Only a successful core result carries the Gmail content
+ * assessment, and it must be admissible against that result; an adapter failure or a failed core
+ * result keeps its v2 form under the v3 version and never carries the block.
+ */
+export function wireV3FromV2(v2Object, gmailContentAssessment) {
+  const v2 = validatePublicWireObjectV2(v2Object);
+  if (!(v2.kind === "academic_refresh" && v2.academicRefresh.outcome === "success")) {
+    if (gmailContentAssessment !== null) bad();
+    return deepFreeze({ ...structuredClone(v2), version: ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION });
+  }
+  const assessment = projectGmailContentAssessment(gmailContentAssessment);
+  if (!gmailContentAssessmentAdmissible(v2, assessment)) bad();
+  return deepFreeze({
+    ...structuredClone(v2),
+    version: ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION,
+    gmailContentAssessment: assessment,
+  });
+}
+
+export function buildAdapterFailureWireObjectV3(args) {
+  return wireV3FromV2(buildAdapterFailureWireObjectV2(args), null);
+}
+
+export function validatePublicWireObjectV3(value) {
+  const root = plain(value);
+  if (root.version !== ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION) bad();
+  const core = root.kind === "academic_refresh" ? root.academicRefresh : null;
+  if (core !== null && typeof core === "object" && core.outcome === "success") {
+    exactKeys(root, ["version", "kind", "contentBoundary", "runtimeBoundary", "academicRefresh", "gmailContentAssessment"]);
+    const { gmailContentAssessment, ...rest } = root;
+    return wireV3FromV2({ ...rest, version: ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION }, gmailContentAssessment);
+  }
+  // adapter failure or failed core result: the block is never part of it
+  if (Object.hasOwn(root, "gmailContentAssessment")) bad();
+  return wireV3FromV2({ ...root, version: ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION }, null);
+}
+
+export function toolResultFromPublicObjectV3(value) {
+  const publicObject = validatePublicWireObjectV3(value);
+  const text = JSON.stringify(publicObject);
+  const result = {
+    isError: publicObject.kind === "adapter_failure"
+      || (publicObject.kind === "academic_refresh" && publicObject.academicRefresh.outcome === "failed"),
+    content: [{ type: "text", text }],
+    structuredContent: publicObject,
+  };
+  if (Buffer.byteLength(JSON.stringify(result), "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes) {
+    throw new AcademicRefreshMcpContractError("response_limit_exceeded");
+  }
+  return result;
+}
+
+/**
+ * `gmailContentAssessment` is given only for a successful core result. Omitted on success, it is
+ * not_applicable for a disabled Gmail binding and unknown/null for a bound one (no evidence).
+ */
+export function buildAcademicWireObjectV3({ academicRefresh, runtimeBoundary, gmailContentAssessment = null }) {
+  const v2 = buildAcademicWireObjectV2({ academicRefresh, runtimeBoundary });
+  if (v2.academicRefresh.outcome !== "success") return wireV3FromV2(v2, gmailContentAssessment);
+  const gmailBinding = v2.runtimeBoundary.sourceBindings.find((entry) => entry.sourceId === "gmail");
+  return wireV3FromV2(
+    v2,
+    gmailContentAssessment ?? gmailContentAssessmentOf(gmailBinding.mode === "disabled" ? "not_applicable" : "unknown", null),
+  );
+}

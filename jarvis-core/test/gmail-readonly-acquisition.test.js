@@ -248,6 +248,8 @@ test("pagination limit is degraded incomplete coverage and never advances the ch
   assert.equal(result.checkpointAdvanced, false);
   assert.equal(result.nextCheckpointUnix, oneFamilyPlan.previousCheckpointUnix);
   assert.equal(health.state, "degraded");
+  assert.equal(health.contentCoverage, "unknown", "no content assessment without a complete enumeration (A10)");
+  assert.equal(health.contentLimitedMessages, null);
   assert.equal(health.scopeComplete, false);
   assert.equal(health.absenceClaimAllowed, false);
 });
@@ -343,7 +345,7 @@ test("bounded transient envelope can feed existing email normalizer without pers
   assert.equal(Object.hasOwn(commitment, "bodyHtml"), false);
 });
 
-test("oversized inline body fails explicitly and never advances checkpoint", async () => {
+test("oversized inline body degrades that message only (content unknown, identity kept)", async () => {
   const oversized = cloneMessage({ id: "gmail-msg-oversized", threadId: "gmail-thread-oversized" });
   const data = Buffer.alloc(5_000, 0x41);
   oversized.payload = {
@@ -370,11 +372,23 @@ test("oversized inline body fails explicitly and never advances checkpoint", asy
   });
   const result = await executeGmailReadonlyPoll({ client, plan: boundedPlan });
 
-  assert.equal(result.pollSucceeded, false);
-  assert.equal(result.errorCode, "response_too_large");
-  assert.equal(result.scopeComplete, false);
-  assert.equal(result.checkpointAdvanced, false);
-  assert.equal(result.nextCheckpointUnix, null);
+  // H2.1 (#189 design, accepted): a content-parser size limit degrades this message only; its
+  // identity is kept, its content is unknown, and the enumeration of the window completes.
+  assert.equal(result.pollSucceeded, true);
+  assert.equal(result.errorCode, null);
+  assert.equal(result.scopeComplete, true);
+  assert.equal(result.checkpointAdvanced, true);
+  assert.equal(result.contentLimitedMessages, 1);
+  assert.equal(result.contentCoverage, "limited");
+  assert.equal(result.envelopes[0].bodyCoverage, "content_limit_exceeded");
+  assert.equal(result.envelopes[0].bodyText, "");
+  assert.equal(result.envelopes[0].subject, null, "no content of a limited message survives");
+  // health v2: the enumeration is complete, only content is limited
+  const health = buildGmailAcquisitionHeartbeat({ checkedAtUnix: POLL_UNIX, credentialsState: "present", poll: result });
+  assert.equal(health.version, "gmail-readonly-health-v2");
+  assert.equal(health.state, "healthy_content_limited");
+  assert.equal(health.contentCoverage, "limited");
+  assert.equal(health.contentLimitedMessages, 1);
 });
 
 test("externalized text body is never downloaded and makes body coverage explicitly limited", async () => {
@@ -414,7 +428,9 @@ test("externalized text body is never downloaded and makes body coverage explici
   assert.equal(result.envelopes[0].bodyText, "");
   assert.equal(calls.get.length, 1);
   assert.equal(calls.write, 0);
-  assert.equal(health.state, "degraded");
+  // H2.1 (A11): an externalized body is limited content of a complete enumeration
+  assert.equal(health.state, "healthy_content_limited");
+  assert.equal(health.contentCoverage, "limited");
   assert.equal(health.teamsAbsenceClaimAllowed, false);
 });
 

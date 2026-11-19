@@ -20,7 +20,7 @@ const NOW_MS = 1_788_531_600_000;
 const logger = Object.freeze({ info() {}, warn() {}, error() {} });
 const config = Object.freeze({ operationMode: "read_only" });
 
-async function withSyntheticState(fn, { zero = false, zeroAfterReceipt = false } = {}) {
+async function withSyntheticState(fn, { zero = false, zeroAfterReceipt = false, oversized = false } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "jarvis-gmail-verifier-"));
   const dbPath = path.join(dir, "synthetic.sqlite");
   const store = openStore(dbPath);
@@ -32,7 +32,16 @@ async function withSyntheticState(fn, { zero = false, zeroAfterReceipt = false }
       return { messages: [{ id: fixture.id, threadId: fixture.threadId }] };
     },
     async getMessage() {
-      return structuredClone(fixture);
+      const message = structuredClone(fixture);
+      if (oversized) {
+        // a content-parser limit (inline bytes over the default 256 KiB): content-limited, identity kept
+        const bytes = 300 * 1024;
+        message.payload = {
+          mimeType: "text/plain", filename: "", headers: [{ name: "Subject", value: "Large synthetic notice" }],
+          body: { size: bytes, data: Buffer.alloc(bytes, 0x41).toString("base64url") },
+        };
+      }
+      return message;
     },
   };
   try {
@@ -165,6 +174,10 @@ test("degraded health is not promotable", async () => {
       health.scopeComplete = false;
       health.checkpointAdvanced = false;
       health.failureCode = "network_error";
+      // v2: a failed poll has no enumeration and no content assessment
+      health.enumerationComplete = false;
+      health.contentCoverage = "unknown";
+      health.contentLimitedMessages = null;
     });
     const result = verify(dbPath);
     assert.equal(result.status, "not_promotable");
@@ -173,16 +186,49 @@ test("degraded health is not promotable", async () => {
   });
 });
 
-test("pagination and body coverage limitations are never promotable", async () => {
-  for (const field of ["paginationTruncated", "bodyCoverageLimited", "responseTruncated"]) {
+test("pagination and response truncation are never promotable", async () => {
+  for (const field of ["paginationTruncated", "responseTruncated"]) {
     await withSyntheticState(async ({ dbPath }) => {
       mutatePayload(dbPath, "gmail_acquisition_health", (health) => {
         health.state = "degraded";
         health[field] = true;
+        health.enumerationComplete = false;
+        health.contentCoverage = "unknown";
+        health.contentLimitedMessages = null;
       });
       const result = verify(dbPath);
       assert.equal(result.status, "not_promotable", field);
       assert.equal(result.scopeComplete, true);
+    });
+  }
+});
+
+test("H2.1: limited content with a complete enumeration is promotable (receipts follow the enumeration)", async () => {
+  await withSyntheticState(async ({ dbPath }) => {
+    const result = verify(dbPath);
+    assert.equal(result.status, "verified_promotable", JSON.stringify(result.failureCodes));
+    assert.equal(result.healthState, "healthy_content_limited");
+    assert.equal(result.receiptCount, 1, "the content-limited message still has its receipt");
+  }, { oversized: true });
+});
+
+test("H2.1 A12: a content assessment claimed without a complete enumeration is invalid", async () => {
+  for (const mutate of [
+    (health) => { health.enumerationComplete = false; },
+    (health) => { health.contentCoverage = "unknown"; health.contentLimitedMessages = null; },
+    (health) => { health.contentCoverage = "limited"; health.contentLimitedMessages = 0; health.bodyCoverageLimited = true; },
+    (health) => { health.contentCoverage = "complete"; health.contentLimitedMessages = 1; },
+    (health) => {
+      health.pollSucceeded = false; health.scopeComplete = false; health.checkpointAdvanced = false;
+      health.state = "degraded"; health.failureCode = "network_error"; health.enumerationComplete = false;
+      health.contentCoverage = "complete"; health.contentLimitedMessages = 0;
+    },
+  ]) {
+    await withSyntheticState(async ({ dbPath }) => {
+      mutatePayload(dbPath, "gmail_acquisition_health", mutate);
+      const result = verify(dbPath);
+      assert.equal(result.status, "invalid_state");
+      assert.ok(result.failureCodes.includes("health_consistency_invalid"), JSON.stringify(result.failureCodes));
     });
   }
 });
