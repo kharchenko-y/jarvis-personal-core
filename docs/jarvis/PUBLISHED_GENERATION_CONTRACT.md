@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — revision 9 (offline integration)
+# Published generation contract (H1.2) — revision 12 (activation package)
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -265,7 +265,11 @@ not yet known.
   not prove order and keep the scope. A missing scope keeps it whatever the age of the others. The
   restriction disappears when no scope remains. Failures of the same attempt are applied before
   lifts. A failed, blocked or excluded source is never lifted in that attempt; another source's
-  success never lifts it. No other event lifts it. If the publication fails or is deferred, the
+  success never lifts it. **Revision 10:** the evidence is writer-independent, so a commit with a
+  final copy may lift **every bound source of the authorization**, including a bound source that
+  is not part of the attempt (e.g. Gmail, updated by its own stage/promotion path while SDR-1 is
+  granted Moodle and Calendar only); a source outside the attempt never receives a new restriction
+  from it. No other event lifts it. If the publication fails or is deferred, the
   restriction and the old generation stay.
 - The success of a whole run is never transferred to a source: per-source results come from the
   coordinator's per-source outcomes. `excluded_error` (a source excluded before contact because
@@ -748,7 +752,9 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
   (revision 9, REV8 P1-2):** before copying, the publisher reserves the source's bytes holding the
   publication lock briefly (`staging/res-<ownerId>-<id>.json`); the check counts generations,
   every reservation (instead of its still-growing candidate) and any other staging file, so two
-  publishers can never both pass 4 × 64 MiB (`publication_budget_exceeded`; an incomplete scan
+  publishers can never both pass 4 × 64 MiB (a budget of SQLite files: generations, candidates and
+  reservations, not an exact NTFS quota; a reservation file larger than 256 bytes makes the scan
+  incomplete) (`publication_budget_exceeded`; an incomplete scan
   refuses). A finished candidate larger than its reservation is refused. The reservation is
   released by the commit (the generation then holds the capacity), by the owner's own failure
   cleanup, or, after a crash, only by `ownerClearStaging` (revoked + publishers stopped); until
@@ -813,6 +819,41 @@ revision 6 prototype (RED) and the regressions above assert the opposite on this
 
 Not covered offline (activation condition, lock section): the SMB / instance-creator boundary on
 the target laptop. No owner CLI for enable/reset/revoke is part of this package; activation adds it.
+
+## Activation package (revision 10)
+
+- Owner CLI `jarvis-core/src/cli/publication-owner.js`: `enable` (binding given with the MCP's own
+  accounts and modes; prints the resulting `bindingSetId`, which must equal the MCP's), `status`
+  (bounded: state, epoch, bound sources, generation name/time/size, attempt, restrictions with scope
+  names, writer-recovery flag; no account values), `revoke`, `reset`, `clear-staging
+  --publishers-stopped`. Local metadata only; refused with `JARVIS_ALLOW_NETWORK=true`.
+- SDR-1 wiring: `run-sdr1-refresh.cmd` optional sixth argument (publication root, release layout
+  only) → `--generation-publication-root`; `register-sdr1-refresh-task.ps1 -PublicationRoot`
+  (printable-ASCII absolute path of an existing plain directory). Off unless given.
+
+### Revision 11 (PR #192 review)
+
+- **Reset under one hold.** `reset` reads the authorization, checks `enabled` and takes the
+  current binding inside the same lock hold that writes the new epoch (authorization first, then
+  manifest). A concurrent revoke can never be undone; a completed binding change is kept. `enable`
+  stays the separate enabling authority.
+- **`unchanged` needs the real final file, verified outside the lock (revision 12).** Hashing
+  never runs under the shared lock (consistent with the reader's 500 ms lock wait). Phase A reads
+  the pair in a short hold; if the candidate's SHA-256 equals the current generation's, phase B
+  verifies that file outside the lock (plain regular file, recorded size, no sidecars, SHA-256,
+  at most 64 MiB). Phase C, the commit hold, accepts `unchanged` only for exactly the verified
+  installation, epoch and generation (name, SHA-256, size); generation names are never reused, so
+  a generation still current in phase C was never deleted in between. Any change (reset, revoke,
+  another generation) refuses the commit or publishes the verified candidate as a new generation.
+  Readers and owner operations are admitted while phase B runs.
+- **Owner receipts.** `enable`/`reset`/`revoke` return the receipt produced inside the critical
+  section that applied the change (`action`, `state`, `epoch`, `bindingSetId`, `changedAtUnix`);
+  `status` is a separate, pure read (no temp housekeeping under its hold). `enable` checks the
+  canonical plain root chain first and creates the working folders only after every check passed,
+  under the lock. `clear-staging` reports `complete`
+  and fails on an unreadable staging directory. Reservations are read through a handle, at most
+  256 bytes, exact `{ "bytes": n }`. The task registration accepts only `[A-Za-z0-9 ._-]` path
+  components below a drive (never a drive root) and refuses a junction anywhere in the chain.
 
 ## Open questions for review
 
