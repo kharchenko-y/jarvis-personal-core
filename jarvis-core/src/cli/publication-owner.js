@@ -64,7 +64,8 @@ export function parseOwnerArgs(argv) {
 }
 
 function statusOf(root) {
-  return withPublicationLock(root, { deadlineAt: Date.now() + 2_000, waitMs: 2_000 }, () => {
+  // A pure read: no temp housekeeping under this hold.
+  return withPublicationLock(root, { deadlineAt: Date.now() + 2_000, waitMs: 2_000, housekeeping: false }, () => {
     const { authorization, manifest } = readPublicationPair(root, { requireEnabled: false });
     const restrictions = {};
     for (const source of PUBLICATION_SOURCES) {
@@ -111,15 +112,15 @@ export async function runOwnerCommand(options, { nowUnix = Math.floor(Date.now()
         error.code = "publication_binding_invalid";
         throw error;
       }
-      const result = await ownerEnablePublication(root, { binding, fresh: options.fresh, nowUnix });
-      return { command: "enable", epoch: result.epoch, bindingSetId: computeBindingSetId(binding), ...(await statusOf(root)) };
+      // The receipt comes from the critical section that applied the change; read `status`
+      // separately for the wider picture.
+      return { command: "enable", applied: await ownerEnablePublication(root, { binding, fresh: options.fresh, nowUnix }),
+        expectedMcpBindingSetId: computeBindingSetId(binding) };
     }
     case "revoke":
-      await ownerRevokePublication(root, { nowUnix });
-      return { command: "revoke", ...(await statusOf(root)) };
+      return { command: "revoke", applied: await ownerRevokePublication(root, { nowUnix }) };
     case "reset":
-      await ownerResetPublication(root, { nowUnix });
-      return { command: "reset", ...(await statusOf(root)) };
+      return { command: "reset", applied: await ownerResetPublication(root, { nowUnix }) };
     case "clear-staging":
       return { command: "clear-staging", ...(await ownerClearStaging(root, { publishersStopped: options.publishersStopped })) };
     default:

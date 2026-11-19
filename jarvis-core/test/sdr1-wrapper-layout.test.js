@@ -63,7 +63,7 @@ test("SDR-1 wrapper: an optional publication root is passed through only when gi
   const { stub, record } = stubNode(dir);
   const state = path.join(dir, "state");
   const moodleEnv = path.join(dir, "moodle.env");
-  const root = path.join(dir, "published");
+  const root = path.join(dir, "pub root with spaces");
   const withRoot = runWrapper([stub, path.join(dir, "db.sqlite"), path.join(dir, "creds"), state, moodleEnv, root]);
   assert.equal(withRoot.status, 0, withRoot.stderr);
   assert.ok(fs.readFileSync(record, "utf8").includes(`--generation-publication-root "${root}"`));

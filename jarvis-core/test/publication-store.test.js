@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import {
   PUBLICATION_CANONICAL_SCOPES,
@@ -498,4 +498,85 @@ test("#181 rev10: a bound source outside the attempt (Gmail) is lifted only by n
   assert.equal(manifest.sourceState.gmail.restriction, null);
   assert.equal(manifest.sourceState.moodle.restriction.reason, "refresh_failed", "the failed attempt source is not lifted");
   assert.deepEqual(manifest.attempt.boundSources, ["moodle"]);
+});
+
+// ------------------------------------------------------------------ #192 review P1s
+
+test("#192 P1: reset decides under the lock: a revoke that wins the race is never undone", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  // revoke holds the lock; reset starts during the hold
+  const revoking = ownerRevokePublication(root, { nowUnix: T0 + 1, holdInsideLockMs: 400 });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await assert.rejects(ownerResetPublication(root, { nowUnix: T0 + 2, waitMs: 3_000 }), { code: "publication_revoked" });
+  await revoking;
+  const after = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => readPublicationPair(root, { requireEnabled: false }));
+  assert.equal(after.authorization.state, "revoked");
+  // the other order: reset completes, then revoke
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 + 3 });
+  await ownerResetPublication(root, { nowUnix: T0 + 4 });
+  await ownerRevokePublication(root, { nowUnix: T0 + 5 });
+  const final = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => readPublicationPair(root, { requireEnabled: false }));
+  assert.equal(final.authorization.state, "revoked");
+});
+
+test("#192 P1: reset keeps the current binding after a completed binding change", async (t) => {
+  const { root } = fixture(t);
+  await ownerEnablePublication(root, { binding: BINDING, nowUnix: T0 });
+  const changed = { ...BINDING, calendar: { mode: "disabled", account: null } };
+  await ownerEnablePublication(root, { binding: changed, nowUnix: T0 + 1 });
+  const reset = await ownerResetPublication(root, { nowUnix: T0 + 2 });
+  const { authorization } = await withPublicationLock(root, { deadlineAt: Date.now() + 1_000 }, () => readPublicationPair(root));
+  assert.deepEqual(authorization.binding.calendar, { mode: "disabled", account: null });
+  assert.equal(reset.bindingSetId, authorization.bindingSetId);
+  assert.equal(reset.epoch, 3);
+});
+
+function realCandidate(root, bytes, evidence) {
+  const staging = path.join(publicationPaths(root).staging, `cand-${randomBytes(4).toString("hex")}.sqlite`);
+  fs.writeFileSync(staging, bytes);
+  return {
+    stagingPath: staging,
+    fileSha256: createHash("sha256").update(bytes).digest("hex"),
+    sizeBytes: bytes.length,
+    durableFingerprint: "c".repeat(64),
+    evidence,
+  };
+}
+
+test("#192 P1: unchanged is confirmed only for a present, verified final file", async (t) => {
+  const { root } = fixture(t);
+  const binding = { ...BINDING, gmail: { mode: "bound", account: `gmail.${"b".repeat(24)}` } };
+  await ownerEnablePublication(root, { binding, nowUnix: T0 });
+  const bytes = randomBytes(256);
+  const evidence = (gmailAt) => ({ ...evidenceAll(T0 + 20), gmail: { academic_mail_receipts: { committedAtUnix: gmailAt } } });
+  const first = await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: realCandidate(root, bytes, evidence(T0 - 1)) });
+  assert.equal(first.publication, "published");
+  const published = (await manifestOf(root)).generation;
+
+  // valid unchanged: same name and publication time; Gmail evidence equal to the watermark keeps it
+  const same = await attempt(root, T0 + 30, { moodle: "verified" }, { candidate: realCandidate(root, bytes, evidence(T0)) });
+  assert.equal(same.publication, "unchanged");
+  let manifest = await manifestOf(root);
+  assert.deepEqual(manifest.generation, published);
+  assert.notEqual(manifest.sourceState.gmail.restriction, null, "equal seconds keep the restriction");
+
+  // the final file disappeared: the verified candidate is published, never "unchanged"
+  const file = path.join(publicationPaths(root).generations, published.name);
+  fs.rmSync(file);
+  const missing = await attempt(root, T0 + 40, { moodle: "verified" }, { candidate: realCandidate(root, bytes, evidence(T0 + 1)) });
+  assert.equal(missing.publication, "published");
+  manifest = await manifestOf(root);
+  assert.notEqual(manifest.generation.name, published.name);
+  assert.ok(fs.existsSync(path.join(publicationPaths(root).generations, manifest.generation.name)));
+  assert.equal(manifest.sourceState.gmail.restriction, null, "lifted only with a real final copy");
+
+  // the final file is corrupted (same size): replaced as well
+  const current = path.join(publicationPaths(root).generations, manifest.generation.name);
+  const broken = Buffer.from(bytes);
+  broken[0] ^= 0xff;
+  fs.writeFileSync(current, broken);
+  const corrupt = await attempt(root, T0 + 50, { moodle: "verified" }, { candidate: realCandidate(root, bytes, evidence(T0 + 2)) });
+  assert.equal(corrupt.publication, "published");
+  assert.notEqual((await manifestOf(root)).generation.name, manifest.generation.name);
 });

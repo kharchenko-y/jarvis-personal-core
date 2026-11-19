@@ -79,12 +79,8 @@ function stagingBytes(dir, limits) {
       const reservation = RESERVATION_NAME.exec(entry.name);
       if (reservation) {
         let bytes;
-        try {
-          // Bounded read before parsing (a reservation is a few dozen bytes).
-          const file = path.join(dir, entry.name);
-          if (fs.statSync(file).size > 256) return null;
-          bytes = JSON.parse(fs.readFileSync(file, "utf8")).bytes;
-        } catch { return null; }
+        bytes = readReservationBytes(path.join(dir, entry.name));
+        if (bytes === null) return null;
         if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > limits.maxGenerationBytes) return null;
         reserved.set(`${reservation[1]}-${reservation[2]}`, bytes);
       } else {
@@ -104,6 +100,34 @@ function stagingBytes(dir, limits) {
     try { total += fs.statSync(path.join(dir, name)).size; } catch (error) { if (error?.code !== "ENOENT") return null; }
   }
   return total;
+}
+
+/**
+ * Bounded read of one reservation through its handle: at most 256 bytes are read; the content
+ * must be exactly {"bytes": <positive safe integer>}. Anything else is null (scan incomplete).
+ */
+function readReservationBytes(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const buffer = Buffer.alloc(257);
+    let length = 0;
+    for (;;) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, length);
+      if (read === 0) break;
+      length += read;
+      if (length > 256) return null;
+    }
+    const value = JSON.parse(buffer.subarray(0, length).toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const keys = Object.keys(value);
+    if (keys.length !== 1 || keys[0] !== "bytes" || !Number.isSafeInteger(value.bytes) || value.bytes < 1) return null;
+    return value.bytes;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* bounded */ }
+  }
 }
 
 /** Size of the source (main file + WAL), measured while the World State write slot is held. */
@@ -281,19 +305,31 @@ export async function ownerClearStaging(root, { publishersStopped = false, waitM
     if (authorization.state !== "revoked") fail("publication_staging_cleanup_requires_revoked");
     const dir = publicationPaths(root).staging;
     let handle;
-    try { handle = fs.opendirSync(dir); } catch { return Object.freeze({ removed: 0, failed: 0 }); }
+    try {
+      handle = fs.opendirSync(dir);
+    } catch (error) {
+      if (error?.code === "ENOENT") return Object.freeze({ removed: 0, failed: 0, complete: true });
+      fail("publication_staging_scan_failed");
+    }
     let removed = 0;
     let failed = 0;
+    let complete = true;
     try {
       let seen = 0;
-      for (let entry = handle.readSync(); entry !== null && seen < 32; entry = handle.readSync()) {
+      for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
         seen += 1;
+        if (seen > 32) {
+          complete = false; // bounded pass: run again
+          break;
+        }
         if (!entry.isFile() || !(STAGING_NAME.test(entry.name) || RESERVATION_NAME.test(entry.name))) continue;
         try { fs.unlinkSync(path.join(dir, entry.name)); removed += 1; } catch { failed += 1; }
       }
+    } catch {
+      fail("publication_staging_scan_failed");
     } finally {
       handle.closeSync();
     }
-    return Object.freeze({ removed, failed });
+    return Object.freeze({ removed, failed, complete: complete && failed === 0 });
   });
 }

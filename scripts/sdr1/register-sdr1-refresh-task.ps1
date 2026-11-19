@@ -78,9 +78,17 @@ if ($StateDir) {
 }
 if ($PublicationRoot) {
   if (-not $StateDir) { throw "PublicationRoot needs StateDir/MoodleEnv (wrapper argument order)." }
-  if ($PublicationRoot -notmatch '^[A-Za-z]:\\[ -~]*$' -or $PublicationRoot -match '"') { throw "PublicationRoot must be an absolute printable-ASCII path." }
-  $rootItem = Get-Item -LiteralPath $PublicationRoot -ErrorAction Stop
-  if (-not $rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "PublicationRoot must be an existing plain directory." }
+  # A subset of the Node rule that is also inert inside `cmd.exe /c "..."` (no % ! ^ & | < > ( ) "),
+  # never a drive root (TrimEnd would turn "C:\" into the drive-relative "C:").
+  if ($PublicationRoot -notmatch '^[A-Za-z]:\\[A-Za-z0-9 ._\\-]+$') { throw "PublicationRoot must be an absolute path of letters, digits, space, dot, underscore, hyphen." }
+  $full = [System.IO.Path]::GetFullPath($PublicationRoot).TrimEnd([char]92)
+  if ($full.Length -le 2) { throw "PublicationRoot must not be a drive root." }
+  $rootItem = Get-Item -LiteralPath $full -ErrorAction Stop
+  if (-not $rootItem.PSIsContainer) { throw "PublicationRoot must be an existing directory." }
+  # Every component of the chain must be a plain directory, as the Node lock helper requires.
+  for ($part = $rootItem; $null -ne $part; $part = $part.Parent) {
+    if ($part.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "PublicationRoot must not contain a junction or symbolic link." }
+  }
   $argument += ' "' + $rootItem.FullName.TrimEnd([char]92) + '"'
 }
 $argument += '"'
