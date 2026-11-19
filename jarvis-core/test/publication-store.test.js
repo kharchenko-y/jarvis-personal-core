@@ -478,3 +478,24 @@ test("#181 REV7: an own pin released without the lock during a retention scan is
   assert.equal(fs.existsSync(path.join(p.generations, first)), false, "a released pin no longer protects the copy");
   assert.ok(fs.existsSync(path.join(p.generations, manifest.generation.name)));
 });
+
+// ------------------------------------------------------------------ revision 10: bound sources outside the attempt
+
+test("#181 rev10: a bound source outside the attempt (Gmail) is lifted only by newer final-copy evidence", async (t) => {
+  const { root } = fixture(t);
+  const binding = { ...BINDING, gmail: { mode: "bound", account: `gmail.${"b".repeat(24)}` } };
+  await ownerEnablePublication(root, { binding, nowUnix: T0 });
+  const withGmail = (atUnix, gmailAt) => ({ ...evidenceAll(atUnix), gmail: { academic_mail_receipts: gmailAt === null ? null : { committedAtUnix: gmailAt } } });
+  // old Gmail evidence (before the enable): stays restricted
+  await attempt(root, T0 + 10, { moodle: "verified" }, { candidate: dummyCandidate(root, withGmail(T0 + 20, T0 - 5)) });
+  assert.equal((await manifestOf(root)).sourceState.gmail.restriction.reason, "publication_reset");
+  // missing Gmail evidence: stays restricted
+  await attempt(root, T0 + 30, { moodle: "verified" }, { candidate: dummyCandidate(root, withGmail(T0 + 40, null)) });
+  assert.notEqual((await manifestOf(root)).sourceState.gmail.restriction, null);
+  // newer Gmail evidence in the final copy: lifted although Gmail was not in the attempt
+  await attempt(root, T0 + 50, { moodle: "failed" }, { candidate: dummyCandidate(root, withGmail(T0 + 60, T0 + 55)), outcome: "stopped" });
+  const manifest = await manifestOf(root);
+  assert.equal(manifest.sourceState.gmail.restriction, null);
+  assert.equal(manifest.sourceState.moodle.restriction.reason, "refresh_failed", "the failed attempt source is not lifted");
+  assert.deepEqual(manifest.attempt.boundSources, ["moodle"]);
+});

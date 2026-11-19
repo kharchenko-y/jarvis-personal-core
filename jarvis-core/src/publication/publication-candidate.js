@@ -79,7 +79,12 @@ function stagingBytes(dir, limits) {
       const reservation = RESERVATION_NAME.exec(entry.name);
       if (reservation) {
         let bytes;
-        try { bytes = JSON.parse(fs.readFileSync(path.join(dir, entry.name), "utf8")).bytes; } catch { return null; }
+        try {
+          // Bounded read before parsing (a reservation is a few dozen bytes).
+          const file = path.join(dir, entry.name);
+          if (fs.statSync(file).size > 256) return null;
+          bytes = JSON.parse(fs.readFileSync(file, "utf8")).bytes;
+        } catch { return null; }
         if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > limits.maxGenerationBytes) return null;
         reserved.set(`${reservation[1]}-${reservation[2]}`, bytes);
       } else {

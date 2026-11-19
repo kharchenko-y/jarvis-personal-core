@@ -56,3 +56,18 @@ test("SDR-1 wrapper: missing required arguments are refused", { skip }, () => {
   assert.equal(runWrapper([]).status, 64);
   assert.equal(runWrapper(["node.exe"]).status, 64);
 });
+
+test("SDR-1 wrapper: an optional publication root is passed through only when given (#181)", { skip }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-sdr1-wrap-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { stub, record } = stubNode(dir);
+  const state = path.join(dir, "state");
+  const moodleEnv = path.join(dir, "moodle.env");
+  const root = path.join(dir, "published");
+  const withRoot = runWrapper([stub, path.join(dir, "db.sqlite"), path.join(dir, "creds"), state, moodleEnv, root]);
+  assert.equal(withRoot.status, 0, withRoot.stderr);
+  assert.ok(fs.readFileSync(record, "utf8").includes(`--generation-publication-root "${root}"`));
+  const without = runWrapper([stub, path.join(dir, "db.sqlite"), path.join(dir, "creds"), state, moodleEnv]);
+  assert.equal(without.status, 0, without.stderr);
+  assert.equal(fs.readFileSync(record, "utf8").includes("--generation-publication-root"), false, "off unless given");
+});

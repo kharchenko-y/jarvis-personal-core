@@ -1,4 +1,4 @@
-# Published generation contract (H1.2) — revision 9 (offline integration)
+# Published generation contract (H1.2) — revision 10 (activation package)
 
 Status: **design only**. No code, no production change. Dangerous class (World State,
 reader access): implementation needs Codex review of this revision and of the code.
@@ -265,7 +265,11 @@ not yet known.
   not prove order and keep the scope. A missing scope keeps it whatever the age of the others. The
   restriction disappears when no scope remains. Failures of the same attempt are applied before
   lifts. A failed, blocked or excluded source is never lifted in that attempt; another source's
-  success never lifts it. No other event lifts it. If the publication fails or is deferred, the
+  success never lifts it. **Revision 10:** the evidence is writer-independent, so a commit with a
+  final copy may lift **every bound source of the authorization**, including a bound source that
+  is not part of the attempt (e.g. Gmail, updated by its own stage/promotion path while SDR-1 is
+  granted Moodle and Calendar only); a source outside the attempt never receives a new restriction
+  from it. No other event lifts it. If the publication fails or is deferred, the
   restriction and the old generation stay.
 - The success of a whole run is never transferred to a source: per-source results come from the
   coordinator's per-source outcomes. `excluded_error` (a source excluded before contact because
@@ -748,7 +752,9 @@ Code: `jarvis-core/src/publication/` (lock, store, candidate, overlay, reader po
   (revision 9, REV8 P1-2):** before copying, the publisher reserves the source's bytes holding the
   publication lock briefly (`staging/res-<ownerId>-<id>.json`); the check counts generations,
   every reservation (instead of its still-growing candidate) and any other staging file, so two
-  publishers can never both pass 4 × 64 MiB (`publication_budget_exceeded`; an incomplete scan
+  publishers can never both pass 4 × 64 MiB (a budget of SQLite files: generations, candidates and
+  reservations, not an exact NTFS quota; a reservation file larger than 256 bytes makes the scan
+  incomplete) (`publication_budget_exceeded`; an incomplete scan
   refuses). A finished candidate larger than its reservation is refused. The reservation is
   released by the commit (the generation then holds the capacity), by the owner's own failure
   cleanup, or, after a crash, only by `ownerClearStaging` (revoked + publishers stopped); until
@@ -813,6 +819,17 @@ revision 6 prototype (RED) and the regressions above assert the opposite on this
 
 Not covered offline (activation condition, lock section): the SMB / instance-creator boundary on
 the target laptop. No owner CLI for enable/reset/revoke is part of this package; activation adds it.
+
+## Activation package (revision 10)
+
+- Owner CLI `jarvis-core/src/cli/publication-owner.js`: `enable` (binding given with the MCP's own
+  accounts and modes; prints the resulting `bindingSetId`, which must equal the MCP's), `status`
+  (bounded: state, epoch, bound sources, generation name/time/size, attempt, restrictions with scope
+  names, writer-recovery flag; no account values), `revoke`, `reset`, `clear-staging
+  --publishers-stopped`. Local metadata only; refused with `JARVIS_ALLOW_NETWORK=true`.
+- SDR-1 wiring: `run-sdr1-refresh.cmd` optional sixth argument (publication root, release layout
+  only) → `--generation-publication-root`; `register-sdr1-refresh-task.ps1 -PublicationRoot`
+  (printable-ASCII absolute path of an existing plain directory). Off unless given.
 
 ## Open questions for review
 

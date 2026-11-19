@@ -6,7 +6,7 @@ Default is a PREVIEW: nothing is created or changed unless -Register is passed.
 The protected task "Jarvis Academic Refresh MCP" is never touched.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\register-sdr1-refresh-task.ps1 `
-    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-StateDir C:\abs\sdr1-refresh -MoodleEnv C:\abs\moodle.env] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
+    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-StateDir C:\abs\sdr1-refresh -MoodleEnv C:\abs\moodle.env [-PublicationRoot C:\abs\published]] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
 
 Release-folder layout (docs/jarvis/RELEASE_FOLDER_PLAN.md): -StateDir and -MoodleEnv (absolute,
 both or neither) keep SDR-1 state and the Moodle env file outside the code folder. They are the
@@ -30,6 +30,9 @@ param(
   # Release-folder layout: absolute SDR-1 state directory and Moodle env file (both or neither).
   [string]$StateDir = "",
   [string]$MoodleEnv = "",
+  # Published generation (#181): absolute publication root (printable ASCII, existing plain
+  # directory). Off unless given; needs the release layout (StateDir/MoodleEnv).
+  [string]$PublicationRoot = "",
   [string]$Morning = "06:00",
   [string]$Afternoon = "15:00",
   # Evening run keeps 6h workload scopes fresh into the evening (Fable F2).
@@ -72,6 +75,13 @@ if ($StateDir) {
   $StateDir = (Resolve-Path -LiteralPath $StateDir).Path.TrimEnd('\')
   $MoodleEnv = (Resolve-Path -LiteralPath $MoodleEnv).Path
   $argument += ' "' + $StateDir + '" "' + $MoodleEnv + '"'
+}
+if ($PublicationRoot) {
+  if (-not $StateDir) { throw "PublicationRoot needs StateDir/MoodleEnv (wrapper argument order)." }
+  if ($PublicationRoot -notmatch '^[A-Za-z]:\\[ -~]*$' -or $PublicationRoot -match '"') { throw "PublicationRoot must be an absolute printable-ASCII path." }
+  $rootItem = Get-Item -LiteralPath $PublicationRoot -ErrorAction Stop
+  if (-not $rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "PublicationRoot must be an existing plain directory." }
+  $argument += ' "' + $rootItem.FullName.TrimEnd([char]92) + '"'
 }
 $argument += '"'
 $stopPath = $(if ($StateDir) { Join-Path $StateDir "STOP" } else { "data\sdr1-refresh\STOP" })

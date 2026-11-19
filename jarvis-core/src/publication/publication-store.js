@@ -628,8 +628,12 @@ export async function commitPublicationAttempt(root, identity, {
           addRestriction(next, source, "publication_not_applied", nowUnix, "*");
         }
       }
+      // Lifts use only the final copy's evidence, which is writer-independent (revision 10): every
+      // bound source of the authorization may be lifted, including sources outside this attempt
+      // (e.g. Gmail updated by its own path), except a source that failed, was blocked or was
+      // excluded in this attempt. A source outside the attempt never gets a new restriction here.
       if (candidate && publication !== "not_attempted") {
-        for (const source of attempt.boundSources) {
+        for (const source of boundSourcesOf(authorization.binding)) {
           if (["failed", "excluded_error", "blocked"].includes(sources[source])) continue;
           liftRestrictionWithEvidence(next, source, candidate.evidence);
         }
