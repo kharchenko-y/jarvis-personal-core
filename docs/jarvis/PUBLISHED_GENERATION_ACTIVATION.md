@@ -1,86 +1,76 @@
 # Published generation (H1.2): activation runbook
 
-Status 2026-11-17: the code is merged (`74e7718`, PR #190, contract revision 9) and **off**. The MCP
-reads the live World State (`ACADEMIC_REFRESH_READ_SOURCE` unset) and SDR-1 runs without a
-publisher (`--generation-publication-root` absent). This document lists what must be true before
-the owner switches it on, the remaining blockers, the steps, and the rollback. Every step that
-changes a scheduled task, the MCP start script or a running process is announced first and needs
-the owner's explicit yes for that step.
+Status 2026-11-19: the code is merged (`74e7718`, PR #190, contract revision 9) and **off**; the
+activation package (owner CLI, Gmail lift rule, SDR-1 wiring) is PR #192. The MCP reads the live
+World State (`ACADEMIC_REFRESH_READ_SOURCE` unset) and SDR-1 runs without a publisher
+(`--generation-publication-root` absent). This document lists what must be true before the owner
+switches it on, the steps, and the rollback. Every step that changes a scheduled task, the MCP
+start script or a running process is announced first and needs the owner's explicit yes for that
+step.
 
 ## 1. Activation condition: the lock boundary (contract, lock section)
 
-Read-only check: `scripts/publication/inspect-activation-boundary.ps1 -NodeExe <node.exe>`. It
-changes nothing; it holds a temporary pipe for a synthetic root under `%TEMP%` for ~15 s.
+The contract requires both parts: (1) the pipe namespace is not served to the network, and (2)
+every regular participant runs locally under the approved account, and only that account (or
+SYSTEM/Administrators) may create instances of an existing publication pipe.
 
-Result on the target laptop, 2026-11-17 (Windows 11, normal user):
+Read-only check: `scripts/publication/inspect-activation-boundary.ps1 -NodeExe <node.exe>`
+(`-IncludeRaw` adds the SDDL and account names for the owner only). It changes no host setting;
+it creates a temporary directory under `%TEMP%`, holds a temporary pipe for a synthetic root for
+~15 s and reports whether its own cleanup was verified. Every mandatory observation is queried
+with errors enabled: a failed query yields `unknown`, never `closed`. The firewall rule listing is
+not used for the verdict (it cannot describe ranges, `Any` and the effective policy).
 
-| Question | Observed | Meaning |
+Result on the target laptop, 2026-11-19 (after the owner's change below and a reboot):
+
+| Observation | Result | Meaning |
 | --- | --- | --- |
-| Who may create instances of a publication pipe | SYSTEM, Administrators, the owner's account (full control). Everyone / Anonymous: read only (`0x120089`, no `FILE_CREATE_PIPE_INSTANCE`, no write) | Only processes of the owner's account (or admins) can take or squat the lock name. Other accounts cannot. |
-| Anonymous SMB access to pipes | `RestrictNullSessAccess = 1`, `NullSessionPipes` empty | An anonymous SMB session cannot open the pipe. |
-| SMB server | `LanmanServer` running, automatic, listening on TCP 445 on all addresses | The pipe namespace is reachable over SMB **if** the firewall lets 445 in. |
-| Network profiles | both active interfaces `Public`; firewall enabled on all profiles, default inbound = block | |
-| Inbound allow rules naming TCP 445 | none enabled | |
-| Broad inbound allow rules for `System` | one built-in rule, "WFD Driver-only (TCP-In)": program `System`, any local port, any remote address, all profiles | **Open question.** If it is not restricted further by the platform, an authenticated remote user could reach SMB. Even then such a user can only connect and read (the pipe sends nothing and drops every connection); creating an instance or writing is denied by the pipe's DACL. |
+| SMB server (`LanmanServer`) | stopped, start type disabled | the SMB server service is off |
+| SMB server drivers `srv2`, `srvnet` | stopped | no component serves SMB (on 445 or 139) |
+| TCP 445 listeners | 0 | direct-hosted SMB is not offered |
+| TCP 139 listeners | 3 (NetBT running) | the NetBIOS session transport still listens; without the SMB server component it serves no SMB, so no `IPC$`/pipe namespace is reachable through it |
+| Anonymous pipe access | `RestrictNullSessAccess = 1`, no `NullSessionPipes` | also closed for anonymous sessions should SMB ever run |
+| Publication pipe DACL (existing pipe) | closed expected form: SYSTEM, Administrators, the creating account: full control (includes `FILE_CREATE_PIPE_INSTANCE`); Everyone and Anonymous: read only `0x120089` (no write, no instance creation); no deny ACEs | for an **existing** pipe, only processes of the owner's account (or SYSTEM/Administrators) can add a server instance |
+| SMB verdict | `closed_no_smb_server` | part (1) holds |
 
-**Owner confirmation needed (one of):**
-- A. The owner confirms from another device that TCP 445 of this laptop is not reachable (e.g. a
-  connection test from a phone/another PC on the same network) — then the boundary holds as is; or
-- B. The owner decides to close SMB inbound explicitly (owner action, not Claude's): either stop
-  and disable the `LanmanServer` service if no folder sharing is used, or add an inbound block
-  rule for TCP 445 on all profiles; or
-- C. The owner accepts the residual risk in writing: only an authenticated remote user, and only
-  "connect and read nothing"; no lock takeover is possible.
+**What the DACL does not prove.** It governs instances of a pipe that already exists. It does not
+reserve a free name system-wide: any local process could create the name first. On this
+single-user laptop the participants are the owner's own processes; the residual risk is
+unavailability (a squatted name makes every publication participant fail closed with
+`publication_lock_unavailable`/contended), never a corrupted or wrongly admitted generation.
 
-Without A, B or C, publication mode stays off.
+**Owner decision (2026-11-18/19): close the SMB server.** The owner stopped and disabled
+`LanmanServer` from an elevated shell and rebooted; the check above confirms the result. **The
+lock boundary condition is met.** If folder sharing is ever re-enabled (or the SMB drivers start
+again), publication mode must be switched off until this check passes again. Accepting a
+reachable SMB server is not an option of this runbook; it would need a contract change first.
 
-**Decision and result (2026-11-18/19): option B, done by the owner.** The owner stopped and
-disabled the `LanmanServer` service from an elevated shell. After a reboot: `LanmanServer`
-stopped/disabled, the SMB drivers `srv2`/`srvnet` stopped (manual start, no longer started), no
-listener on TCP 445. The pipe DACL is unchanged (instances: SYSTEM, Administrators, the owner's
-account only). The MCP and the tunnel came back after the reboot (`/healthz` 200). **The lock
-boundary condition is met.** If folder sharing is ever re-enabled, this condition must be
-re-checked before publication mode stays on.
+## 2. Package before activation
 
-## 2. Blockers before activation (one small package, Codex review)
+PR #192 (Codex review): owner CLI `jarvis-core/src/cli/publication-owner.js`
+(`enable`/`status`/`revoke`/`reset`/`clear-staging`; receipts come from the applied change),
+the lift rule for bound sources outside the SDR-1 attempt (Gmail is bound in the MCP but not
+granted to SDR-1; accepted by Codex), and the SDR-1 wiring (`run-sdr1-refresh.cmd` sixth argument,
+`register-sdr1-refresh-task.ps1 -PublicationRoot`). The MCP side needs two environment lines in
+the owner's `start-academic-refresh.ps1` (outside the repository):
+`ACADEMIC_REFRESH_READ_SOURCE=published_generation` and
+`ACADEMIC_REFRESH_PUBLICATION_ROOT=%LOCALAPPDATA%\Jarvis\published`.
 
-1. **Owner CLI.** `enable` / `status` / `revoke` / `reset` / `clear-staging` over the existing
-   functions. `enable` takes the binding from the same values the MCP start script uses
-   (account/mode for Moodle, Calendar, Gmail) and prints the resulting `bindingSetId`, which must
-   equal the MCP's. `status` prints only bounded fields (epoch, generation name/age, restrictions,
-   attempt outcome, writer-recovery flag).
-2. **Gmail is bound in the MCP but not granted to SDR-1.** The current SDR-1 grant is
-   `moodle + calendar`; the MCP binding is `moodle + calendar + gmail`. The publication binding must
-   equal the MCP's (same `bindingSetId`), so Gmail is bound but never part of an SDR-1 attempt, and
-   in revision 9 a restriction is lifted only for sources of the attempt: Gmail would stay
-   `publication_reset` for ever. Options:
-   - (a) contract change: lift with final-copy evidence also for bound sources outside the
-     attempt that did not fail in it (the evidence rule is writer-independent); Gmail is then
-     shown as fresh exactly when the copy proves a Gmail commit after the watermark;
-   - (b) grant Gmail to SDR-1 (depends on #189, Gmail per-message degradation);
-   - (c) accept a permanent `publication_reset` limitation on Gmail (it is health-only in the
-     MCP answer).
-   Recommendation: (a), reviewed by Codex.
-3. **Release wiring.** `scripts/sdr1/run-sdr1-refresh.cmd` gets an optional publication-root
-   argument passed to `--generation-publication-root`; `register-sdr1-refresh-task.ps1` gets a
-   matching optional parameter. The MCP side needs only two environment lines in the owner's
-   `start-academic-refresh.ps1` (outside the repository):
-   `ACADEMIC_REFRESH_READ_SOURCE=published_generation` and
-   `ACADEMIC_REFRESH_PUBLICATION_ROOT=%LOCALAPPDATA%\Jarvis\published`.
-
-## 3. Steps (after section 1 is confirmed and section 2 is merged)
+## 3. Steps (after #192 is merged)
 
 1. Build and activate a release with the package (existing `new-release.ps1` / smoke /
-   `activate-release.ps1`). MCP restart picks it up later; nothing is switched yet.
-2. Create `%LOCALAPPDATA%\Jarvis\published` (printable-ASCII path, no junction) and run the owner
-   CLI `enable` with the MCP binding. Check `status`: epoch 1, no generation, `publication_reset`.
-3. **Scheduler change (owner yes):** re-register the SDR-1 task with the publication root. Run it
+   `activate-release.ps1`). Nothing is switched yet.
+2. Re-run the boundary check; it must show `closed_no_smb_server` and the expected DACL.
+3. Create `%LOCALAPPDATA%\Jarvis\published` (printable-ASCII path, no junction) and run the owner
+   CLI `enable` with the MCP's own accounts and modes. The receipt's `bindingSetId` must equal the
+   MCP's. `status`: epoch 1, no generation, `publication_reset` on every bound source.
+4. **Scheduler change (owner yes):** re-register the SDR-1 task with `-PublicationRoot`. Run it
    once by hand. Expected receipt: `publication.status = "published"`; `status` shows a generation
-   and the restrictions that the copy's evidence could not lift yet.
-4. **MCP change (owner action, protected task):** add the two environment lines, restart the MCP
+   and the restrictions the copy's evidence could not lift yet.
+5. **MCP change (owner action, protected task):** add the two environment lines, restart the MCP
    task. Smoke: one `jarvis_academic_refresh` call; the answer must match the live answer except
    for downgrade-only limitations (`publication_*`).
-5. Observe two or three days: SDR-1 receipts (`publication.status`, warnings
+6. Observe two or three days: SDR-1 receipts (`publication.status`, warnings
    `publication_deferred/failed/refused`), the MCP answers, and `status`.
 
 Known operating effects: a publication-coupled SDR-1 run that cannot record its attempt (busy
@@ -88,11 +78,19 @@ lock, revoked, epoch mismatch, writer-recovery flag) stops without contacting an
 SDR-1 recovery the owner also runs the publication `reset` (the writer-recovery flag is cleared
 only there).
 
-## 4. Rollback (any time)
+## 4. Rollback
 
-1. Remove the two environment lines from `start-academic-refresh.ps1` and restart the MCP task:
-   the MCP reads the live World State again (the default path is unchanged code).
-2. Re-register SDR-1 without the publication root (or run `revoke`: then SDR-1 stops at start
-   until the root argument is removed — remove the argument first).
-3. Optionally `revoke` and delete `%LOCALAPPDATA%\Jarvis\published`. The World State itself is
-   never written by the publication; nothing else needs restoring.
+Ordinary rollback (no urgency), in this order:
+1. Confirm the live path is usable: the World State is not locked or in recovery (if it is, the
+   MCP will answer "unavailable" on the live path too; say so before switching).
+2. Remove the two environment lines from `start-academic-refresh.ps1` and restart the MCP task:
+   the MCP reads the live World State again (unchanged default code path). Smoke one call.
+3. Re-register the SDR-1 task **without** `-PublicationRoot`; check the new task action before the
+   next step. (Revoking first would make every publication-coupled SDR-1 run stop at start.)
+4. Optionally `revoke`.
+5. Separately, only after confirming that no reader or writer uses the root any more (MCP on the
+   live path, SDR-1 without the root, no pinned read in progress): delete
+   `%LOCALAPPDATA%\Jarvis\published`. The World State itself is never written by the publication.
+
+Urgent revocation of access: `revoke` first is allowed; the stated consequence is that SDR-1
+refreshes stop until step 3 is done, and the MCP answers "unavailable" until step 2 is done.
