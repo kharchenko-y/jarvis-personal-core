@@ -383,7 +383,7 @@ test("#181 REV7 P1-3: preparing a second candidate never removes a finished one 
   await assert.rejects(ownerClearStaging(fixture.root, { publishersStopped: true }), { code: "publication_staging_cleanup_requires_revoked" });
   await ownerRevokePublication(fixture.root, { nowUnix: START + 2 });
   await assert.rejects(ownerClearStaging(fixture.root), { code: "publication_publishers_not_confirmed_stopped" });
-  assert.deepEqual(await ownerClearStaging(fixture.root, { publishersStopped: true }), { removed: 2, failed: 0 }, "the orphan candidate and its reservation");
+  assert.deepEqual(await ownerClearStaging(fixture.root, { publishersStopped: true }), { removed: 2, failed: 0, complete: true }, "the orphan candidate and its reservation");
   assert.equal(fs.existsSync(second.stagingPath), false);
 });
 
@@ -533,7 +533,7 @@ test("#181 REV8 P1-2: a crashed publisher's reservation keeps counting until the
   await assert.rejects(createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits }),
     { code: "publication_budget_exceeded" });
   await ownerRevokePublication(a.root, { nowUnix: START });
-  assert.deepEqual(await ownerClearStaging(a.root, { publishersStopped: true }), { removed: 1, failed: 0 });
+  assert.deepEqual(await ownerClearStaging(a.root, { publishersStopped: true }), { removed: 1, failed: 0, complete: true });
   const prepared = await createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING, limits });
   assert.ok(fs.existsSync(prepared.stagingPath));
 });
@@ -552,4 +552,18 @@ test("#181 REV8 P1-2: rotation frees capacity for the next candidate", async (t)
     assert.equal(committed.publication, "published");
     assert.equal(fs.readdirSync(publicationPaths(a.root).generations).length, 1, "the previous unpinned copy was rotated out");
   }
+});
+
+test("#192 P2: a corrupted or oversized reservation makes the budget scan incomplete (refused)", async (t) => {
+  const a = createFixture(t);
+  const staging = publicationPaths(a.root).staging;
+  fs.mkdirSync(staging, { recursive: true });
+  const file = path.join(staging, "res-00000000000000aa-11111111-2222-4333-8444-555555555555.json");
+  for (const content of ["{not json", JSON.stringify({ bytes: 5, extra: 1 }), JSON.stringify({ bytes: 5, pad: "x".repeat(400) }), JSON.stringify({ bytes: -1 })]) {
+    fs.writeFileSync(file, content);
+    await assert.rejects(createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING }), { code: "publication_budget_unknown" });
+  }
+  fs.rmSync(file);
+  const prepared = await createPublicationCandidate({ root: a.root, dbPath: a.dbPath, binding: BINDING });
+  assert.ok(fs.existsSync(prepared.stagingPath));
 });

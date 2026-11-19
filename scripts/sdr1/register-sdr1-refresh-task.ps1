@@ -6,7 +6,7 @@ Default is a PREVIEW: nothing is created or changed unless -Register is passed.
 The protected task "Jarvis Academic Refresh MCP" is never touched.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sdr1\register-sdr1-refresh-task.ps1 `
-    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-StateDir C:\abs\sdr1-refresh -MoodleEnv C:\abs\moodle.env] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
+    -RepoRoot C:\path\to\checkout -DbPath C:\path\to\world-state.sqlite [-CredentialsDir C:\path\to\credentials] [-StateDir C:\abs\sdr1-refresh -MoodleEnv C:\abs\moodle.env [-PublicationRoot C:\abs\published]] [-Morning 06:00] [-Afternoon 15:00] [-Evening 20:00] [-NoLogonRun] [-Register]
 
 Release-folder layout (docs/jarvis/RELEASE_FOLDER_PLAN.md): -StateDir and -MoodleEnv (absolute,
 both or neither) keep SDR-1 state and the Moodle env file outside the code folder. They are the
@@ -30,6 +30,9 @@ param(
   # Release-folder layout: absolute SDR-1 state directory and Moodle env file (both or neither).
   [string]$StateDir = "",
   [string]$MoodleEnv = "",
+  # Published generation (#181): absolute publication root (printable ASCII, existing plain
+  # directory). Off unless given; needs the release layout (StateDir/MoodleEnv).
+  [string]$PublicationRoot = "",
   [string]$Morning = "06:00",
   [string]$Afternoon = "15:00",
   # Evening run keeps 6h workload scopes fresh into the evening (Fable F2).
@@ -72,6 +75,21 @@ if ($StateDir) {
   $StateDir = (Resolve-Path -LiteralPath $StateDir).Path.TrimEnd('\')
   $MoodleEnv = (Resolve-Path -LiteralPath $MoodleEnv).Path
   $argument += ' "' + $StateDir + '" "' + $MoodleEnv + '"'
+}
+if ($PublicationRoot) {
+  if (-not $StateDir) { throw "PublicationRoot needs StateDir/MoodleEnv (wrapper argument order)." }
+  # A subset of the Node rule that is also inert inside `cmd.exe /c "..."` (no % ! ^ & | < > ( ) "),
+  # never a drive root (TrimEnd would turn "C:\" into the drive-relative "C:").
+  if ($PublicationRoot -notmatch '^[A-Za-z]:\\[A-Za-z0-9 ._\\-]+$') { throw "PublicationRoot must be an absolute path of letters, digits, space, dot, underscore, hyphen." }
+  $full = [System.IO.Path]::GetFullPath($PublicationRoot).TrimEnd([char]92)
+  if ($full.Length -le 2) { throw "PublicationRoot must not be a drive root." }
+  $rootItem = Get-Item -LiteralPath $full -ErrorAction Stop
+  if (-not $rootItem.PSIsContainer) { throw "PublicationRoot must be an existing directory." }
+  # Every component of the chain must be a plain directory, as the Node lock helper requires.
+  for ($part = $rootItem; $null -ne $part; $part = $part.Parent) {
+    if ($part.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "PublicationRoot must not contain a junction or symbolic link." }
+  }
+  $argument += ' "' + $rootItem.FullName.TrimEnd([char]92) + '"'
 }
 $argument += '"'
 $stopPath = $(if ($StateDir) { Join-Path $StateDir "STOP" } else { "data\sdr1-refresh\STOP" })
