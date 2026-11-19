@@ -34,6 +34,14 @@ Result on the target laptop, 2026-11-17 (Windows 11, normal user):
 
 Without A, B or C, publication mode stays off.
 
+**Decision and result (2026-11-18/19): option B, done by the owner.** The owner stopped and
+disabled the `LanmanServer` service from an elevated shell. After a reboot: `LanmanServer`
+stopped/disabled, the SMB drivers `srv2`/`srvnet` stopped (manual start, no longer started), no
+listener on TCP 445. The pipe DACL is unchanged (instances: SYSTEM, Administrators, the owner's
+account only). The MCP and the tunnel came back after the reboot (`/healthz` 200). **The lock
+boundary condition is met.** If folder sharing is ever re-enabled, this condition must be
+re-checked before publication mode stays on.
+
 ## 2. Blockers before activation (one small package, Codex review)
 
 1. **Owner CLI.** `enable` / `status` / `revoke` / `reset` / `clear-staging` over the existing
