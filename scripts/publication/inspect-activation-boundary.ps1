@@ -12,9 +12,19 @@
 #
 # Usage (Windows PowerShell 5.1 or 7, normal user):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publication\inspect-activation-boundary.ps1 -NodeExe "C:\Program Files\nodejs\node.exe"
+#
+# Synthetic self-test parameters (never needed for the real check):
+#   -TestTempBase <dir>        create the temporary directory under <dir> (a missing <dir> exercises
+#                              the creation failure path)
+#   -TestHolderHoldSeconds <n> how long the Node holder keeps the pipe (default 15)
+#   -TestHolderWaitSeconds <n> how long to wait for the holder to exit (default 25); a wait shorter
+#                              than the hold exercises the kill-and-confirm path
 param(
   [Parameter(Mandatory = $true)][string]$NodeExe,
-  [switch]$IncludeRaw
+  [switch]$IncludeRaw,
+  [string]$TestTempBase = "",
+  [ValidateRange(1, 120)][int]$TestHolderHoldSeconds = 15,
+  [ValidateRange(1, 120)][int]$TestHolderWaitSeconds = 25
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 3
@@ -90,26 +100,34 @@ public static class JarvisPipeAcl {
 function UnsignedMask($ace) { [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$ace.AccessMask), 0) }
 
 $pipe = [pscustomobject]@{ verdict = "unknown" }
-$cleanup = "not_attempted"
 $tempRoot = $null
+$createdByThisRun = $false
+$ownFiles = @()
 $holder = $null
+$holderExit = "not_started"
 try {
-  $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("jarvis-acl-check-" + [guid]::NewGuid().ToString("N").Substring(0, 12))
-  New-Item -ItemType Directory -Path $tempRoot | Out-Null
+  $base = if ($TestTempBase) { $TestTempBase } else { [System.IO.Path]::GetTempPath() }
+  if (-not (Test-Path -LiteralPath $base -PathType Container)) { throw "temporary base is not an existing directory" }
+  $candidate = Join-Path $base ("jarvis-acl-check-" + [guid]::NewGuid().ToString("N").Substring(0, 12))
+  New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
+  $tempRoot = $candidate
+  $createdByThisRun = $true
   $endpointFile = Join-Path $tempRoot "endpoint.txt"
   $holderFile = Join-Path $tempRoot "holder.mjs"
+  $ownFiles = @($endpointFile, $holderFile)
   Set-Content -LiteralPath $holderFile -Encoding UTF8 -Value @"
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
-const [moduleFile, root, out] = process.argv.slice(2);
+const [moduleFile, root, out, holdMs] = process.argv.slice(2);
 const { publicationLockName, acquirePublicationLock } = await import(pathToFileURL(moduleFile).href);
 const { endpoint } = publicationLockName(root);
 const lock = await acquirePublicationLock(endpoint, { deadlineAt: Date.now() + 2000 });
 if (lock.status !== 'acquired') { fs.writeFileSync(out, 'FAILED ' + lock.status); process.exit(2); }
 fs.writeFileSync(out, endpoint);
-setTimeout(async () => { await lock.release(); process.exit(0); }, 15000);
+setTimeout(async () => { await lock.release(); process.exit(0); }, Number(holdMs));
 "@
-  $holder = Start-Process -FilePath $NodeExe -ArgumentList @("`"$holderFile`"", "`"$lockModule`"", "`"$tempRoot`"", "`"$endpointFile`"") -PassThru -WindowStyle Hidden
+  $holder = Start-Process -FilePath $NodeExe -ArgumentList @("`"$holderFile`"", "`"$lockModule`"", "`"$tempRoot`"", "`"$endpointFile`"", "$($TestHolderHoldSeconds * 1000)") -PassThru -WindowStyle Hidden
+  $holderExit = "running"
   $deadline = (Get-Date).AddSeconds(10)
   while (-not (Test-Path -LiteralPath $endpointFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
   $endpoint = if (Test-Path -LiteralPath $endpointFile) { (Get-Content -LiteralPath $endpointFile -Raw).Trim() } else { "FAILED timeout" }
@@ -138,31 +156,42 @@ setTimeout(async () => { await lock.release(); process.exit(0); }, 15000);
     }
     if ($shape -eq "expected" -and $seen.Count -ne $expected.Count) { $shape = "missing_ace" }
   }
+  $ownerMatches = ($null -ne $raw.Owner) -and ($raw.Owner.Value -eq $me)
+  # Positive only with the expected DACL AND the checking account as owner (the owner controls the DACL).
+  $positive = ($shape -eq "expected") -and $ownerMatches
   $pipe = [pscustomobject]@{
-    verdict = $(if ($shape -eq "expected") { "instances_only_system_admins_current_user" } else { "unknown" })
+    verdict = $(if ($positive) { "instances_only_system_admins_current_user" } else { "unknown" })
     daclShape = $shape
-    ownerIsCurrentUser = ($raw.Owner.Value -eq $me)
+    ownerMatchesCheckingAccount = $ownerMatches
+  }
+  if ($positive) {
     # 0x001F01FF includes FILE_CREATE_PIPE_INSTANCE (0x4); 0x00120089 is read-only (no 0x2/0x4).
-    instanceCreators = @("system", "administrators", "current_user")
-    readOnly = @("everyone", "anonymous")
+    $pipe | Add-Member -NotePropertyName instanceCreators -NotePropertyValue @("system", "administrators", "current_user")
+    $pipe | Add-Member -NotePropertyName readOnly -NotePropertyValue @("everyone", "anonymous")
   }
   if ($IncludeRaw) { $pipe | Add-Member -NotePropertyName sddl -NotePropertyValue $sddl }
 } catch {
   $pipe = [pscustomobject]@{ verdict = "unknown"; error = $_.Exception.GetType().Name }
 } finally {
   if ($holder) {
-    if (-not $holder.WaitForExit(20000)) { try { $holder.Kill() } catch {} }
-  }
-  if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) {
-    $tempBase = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
-    if ([System.IO.Path]::GetFullPath($tempRoot).StartsWith($tempBase) -and (Split-Path -Leaf $tempRoot) -like "jarvis-acl-check-*") {
-      try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop } catch {}
-      $cleanup = $(if (Test-Path -LiteralPath $tempRoot) { "failed" } else { "verified" })
+    if ($holder.WaitForExit($TestHolderWaitSeconds * 1000)) {
+      $holderExit = "exited"
     } else {
-      $cleanup = "refused_unexpected_path"
+      try { $holder.Kill() } catch {}
+      $holderExit = $(if ($holder.WaitForExit(5000)) { "killed_and_exited" } else { "not_confirmed" })
     }
-  } elseif ($tempRoot) {
-    $cleanup = "verified"
+  }
+}
+
+# Cleanup: only this run's own known files and then the (now empty) directory it created.
+$cleanup = "not_created"
+if ($createdByThisRun) {
+  if ($holderExit -eq "not_confirmed" -or $holderExit -eq "running") {
+    $cleanup = "held_holder_not_confirmed"
+  } else {
+    foreach ($file in $ownFiles) { if (Test-Path -LiteralPath $file) { try { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } catch {} } }
+    try { Remove-Item -LiteralPath $tempRoot -Force -ErrorAction Stop } catch {}
+    $cleanup = $(if (Test-Path -LiteralPath $tempRoot) { "failed" } else { "verified" })
   }
 }
 
@@ -180,7 +209,10 @@ $result = [pscustomobject]@{
     networkProfilesAuxiliary = $(if ($profiles.ok) { $profiles.value } else { "unknown" })
   }
   pipe = $pipe
+  holderExit = $holderExit
   cleanup = $cleanup
+  # The only verdict that admits activation (runbook step 2).
+  admitted = ($smbVerdict -eq "closed_no_smb_server") -and ($pipe.verdict -eq "instances_only_system_admins_current_user") -and ($cleanup -eq "verified")
 }
 if ($IncludeRaw) { $result | Add-Member -NotePropertyName user -NotePropertyValue ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) }
 $result | ConvertTo-Json -Depth 6

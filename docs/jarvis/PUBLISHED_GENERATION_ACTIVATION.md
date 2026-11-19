@@ -31,7 +31,9 @@ Result on the target laptop, 2026-11-19 (after the owner's change below and a re
 | TCP 139 listeners | 3 (NetBT running) | the NetBIOS session transport still listens; without the SMB server component it serves no SMB, so no `IPC$`/pipe namespace is reachable through it |
 | Anonymous pipe access | `RestrictNullSessAccess = 1`, no `NullSessionPipes` | also closed for anonymous sessions should SMB ever run |
 | Publication pipe DACL (existing pipe) | closed expected form: SYSTEM, Administrators, the creating account: full control (includes `FILE_CREATE_PIPE_INSTANCE`); Everyone and Anonymous: read only `0x120089` (no write, no instance creation); no deny ACEs | for an **existing** pipe, only processes of the owner's account (or SYSTEM/Administrators) can add a server instance |
+| Pipe owner | the checking account | the owner controls the DACL; a positive pipe verdict requires it |
 | SMB verdict | `closed_no_smb_server` | part (1) holds |
+| Temporary holder / cleanup | holder exited (or killed and its exit confirmed); own files and own directory removed | the check left nothing behind |
 
 **What the DACL does not prove.** It governs instances of a pipe that already exists. It does not
 reserve a free name system-wide: any local process could create the name first. On this
@@ -60,7 +62,13 @@ the owner's `start-academic-refresh.ps1` (outside the repository):
 
 1. Build and activate a release with the package (existing `new-release.ps1` / smoke /
    `activate-release.ps1`). Nothing is switched yet.
-2. Re-run the boundary check; it must show `closed_no_smb_server` and the expected DACL.
+2. Re-run the boundary check **as the account that will run the MCP and SDR-1, with the same
+   `node.exe`**. Activation is admitted only with `admitted: true`, i.e. all three: SMB verdict
+   `closed_no_smb_server`; pipe verdict `instances_only_system_admins_current_user` (expected
+   DACL **and** the checking account as owner); `cleanup: verified` (holder exit confirmed, own
+   files removed). Any `unknown`, `held_holder_not_confirmed` or `failed` keeps activation on hold.
+   During the separately agreed activation also confirm that both participants (MCP task and
+   SDR-1 task) run locally under that same account with that same Node runtime.
 3. Create `%LOCALAPPDATA%\Jarvis\published` (printable-ASCII path, no junction) and run the owner
    CLI `enable` with the MCP's own accounts and modes. The receipt's `bindingSetId` must equal the
    MCP's. `status`: epoch 1, no generation, `publication_reset` on every bound source.
@@ -72,6 +80,10 @@ the owner's `start-academic-refresh.ps1` (outside the repository):
    for downgrade-only limitations (`publication_*`).
 6. Observe two or three days: SDR-1 receipts (`publication.status`, warnings
    `publication_deferred/failed/refused`), the MCP answers, and `status`.
+
+`clear-staging` reports `complete: false` when its bounded pass did not see the whole staging
+directory or a removal failed; repeated `false` means the directory holds entries the cleanup does
+not own (look at it; do not delete by hand while a publisher may run).
 
 Known operating effects: a publication-coupled SDR-1 run that cannot record its attempt (busy
 lock, revoked, epoch mismatch, writer-recovery flag) stops without contacting any source; after an
