@@ -293,3 +293,85 @@ test("#181 MCP: published mode never falls back to the live database", async (t)
   assert.equal(runner.pool.used, 0);
   assert.deepEqual(fs.readdirSync(p.pins), []);
 });
+
+// ------------------------------------------------------------------ #193 review 03: Gmail bound end to end
+
+const GMAIL_ACCOUNT = "gmail.0123456789abcdef01234567";
+
+async function ingestGmail(dbPath, { limited }) {
+  const { createGmailReadonlyReceiptsAdapter } = await import("../src/adapters/gmail-readonly-receipts.js");
+  const { runIngestion } = await import("../src/ingest.js");
+  const internalDate = String((OBSERVED - 600) * 1_000);
+  const message = (id, bodyBytes) => ({
+    id, threadId: `thread-${id}`, internalDate, sizeEstimate: bodyBytes,
+    payload: {
+      mimeType: "text/plain", filename: "",
+      headers: [{ name: "Subject", value: `Subject ${id}` }, { name: "From", value: "sender@vu.lt" }],
+      body: { size: bodyBytes, data: Buffer.alloc(bodyBytes, 0x41).toString("base64url") },
+    },
+  });
+  const ids = ["normal", ...Array.from({ length: limited }, (_, index) => `big-${index}`)];
+  const client = {
+    async listMessages({ q }) {
+      return { messages: q.includes("from:vu.lt") ? ids.map((id) => ({ id, threadId: `thread-${id}` })) : [] };
+    },
+    async getMessage({ id }) { return message(id, id === "normal" ? 64 : 5_000); },
+  };
+  const store = openStore(dbPath);
+  try {
+    const adapter = createGmailReadonlyReceiptsAdapter({
+      client, account: GMAIL_ACCOUNT, store, now: () => OBSERVED * 1_000, maxPagesPerFamily: 1, maxRawMessageBytes: 4_096,
+    });
+    await runIngestion({
+      store, adapter, config: { operationMode: "read_only" }, logger: { info() {}, warn() {}, error() {} },
+      scope: "academic_mail_receipts", now: () => new Date(OBSERVED * 1_000),
+    });
+  } finally {
+    store.close();
+  }
+}
+
+test("#193 r3: Gmail bound end to end; live and published carry limited/2, a Gmail restriction downgrades it to unknown/null", async (t) => {
+  keepAlive(t);
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "jarvis-pub-gmail-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, "world-state.sqlite");
+  createWorldState(dbPath);
+  await ingestGmail(dbPath, { limited: 2 });
+  const root = path.join(dir, "published");
+  fs.mkdirSync(root);
+  const gmail = { gmailMode: "bound", gmailAccount: GMAIL_ACCOUNT };
+  const live = baseConfig(dbPath, gmail);
+  const published = baseConfig(dbPath, { ...gmail, readSource: "published_generation", publicationRoot: root });
+  await ownerEnablePublication(root, { binding: publicationBindingFromConfig(published), nowUnix: OBSERVED - 1_000 });
+  const committed = await publish(root, dbPath, published, { sources: { moodle: "verified", gmail: "verified" } });
+  assert.equal(committed.restrictedSources.length, 0);
+  const runner = createPublishedRequestRunner();
+  const assessment = (result) => {
+    const block = result.structuredContent.gmailContentAssessment;
+    return [block.assessment, block.limitedMessages];
+  };
+
+  const liveResult = await call(live, runRequestWorker);
+  assert.equal(liveResult.structuredContent.academicRefresh.outcome, "success");
+  assert.deepEqual(assessment(liveResult), ["limited", 2]);
+  const publishedResult = await call(published, runner);
+  assert.deepEqual(publishedResult.structuredContent, liveResult.structuredContent);
+  assert.deepEqual(assessment(publishedResult), ["limited", 2]);
+
+  // a failed Gmail refresh restricts Gmail in the next publication attempt (no new copy)
+  await publish(root, dbPath, published, { at: OBSERVED + 20, sources: { moodle: "verified", gmail: "failed" }, copy: false });
+  const restricted = await call(published, runner);
+  assert.equal(restricted.isError, false);
+  assert.deepEqual(assessment(restricted), ["unknown", null]);
+  const gmailSource = restricted.structuredContent.academicRefresh.sources.find((source) => source.sourceId === "gmail");
+  assert.equal(gmailSource.status, "stale_verified");
+  assert.equal(gmailSource.freshnessState, "stale");
+  assert.ok(gmailSource.limitations.includes("publication_refresh_failed"));
+  const parsed = JSON.parse(restricted.content[0].text);
+  assert.deepEqual(parsed.gmailContentAssessment, restricted.structuredContent.gmailContentAssessment);
+  assert.ok(!restricted.content[0].text.includes("\"limitedMessages\":2"));
+  await settle();
+  assert.equal(runner.pool.used, 0);
+  assert.deepEqual(fs.readdirSync(publicationPaths(root).pins), []);
+});
