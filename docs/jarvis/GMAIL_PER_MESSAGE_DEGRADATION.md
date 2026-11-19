@@ -1,4 +1,4 @@
-# Gmail per-message degradation (H2.1) — design proposal, revision 2
+# Gmail per-message degradation (H2.1) — design proposal, revision 3
 
 Status: **design only**. Changes Gmail World State promotion semantics (dangerous class): needs
 Codex review before implementation, then the owner's yes to put `gmail` back into the SDR-1 grant.
@@ -8,6 +8,12 @@ separating enumeration from content and asked for two refinements, the exact enu
 with the two different size limits kept apart, and the Teams intake checking content coverage
 before recognition. Both are below ("Enumeration contract and the two limits", "Teams intake
 order"), with the P2 notes on health v2 and the MCP answer.
+
+Revision 3 (2026-11-19) answers `CODEX_REVIEW_GMAIL_DEGRADATION_02.REVIEW.md` (direction and both
+fixes accepted): the same message matched by several query families stays normal (one get, one
+receipt), only a conflicting identity fails; a stopped walk separates a malformed structure that
+was actually read from the unverified rest; and `contentCoverage` gets an exact `unknown` form for
+failed or incomplete polls ("Acceptance table").
 
 ## Problem
 
@@ -52,7 +58,8 @@ whether the **receipt enumeration** is complete. Two coverages are being conflat
    degrade only on size).
 3. **Health v2 separates the coverages.** New fields:
    `enumerationComplete` (= today's `scopeComplete && !paginationTruncated && !responseTruncated`),
-   `contentLimitedMessages` (count), `contentCoverage: "complete" | "limited"`.
+   `contentLimitedMessages` (count, or `null`), `contentCoverage: "complete" | "limited" | "unknown"`
+   (exact rules in "Acceptance table").
    `state`: `healthy` only when both are complete; `healthy_content_limited` when enumeration is
    complete and only content is limited; `degraded` otherwise.
 4. **Promotion uses enumeration coverage.** `gmailHealthPromotable` accepts `healthy` and
@@ -88,7 +95,9 @@ The two get distinct codes in telemetry and tests (`transport_response_too_large
 as proof of which layer stopped it.
 
 **Order inside one message:** (1) parse identity strictly (`id`, `threadId`, `internalDate`);
-(2) match it against the `list` entry and check duplicates **before** the content parser runs;
+(2) match it against the `list` entry and check identity conflicts **before** the content parser
+runs (the same id with the same `threadId` in several query families is normal: families are merged
+and exactly one `get` is made per id; the same id with a different `threadId` is a conflict);
 (3) only then call the content parser. The parser may degrade only for a closed set of reasons it
 raises itself (`mime_depth | mime_parts | inline_bytes | attachment_metadata | header_length |
 text_length`); malformed JSON, malformed MIME, invalid base64 or any other error still fails the
@@ -102,11 +111,29 @@ is not successful, nothing advances).
 `bodyHtml: null`, `attachmentHints: []`; `bodyCoverage: "content_limit_exceeded"`,
 `contentLimitReason: <one of the closed set>`; the existing read-only authority flags unchanged.
 
-Synthetic tests (in addition to the list below): a foreign id or thread **together with** an
-oversized body → poll fails (identity first); malformed JSON and malformed MIME on an oversized
-message → poll fails; a transport 4 MiB refusal → poll fails, no checkpoint; duplicate ids in
-`list` → poll fails; an error on a late page after earlier content-limited messages → poll fails,
-nothing advances, earlier envelopes are not promoted.
+## Acceptance table (revision 3)
+
+| # | Synthetic case | Expected |
+| --- | --- | --- |
+| A1 | One oversized message among normal ones (content parser limit) | poll succeeds; one receipt per message; `contentLimitedMessages = 1`; `contentCoverage = "limited"`; `state = healthy_content_limited`; checkpoint advances |
+| A2 | Same id **and** same `threadId` matched by two query families | **GREEN**: families merged, exactly one `get`, one receipt, the existing duplicate-match counter kept; nothing fails |
+| A3 | Same id with a **different** `threadId` in two families (or `get` thread differs from `list`) | **RED**: identity conflict, poll fails, no promotion, no checkpoint |
+| A4 | Foreign id or thread in `get` **together with** an oversized body | poll fails (identity is checked before the content parser) |
+| A5 | Malformed JSON, or a malformed MIME structure the parser actually read (invalid base64, bad part headers) on an oversized message | poll fails (no degradation on malformed) |
+| A6 | Size limit reached before the parser reaches a later part that would be malformed | the message degrades for the limit; the unread part is not inspected (no reading beyond the bound) and is reported only as content-limited, never as "valid" |
+| A7 | Transport refusal over 4 MiB | poll fails, `transport_response_too_large`, no checkpoint |
+| A8 | `list` error on a later page after earlier refs were collected (no `get` started yet) | poll fails; nothing advances; health `contentCoverage = "unknown"`, `contentLimitedMessages = null` |
+| A9 | `get` error after an earlier message was already received as content-limited | poll fails; **no receipt of this poll** is published (neither normal nor limited); `contentCoverage = "unknown"`, counter `null` |
+| A10 | Pagination truncation | `enumerationComplete = false`, `degraded`, not promotable, no checkpoint, `contentCoverage = "unknown"` |
+| A11 | Externalized text body only | `contentCoverage = "limited"`, still promotable |
+| A12 | v2 negative checks | `contentCoverage = "complete"` or counter `0` is **rejected** when the poll failed or the enumeration is incomplete; `healthy_content_limited` requires `0 < counter <= acquiredMessages`; complete content requires counter `0` |
+| A13 | v1 health row (no `contentCoverage`) | read as `unknown` content assessment; strict v1 exact-key and fingerprint validation unchanged; replay digest of an old database stable |
+| A14 | Source state | existing `unknown` / `unavailable` source states from the current freshness policy are kept; a v2 field never upgrades them |
+
+**`contentCoverage` exact form:** `complete` (enumeration complete, counter `0`), `limited`
+(enumeration complete, `0 < counter <= acquiredMessages`), `unknown` (poll failed or enumeration
+incomplete; counter `null`). The MCP projection maps `unknown` and the absent v1 field to
+"content assessment unknown" and stays `health_only`.
 
 ## Teams intake order (revision 2, review P1-2)
 
@@ -160,7 +187,7 @@ Reviewer: please confirm or reject this reading of the invariant.
 - Externalized text body → `contentCoverage: limited`, still promotable.
 - Pagination truncation → still `degraded`, not promotable, no checkpoint advance.
 - Health v1 rows already in World State still validate (replay); v2 rows validate; replay digest
-  stable for a database written before the change.
+  stable for a database written before the change (see A12–A13).
 - Semantic intake with a content-limited message → content unknown, no fact derived.
 - MCP Gmail health shows the content-limited count; no subject/from of that message anywhere.
 
