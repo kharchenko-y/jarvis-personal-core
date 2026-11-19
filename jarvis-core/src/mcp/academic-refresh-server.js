@@ -7,17 +7,17 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import * as z from "zod/v4";
 import {
-  ACADEMIC_REFRESH_MCP_ADAPTER_V2_VERSION as ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+  ACADEMIC_REFRESH_MCP_ADAPTER_V3_VERSION as ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
   ACADEMIC_REFRESH_MCP_ANNOTATIONS,
   ACADEMIC_REFRESH_MCP_FAILURE_CODES,
   ACADEMIC_REFRESH_MCP_LIMITS,
   ACADEMIC_REFRESH_MCP_TOOL_NAME,
-  ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION as ACADEMIC_REFRESH_MCP_WIRE_VERSION,
+  ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION as ACADEMIC_REFRESH_MCP_WIRE_VERSION,
   AcademicRefreshMcpContractError,
-  buildAdapterFailureWireObjectV2 as buildAdapterFailureWireObject,
+  buildAdapterFailureWireObjectV3 as buildAdapterFailureWireObject,
   buildRuntimeBoundary,
-  toolResultFromPublicObjectV2 as toolResultFromPublicObject,
-  validatePublicWireObjectV2 as validatePublicWireObject,
+  toolResultFromPublicObjectV3 as toolResultFromPublicObject,
+  validatePublicWireObjectV3 as validatePublicWireObject,
 } from "./academic-refresh-contract.js";
 import {
   AcademicRefreshMcpConfigurationError,

@@ -350,3 +350,44 @@ test("H2.1: limited Gmail content reaches the academic-refresh projection only a
   assert.notEqual(refresh.coverage.state, "complete");
   assert.equal(refresh.coverage.globalAbsenceClaimAllowed, false);
 });
+
+test("H2.1 wire v3: the standard MCP projector carries limited/N, complete/0 and unknown/null; wire v2 keeps its form", async () => {
+  const { gmailContentAssessment } = await import("../src/mcp/academic-refresh-runtime.js");
+  const contract = await import("../src/mcp/academic-refresh-contract.js");
+  const config = { storeRole: "test", calendarMode: "disabled", gmailMode: "bound" };
+  const runtimeBoundary = () => contract.buildRuntimeBoundary(config, { representations: { moodle: "represented", calendar: "disabled", gmail: "represented" } });
+  const build = (model) => {
+    const academicRefresh = buildAcademicRefreshV2({ morningShadowReadModel: model });
+    const wire = contract.buildAcademicWireObjectV3({ academicRefresh, runtimeBoundary: runtimeBoundary(), gmailContentAssessment: gmailContentAssessment(model, config) });
+    return contract.toolResultFromPublicObjectV3(wire);
+  };
+  const shape = (tool) => [tool.structuredContent.gmailContentAssessment.assessment, tool.structuredContent.gmailContentAssessment.limitedMessages];
+  const args = (n) => ({ store: storeFixture({ gmailContentLimited: n }), moodleAccount: "emokymai.vu.lt", gmailAccount: "default", calendarAccount: null, manualAccount: null, nowUnix });
+
+  const limited = build(buildLocalMorningShadowReadModel(args(2)));
+  assert.deepEqual(shape(limited), ["limited", 2]);
+  assert.deepEqual(JSON.parse(limited.content[0].text).gmailContentAssessment, limited.structuredContent.gmailContentAssessment);
+  assert.equal(limited.structuredContent.gmailContentAssessment.absenceClaimAllowed, false);
+  assert.equal(limited.structuredContent.gmailContentAssessment.mode, "health_only");
+
+  assert.deepEqual(shape(build(buildLocalMorningShadowReadModel(args(0)))), ["complete", 0]);
+
+  // an expired window and a v1 row never become a fresher or more confident claim
+  const base = buildLocalMorningShadowReadModel(args(2));
+  const expired = { ...base, gmail: { ...base.gmail, freshness: { ...base.gmail.freshness, state: "expired" } } };
+  assert.deepEqual(shape(build(expired)), ["unknown", null]);
+  const v1 = { ...base, gmail: { ...base.gmail, contentCoverage: "unknown", contentLimitedMessages: null } };
+  assert.deepEqual(shape(build(v1)), ["unknown", null]);
+  assert.equal(gmailContentAssessment(base, { gmailMode: "disabled" }).assessment, "not_applicable");
+
+  // the old wire v2 form is unchanged and strict
+  const academicRefresh = buildAcademicRefreshV2({ morningShadowReadModel: base });
+  const v2 = contract.buildAcademicWireObjectV2({ academicRefresh, runtimeBoundary: runtimeBoundary() });
+  assert.equal(v2.version, "academic-refresh-mcp-wire-v2");
+  assert.equal(Object.hasOwn(v2, "gmailContentAssessment"), false);
+  assert.throws(() => contract.validatePublicWireObjectV2({ ...v2, gmailContentAssessment: limited.structuredContent.gmailContentAssessment }));
+  // v3 rejects inconsistent assessments
+  for (const bad of [["limited", 0], ["complete", 1], ["unknown", 0], ["limited", null]]) {
+    assert.throws(() => contract.gmailContentAssessmentOf(bad[0], bad[1]), JSON.stringify(bad));
+  }
+});

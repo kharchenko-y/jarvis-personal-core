@@ -23,10 +23,10 @@ import {
 } from "../src/mcp/academic-refresh-server.js";
 import {
   ACADEMIC_REFRESH_MCP_LIMITS,
-  buildAcademicWireObjectV2 as buildAcademicWireObject,
-  buildAdapterFailureWireObjectV2 as buildAdapterFailureWireObject,
+  buildAcademicWireObjectV3 as buildAcademicWireObject,
+  buildAdapterFailureWireObjectV3 as buildAdapterFailureWireObject,
   buildRuntimeBoundary,
-  toolResultFromPublicObjectV2 as toolResultFromPublicObject,
+  toolResultFromPublicObjectV3 as toolResultFromPublicObject,
 } from "../src/mcp/academic-refresh-contract.js";
 import { workerRuntimeConfig } from "../src/mcp/academic-refresh-config.js";
 import { openStore } from "../src/store.js";
@@ -133,7 +133,7 @@ test("/healthz is liveness/version only and never runs Worker", async () => {
     assert.deepEqual(await response.json(), {
       ok: true,
       service: "jarvis-academic-refresh",
-      version: "academic-refresh-mcp-adapter-v2",
+      version: "academic-refresh-mcp-adapter-v3",
     });
     assert.equal(workerCalls, 0);
   } finally {
@@ -528,8 +528,8 @@ test("post-launch server terminal errors fail closed with finite local diagnosti
   assert.equal(records.length, 1);
   assert.deepEqual(records[0], {
     event: "mcp_server_terminal_error",
-    adapterVersion: "academic-refresh-mcp-adapter-v2",
-    wireVersion: "academic-refresh-mcp-wire-v2",
+    adapterVersion: "academic-refresh-mcp-adapter-v3",
+    wireVersion: "academic-refresh-mcp-wire-v3",
     academicRefreshVersion: "academic-refresh-v2",
     runningSha: cfg.runningSha,
     storeRoleConfigured: cfg.storeRole,

@@ -177,8 +177,15 @@ function normalizePollSummary(poll) {
   let contentCoverage;
   let contentLimitedMessages;
   if (poll.contentCoverage === undefined && poll.contentLimitedMessages === undefined) {
-    contentCoverage = poll.bodyCoverageLimited ? "unknown" : "complete";
-    contentLimitedMessages = contentCoverage === "complete" ? 0 : null;
+    // Older poll shape. It can be represented only when it proves complete content; a complete
+    // enumeration with limited content but no count cannot be written as v2 (the v2 validator would
+    // reject it), so it is refused explicitly before any row is formed.
+    const enumerationComplete = poll.pollSucceeded && poll.scopeComplete && !poll.paginationTruncated && !poll.responseTruncated;
+    if (enumerationComplete && poll.bodyCoverageLimited) {
+      throw new TypeError("Legacy Gmail poll without a content count cannot be represented in health v2");
+    }
+    contentCoverage = enumerationComplete ? "complete" : "unknown";
+    contentLimitedMessages = enumerationComplete ? 0 : null;
   } else {
     contentCoverage = poll.contentCoverage;
     contentLimitedMessages = poll.contentLimitedMessages;

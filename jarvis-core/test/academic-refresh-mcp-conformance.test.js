@@ -15,19 +15,19 @@ import * as z from "zod/v4";
 import { ACADEMIC_FRESHNESS_POLICY } from "../src/freshness.js";
 import { openStore } from "../src/store.js";
 import {
-  ACADEMIC_REFRESH_MCP_ADAPTER_V2_VERSION as ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
+  ACADEMIC_REFRESH_MCP_ADAPTER_V3_VERSION as ACADEMIC_REFRESH_MCP_ADAPTER_VERSION,
   ACADEMIC_REFRESH_MCP_ANNOTATIONS,
   ACADEMIC_REFRESH_MCP_CONTENT_BOUNDARY,
   ACADEMIC_REFRESH_MCP_FAILURE_CODES,
   ACADEMIC_REFRESH_MCP_LIMITS,
   ACADEMIC_REFRESH_MCP_TOOL_NAME,
-  ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION as ACADEMIC_REFRESH_MCP_WIRE_VERSION,
+  ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION as ACADEMIC_REFRESH_MCP_WIRE_VERSION,
   AcademicRefreshMcpContractError,
-  buildAcademicWireObjectV2 as buildAcademicWireObject,
-  buildAdapterFailureWireObjectV2 as buildAdapterFailureWireObject,
+  buildAcademicWireObjectV3 as buildAcademicWireObject,
+  buildAdapterFailureWireObjectV3 as buildAdapterFailureWireObject,
   buildRuntimeBoundary,
-  toolResultFromPublicObjectV2 as toolResultFromPublicObject,
-  validatePublicWireObjectV2 as validatePublicWireObject,
+  toolResultFromPublicObjectV3 as toolResultFromPublicObject,
+  validatePublicWireObjectV3 as validatePublicWireObject,
 } from "../src/mcp/academic-refresh-contract.js";
 import {
   AcademicRefreshMcpConfigurationError,
@@ -37,7 +37,7 @@ import {
 } from "../src/mcp/academic-refresh-config.js";
 import {
   AcademicRefreshMcpBindingError,
-  executeAcademicRefreshRuntimeV2 as executeAcademicRefreshRuntime,
+  executeAcademicRefreshRuntimeV3 as executeAcademicRefreshRuntime,
   validateConfiguredBindings,
 } from "../src/mcp/academic-refresh-runtime.js";
 import {
@@ -558,8 +558,12 @@ test("[G15] public wire is exact-key allowlisted and text is compact JSON of the
   });
   const validated = validatePublicWireObject(publicObject);
   assert.deepEqual(Object.keys(validated), [
-    "version", "kind", "contentBoundary", "runtimeBoundary", "academicRefresh",
+    "version", "kind", "contentBoundary", "runtimeBoundary", "academicRefresh", "gmailContentAssessment",
   ]);
+  assert.deepEqual(validated.gmailContentAssessment, {
+    sourceId: "gmail", mode: "health_only", window: "latest_completed_enumeration", assessment: "not_applicable",
+    limitedMessages: null, semanticCoverage: "not_proven", absenceClaimAllowed: false,
+  });
   assert.deepEqual(Object.keys(validated.academicRefresh), [
     "version", "outcome", "generatedAtUnix", "readSemantics", "sourceSnapshot", "coverage",
     "sourceHealthCompatibility", "sources", "currentAdmittedState", "safetyContext", "warnings",
@@ -1924,8 +1928,8 @@ test("[G10] Worker lifetime rejects already-expired work without opening a fallb
 });
 
 test("[G16] frozen transport limits, annotations, versions and G1-G17 map remain complete", () => {
-  assert.equal(ACADEMIC_REFRESH_MCP_ADAPTER_VERSION, "academic-refresh-mcp-adapter-v2");
-  assert.equal(ACADEMIC_REFRESH_MCP_WIRE_VERSION, "academic-refresh-mcp-wire-v2");
+  assert.equal(ACADEMIC_REFRESH_MCP_ADAPTER_VERSION, "academic-refresh-mcp-adapter-v3");
+  assert.equal(ACADEMIC_REFRESH_MCP_WIRE_VERSION, "academic-refresh-mcp-wire-v3");
   assert.equal(ACADEMIC_REFRESH_MCP_TOOL_NAME, "jarvis_academic_refresh");
   assert.deepEqual(ACADEMIC_REFRESH_MCP_ANNOTATIONS, {
     readOnlyHint: true,

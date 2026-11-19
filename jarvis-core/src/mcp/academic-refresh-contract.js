@@ -1063,3 +1063,90 @@ function deepFreeze(root) {
   }
   return root;
 }
+
+// ---------------------------------------------------------------- wire v3 (H2.1)
+// v3 = v2 unchanged + one bounded `gmailContentAssessment` block on success objects: the content
+// assessment of the latest completed Gmail enumeration window. v2 stays available unchanged.
+export const ACADEMIC_REFRESH_MCP_ADAPTER_V3_VERSION = "academic-refresh-mcp-adapter-v3";
+export const ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION = "academic-refresh-mcp-wire-v3";
+const GMAIL_ASSESSMENTS = new Set(["complete", "limited", "unknown", "not_applicable"]);
+
+export function projectGmailContentAssessment(value) {
+  const root = plain(value);
+  exactKeys(root, ["sourceId", "mode", "window", "assessment", "limitedMessages", "semanticCoverage", "absenceClaimAllowed"]);
+  if (root.sourceId !== "gmail" || root.mode !== "health_only" || root.window !== "latest_completed_enumeration"
+    || !GMAIL_ASSESSMENTS.has(root.assessment) || root.semanticCoverage !== "not_proven" || root.absenceClaimAllowed !== false) bad();
+  const count = root.limitedMessages;
+  if (root.assessment === "complete" ? count !== 0
+    : root.assessment === "limited" ? !(Number.isSafeInteger(count) && count >= 1 && count <= 10_000)
+      : count !== null) bad();
+  return {
+    sourceId: "gmail",
+    mode: "health_only",
+    window: "latest_completed_enumeration",
+    assessment: root.assessment,
+    limitedMessages: count,
+    semanticCoverage: "not_proven",
+    absenceClaimAllowed: false,
+  };
+}
+
+export function gmailContentAssessmentOf(assessment, limitedMessages) {
+  return projectGmailContentAssessment({
+    sourceId: "gmail",
+    mode: "health_only",
+    window: "latest_completed_enumeration",
+    assessment,
+    limitedMessages,
+    semanticCoverage: "not_proven",
+    absenceClaimAllowed: false,
+  });
+}
+
+/** Upgrade a validated v2 object to v3; success objects carry the Gmail content assessment. */
+export function wireV3FromV2(v2Object, gmailContentAssessment) {
+  const v2 = validatePublicWireObjectV2(v2Object);
+  if (v2.kind !== "academic_refresh") return deepFreeze({ ...structuredClone(v2), version: ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION });
+  return deepFreeze({
+    ...structuredClone(v2),
+    version: ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION,
+    gmailContentAssessment: projectGmailContentAssessment(gmailContentAssessment),
+  });
+}
+
+export function buildAdapterFailureWireObjectV3(args) {
+  return wireV3FromV2(buildAdapterFailureWireObjectV2(args), null);
+}
+
+export function validatePublicWireObjectV3(value) {
+  const root = plain(value);
+  if (root.version !== ACADEMIC_REFRESH_MCP_WIRE_V3_VERSION) bad();
+  if (root.kind === "academic_refresh") {
+    exactKeys(root, ["version", "kind", "contentBoundary", "runtimeBoundary", "academicRefresh", "gmailContentAssessment"]);
+    const { gmailContentAssessment, ...rest } = root;
+    return wireV3FromV2({ ...rest, version: ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION }, gmailContentAssessment);
+  }
+  return wireV3FromV2({ ...root, version: ACADEMIC_REFRESH_MCP_WIRE_V2_VERSION }, null);
+}
+
+export function toolResultFromPublicObjectV3(value) {
+  const publicObject = validatePublicWireObjectV3(value);
+  const text = JSON.stringify(publicObject);
+  const result = {
+    isError: publicObject.kind === "adapter_failure"
+      || (publicObject.kind === "academic_refresh" && publicObject.academicRefresh.outcome === "failed"),
+    content: [{ type: "text", text }],
+    structuredContent: publicObject,
+  };
+  if (Buffer.byteLength(JSON.stringify(result), "utf8") > ACADEMIC_REFRESH_MCP_LIMITS.maxToolResultUtf8Bytes) {
+    throw new AcademicRefreshMcpContractError("response_limit_exceeded");
+  }
+  return result;
+}
+
+export function buildAcademicWireObjectV3({ academicRefresh, runtimeBoundary, gmailContentAssessment = null }) {
+  return wireV3FromV2(
+    buildAcademicWireObjectV2({ academicRefresh, runtimeBoundary }),
+    gmailContentAssessment ?? gmailContentAssessmentOf("not_applicable", null),
+  );
+}

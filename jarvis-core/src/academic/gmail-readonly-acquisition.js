@@ -408,6 +408,11 @@ function walkMimePart(part, depth, context) {
   if (body !== undefined && body !== null && !isPlainObject(body)) {
     throw new GmailReadonlyAcquisitionError("Gmail MIME body is invalid", "malformed_provider_response");
   }
+  // A present `data` field is part of the structure already read: its type is checked before any
+  // branch on emptiness (an empty string is a valid empty body; false/null/number/object are not).
+  if (body && Object.hasOwn(body, "data") && typeof body.data !== "string") {
+    throw new GmailReadonlyAcquisitionError("Gmail MIME body data has an invalid type", "malformed_provider_response");
+  }
 
   if (isSupportedText && !isFileAttachment) {
     const size = bodySize(body);

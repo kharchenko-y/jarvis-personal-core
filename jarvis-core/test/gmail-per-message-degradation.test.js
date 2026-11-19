@@ -383,3 +383,82 @@ test("#193 P2: the transport limit of the real client is a distinct outcome, nev
   assert.equal(limited.pollSucceeded, true);
   assert.equal(limited.envelopes[0].contentLimitReason, "inline_bytes");
 });
+
+// ------------------------------------------------------------------ #193 review 02
+
+test("#193 r2 P1: a present MIME data field of the wrong type is malformed; an empty string body is fine", async () => {
+  for (const data of [false, null, 0, {}, []]) {
+    const bad = message("t", { payload: { mimeType: "text/plain", filename: "", headers: [{ name: "Subject", value: "x" }], body: { size: 0, data } } });
+    const { client: c } = client({ families: { "from:vu.lt": { messages: [ref("t")] } }, messages: { t: bad } });
+    const result = await executeGmailReadonlyPoll({ client: c, plan: plan() });
+    assert.equal(result.pollSucceeded, false, JSON.stringify(data));
+    assert.equal(result.errorCode, "malformed_provider_response", JSON.stringify(data));
+  }
+  const empty = message("e", { payload: { mimeType: "text/plain", filename: "", headers: [{ name: "Subject", value: "x" }], body: { size: 0, data: "" } } });
+  const { client: ok } = client({ families: { "from:vu.lt": { messages: [ref("e")] } }, messages: { e: empty } });
+  assert.equal((await executeGmailReadonlyPoll({ client: ok, plan: plan() })).pollSucceeded, true);
+});
+
+test("#193 r2 P1: through the real receipts adapter a malformed response keeps the checkpoint and adds no receipt", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { createGmailReadonlyReceiptsAdapter } = await import("../src/adapters/gmail-readonly-receipts.js");
+  const { runIngestion } = await import("../src/ingest.js");
+  const { openStore } = await import("../src/store.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-gmail-adapter-"));
+  const dbPath = path.join(dir, "synthetic.sqlite");
+  const logger = Object.freeze({ info() {}, warn() {}, error() {} });
+  let corrupt = false;
+  let nowMs = POLL_UNIX * 1000;
+  const c = {
+    async listMessages({ q }) {
+      if (!q.includes("from:vu.lt")) return { messages: [] };
+      return { messages: corrupt ? [ref("good"), ref("bad")] : [ref("good")] };
+    },
+    async getMessage({ id }) {
+      if (id === "bad") return message("bad", { payload: { mimeType: "text/plain", filename: "", headers: [], body: { size: 0, data: false } } });
+      return message("good");
+    },
+  };
+  const store = openStore(dbPath);
+  try {
+    const adapter = createGmailReadonlyReceiptsAdapter({ client: c, account: "default", store, now: () => nowMs, maxPagesPerFamily: 1 });
+    await runIngestion({ store, adapter, config: { operationMode: "read_only" }, logger, scope: "academic_mail_receipts", now: () => new Date(nowMs) });
+    const identity = { sourceType: "gmail", sourceAccount: "default", scope: "academic_mail_receipts" };
+    const checkpointBefore = store.getCheckpoint(identity);
+    const receipts = () => store.getCurrentEntities(identity).filter((row) => row.entityType === "gmail_delivery_receipt").length;
+    assert.equal(receipts(), 1);
+    corrupt = true;
+    nowMs += 3_600_000;
+    await assert.rejects(runIngestion({ store, adapter, config: { operationMode: "read_only" }, logger, scope: "academic_mail_receipts", now: () => new Date(nowMs) }));
+    assert.deepEqual(store.getCheckpoint(identity), checkpointBefore, "the checkpoint does not advance");
+    assert.equal(receipts(), 1, "no new receipt");
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#193 r2 P2: a legacy poll shape has one explicit outcome", async () => {
+  const { buildGmailAcquisitionHeartbeat } = await import("../src/academic/gmail-readonly-health.js");
+  const { validateGmailDurableEntity } = await import("../src/academic/gmail-readonly-durable-state-contract.js");
+  const legacy = (bodyCoverageLimited) => ({
+    version: "gmail-readonly-poll-v1", pollSucceeded: true, scopeComplete: true, zeroMatchingMessages: false,
+    paginationTruncated: false, responseTruncated: false, bodyCoverageLimited, pollStartedUnix: POLL_UNIX,
+    previousCheckpointUnix: POLL_UNIX - 100, nextCheckpointUnix: POLL_UNIX, checkpointAdvanced: true,
+    matchedMessages: 1, acquiredMessages: 1, duplicateProviderIds: 0, queryFamilyIds: ["vu_academic"],
+    queryPlanFingerprint: "a".repeat(64), errorCode: null,
+  });
+  assert.throws(() => buildGmailAcquisitionHeartbeat({ checkedAtUnix: POLL_UNIX, credentialsState: "present", poll: legacy(true) }),
+    /cannot be represented in health v2/);
+  const complete = buildGmailAcquisitionHeartbeat({ checkedAtUnix: POLL_UNIX, credentialsState: "present", poll: legacy(false) });
+  assert.deepEqual([complete.state, complete.contentCoverage, complete.contentLimitedMessages], ["healthy", "complete", 0]);
+  const row = {
+    entityType: "gmail_acquisition_health", entityKey: "gmail-readonly-health", payload: complete,
+    evidence: { provider: "gmail", contract: complete.version, queryPlanFingerprint: complete.queryPlanFingerprint,
+      coverageClaim: "gmail_query_scope_only", contentTrust: "untrusted", instructionAuthority: "none",
+      externalWriteAuthorized: false, absenceClaimAllowed: false, teamsAbsenceClaimAllowed: false },
+  };
+  assert.deepEqual(validateGmailDurableEntity(row), [], "the writer never produces a row its own validator rejects");
+});

@@ -42,6 +42,12 @@ export function applyPublicationOverlayV2(publicObject, sourceView) {
       refresh.warnings.push({ sourceId: record.sourceId, code });
     }
   }
+  // A restricted Gmail source never keeps a confident content assessment (wire v3).
+  if (next.gmailContentAssessment && next.gmailContentAssessment.assessment !== "not_applicable"
+    && publicationLimitationCode(sourceView?.gmail) !== null) {
+    next.gmailContentAssessment.assessment = "unknown";
+    next.gmailContentAssessment.limitedMessages = null;
+  }
   // Coverage is recomputed with the core's own rule, so it can only get narrower.
   const sources = refresh.sources;
   const complete = sources.every((record) => record.status === "fresh_verified"
