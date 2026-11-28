@@ -1,7 +1,9 @@
 # Gmail per-message degradation (H2.1) — design proposal, revision 3
 
-Status: **design only**. Changes Gmail World State promotion semantics (dangerous class): needs
-Codex review before implementation, then the owner's yes to put `gmail` back into the SDR-1 grant.
+Status: **accepted (revision 3) and implemented** in PR #193 (merged as `8efbe3f`, 2026-11-19;
+Codex reviews 01–04). It also added the public MCP wire v3 field `gmailContentAssessment`, which
+this design describes only as a health-only count. Putting `gmail` back into the SDR-1 grant
+remains the owner's decision.
 
 Revision 2 (2026-11-19) answers `CODEX_REVIEW_GMAIL_DEGRADATION_01.REVIEW.md`: the review accepted
 separating enumeration from content and asked for two refinements, the exact enumeration contract
