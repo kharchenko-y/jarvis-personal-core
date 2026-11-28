@@ -61,7 +61,33 @@ the owner's `start-academic-refresh.ps1` (outside the repository):
 ## 3. Steps (after #192 is merged)
 
 1. Build and activate a release with the package (existing `new-release.ps1` / smoke /
-   `activate-release.ps1`). Nothing is switched yet.
+   `activate-release.ps1`). Nothing is switched yet. Build it with the **offline publication
+   check** on the smoke test's verified copy (the production database is opened only by the
+   ordinary smoke snapshot):
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\new-release.ps1 -Build `
+     -SmokeDbPath <production World State> -PublicationSmoke `
+     -PublicationCalendarMode <MCP mode> [-PublicationCalendarAccount <a>] `
+     -PublicationGmailMode <MCP mode> [-PublicationGmailAccount <a>] -PublicationGranted moodle,calendar
+   ```
+
+   The modes and accounts are the MCP start script's own (no defaults); `-PublicationGranted` is
+   the SDR-1 grant. `scripts/release/smoke-publication.mjs` runs the release's own owner CLI, SDR-1
+   publisher and published MCP reader in temporary roots inside the smoke work directory, with no
+   source contact, twice: (a) enabled at the evaluation time: every bound source must keep its
+   reset restriction, including evidence from the same second. The published answer must report
+   those restrictions and may differ from the live answer of the same copy **only** by the overlay's
+   downgrades (`publication_*` limitations and warnings,
+   fresh→stale, narrower coverage, Gmail assessment lowered to unknown/null); (b) enabled before
+   the copy's evidence (simulated "SDR-1 refreshed after the enable"): sources whose canonical
+   scopes all have evidence are lifted. At least one source in the SDR-1 grant must lift its
+   restriction. The answer must reflect any remaining restrictions. A fully lifted answer must
+   equal the live one. Then
+   `revoke` must refuse the next published read with `publication_revoked`, and no pin, staging
+   entry or reader may remain. `release.json` keeps the bounded result (`publicationSmoke`: codes,
+   source ids, counts, booleans; the `bindingSetId` equality with the MCP's own binding). A failed
+   check aborts the build; nothing is activated.
 2. Re-run the boundary check **as the account that will run the MCP and SDR-1, with the same
    `node.exe`**. Activation is admitted only with `admitted: true`, i.e. all three: SMB verdict
    `closed_no_smb_server`; pipe verdict `instances_only_system_admins_current_user` (expected
