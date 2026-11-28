@@ -66,8 +66,7 @@ the owner's `start-academic-refresh.ps1` (outside the repository):
    ordinary smoke snapshot):
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scriptselease
-ew-release.ps1 -Build `
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\new-release.ps1 -Build `
      -SmokeDbPath <production World State> -PublicationSmoke `
      -PublicationCalendarMode <MCP mode> [-PublicationCalendarAccount <a>] `
      -PublicationGmailMode <MCP mode> [-PublicationGmailAccount <a>] -PublicationGranted moodle,calendar
@@ -76,12 +75,15 @@ ew-release.ps1 -Build `
    The modes and accounts are the MCP start script's own (no defaults); `-PublicationGranted` is
    the SDR-1 grant. `scripts/release/smoke-publication.mjs` runs the release's own owner CLI, SDR-1
    publisher and published MCP reader in temporary roots inside the smoke work directory, with no
-   source contact, twice: (a) enabled now: the copy's evidence predates the enable, so every bound
-   source stays restricted and the published answer may differ from the live answer of the same
-   copy **only** by the overlay's downgrades (`publication_*` limitations and warnings,
+   source contact, twice: (a) enabled at the evaluation time: every bound source must keep its
+   reset restriction, including evidence from the same second. The published answer must report
+   those restrictions and may differ from the live answer of the same copy **only** by the overlay's
+   downgrades (`publication_*` limitations and warnings,
    fresh→stale, narrower coverage, Gmail assessment lowered to unknown/null); (b) enabled before
    the copy's evidence (simulated "SDR-1 refreshed after the enable"): sources whose canonical
-   scopes all have evidence are lifted, and a fully lifted answer equals the live one. Then
+   scopes all have evidence are lifted. At least one source in the SDR-1 grant must lift its
+   restriction. The answer must reflect any remaining restrictions. A fully lifted answer must
+   equal the live one. Then
    `revoke` must refuse the next published read with `publication_revoked`, and no pin, staging
    entry or reader may remain. `release.json` keeps the bounded result (`publicationSmoke`: codes,
    source ids, counts, booleans; the `bindingSetId` equality with the MCP's own binding). A failed

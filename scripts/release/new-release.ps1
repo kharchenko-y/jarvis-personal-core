@@ -117,6 +117,7 @@ try {
         if ($PublicationCalendarAccount) { $pubArgs += @("--calendar-account", $PublicationCalendarAccount) }
         if ($PublicationGmailAccount) { $pubArgs += @("--gmail-account", $PublicationGmailAccount) }
         $pubLine = & node.exe @pubArgs 2>$null | Select-Object -Last 1
+        if ($LASTEXITCODE -ne 0) { throw "Publication smoke exited with code ${LASTEXITCODE}: $pubLine" }
         $publicationSmokeResult = $pubLine | ConvertFrom-Json
         if (-not $publicationSmokeResult.ok) { throw "Publication smoke failed: $pubLine" }
       }

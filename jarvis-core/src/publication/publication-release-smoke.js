@@ -2,8 +2,8 @@
 // publication code end to end against an already verified COPY of the World State, in temporary
 // publication roots under a work directory: owner `enable` (the MCP's binding), one SDR-1 publisher
 // attempt without any source contact (`not_due` for every granted source), the published MCP read
-// compared with the live MCP read of the same copy (downgrade-only), `revoke` refusal and the
-// absence of leftover pins. No provider, no network, no production database, no scheduler, no MCP
+// compared with the live MCP read of the same copy (downgrade-only), a reset and lift check,
+// and `revoke` refusal without leftover pins. No provider, no network, no production database, no scheduler, no MCP
 // task. The result is bounded: codes, source ids, counts and booleans, never World State content.
 import fs from "node:fs";
 import path from "node:path";
@@ -181,8 +181,9 @@ export async function runPublicationReleaseSmoke({ copyPath, workDir, binding, g
     calendar: { mode: base.calendarMode, account: base.calendarAccount },
     gmail: { mode: base.gmailMode, account: base.gmailAccount },
   };
+  const boundSources = SOURCES.filter((source) => ownerBinding[source].mode === "bound");
   const passes = [
-    { name: "enable_now", enableAtUnix: nowUnix - 1 },
+    { name: "enable_now", enableAtUnix: nowUnix },
     { name: "enable_before_evidence_simulated", enableAtUnix: SIMULATED_ENABLE_UNIX },
   ];
   const roots = [];
@@ -190,10 +191,13 @@ export async function runPublicationReleaseSmoke({ copyPath, workDir, binding, g
     const root = path.join(workDir, `published-${roots.length + 1}`);
     fs.mkdirSync(root);
     roots.push(root);
-    const outcome = { name: pass.name, enable: null, begin: null, publication: null, restrictedSources: [], comparison: null };
+    const outcome = {
+      name: pass.name, enable: null, begin: null, publication: null,
+      restrictedSources: [], resetSourcesInAnswer: [], comparison: null,
+    };
     try {
       const enabled = await runOwnerCommand({ command: "enable", root, binding: ownerBinding, fresh: false }, { nowUnix: pass.enableAtUnix });
-      outcome.enable = { epoch: enabled.applied?.epoch ?? null, bindingSetIdMatches: enabled.expectedMcpBindingSetId === mcpBindingSetId };
+      outcome.enable = { epoch: enabled.applied?.epoch ?? null, bindingSetIdMatches: enabled.applied?.bindingSetId === mcpBindingSetId };
       result.bindingSetIdMatches = outcome.enable.bindingSetIdMatches && (result.passes.length === 0 || result.bindingSetIdMatches);
       const publisher = createSdr1Publisher({ root, dbPath: copyPath });
       const attempt = await publisher.begin({ sources: grantedSources, nowUnix });
@@ -209,6 +213,9 @@ export async function runPublicationReleaseSmoke({ copyPath, workDir, binding, g
           ? { identical: false, downgradedSources: [], violations: [`published_failure:${failureDomainCode(publishedAnswer)}`] }
           : publicationDowngradeDifferences(liveAnswer.structuredContent, publishedAnswer.structuredContent);
         outcome.textMatchesStructured = publishedAnswer.content[0].text === JSON.stringify(publishedAnswer.structuredContent);
+        outcome.resetSourcesInAnswer = (publishedAnswer.structuredContent.academicRefresh?.sources ?? [])
+          .filter((source) => source.limitations.includes("publication_reset"))
+          .map((source) => source.sourceId);
       }
     } catch (error) {
       outcome.error = typeof error?.code === "string" && /^[a-z0-9_.-]{1,96}$/.test(error.code) ? error.code : "smoke_step_failed";
@@ -232,11 +239,21 @@ export async function runPublicationReleaseSmoke({ copyPath, workDir, binding, g
     staging: roots.map((root) => entries(publicationPaths(root).staging)),
   };
 
+  const [initial, simulated] = result.passes;
+  result.restrictionChecks = {
+    initialResetConfirmed: same(initial.restrictedSources, boundSources),
+    grantedSourcesLifted: grantedSources.filter((source) => initial.restrictedSources.includes(source)
+      && !simulated.restrictedSources.includes(source)),
+  };
   const passOk = (pass) => pass.begin === "started" && pass.publication === "published" && pass.comparison
-    && pass.comparison.violations.length === 0 && pass.textMatchesStructured === true && !pass.error;
+    && pass.comparison.violations.length === 0 && pass.textMatchesStructured === true
+    && same(pass.restrictedSources, pass.resetSourcesInAnswer) && !pass.error;
   result.ok = result.liveKind === "academic_refresh:success"
     && result.bindingSetIdMatches
     && result.passes.length === 2 && result.passes.every(passOk)
+    && result.restrictionChecks.initialResetConfirmed
+    && result.restrictionChecks.grantedSourcesLifted.length > 0
+    && (simulated.restrictedSources.length > 0 || simulated.comparison?.identical === true)
     && result.revoke?.refusedWith === "publication_revoked"
     && drained
     && result.leftovers.pins.every((count) => count === 0)

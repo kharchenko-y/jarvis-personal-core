@@ -97,10 +97,12 @@ test("#191 release smoke: Moodle only — restricted right after enable (downgra
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.liveKind, "academic_refresh:success");
   assert.equal(result.bindingSetIdMatches, true);
+  assert.deepEqual(result.restrictionChecks, { initialResetConfirmed: true, grantedSourcesLifted: ["moodle"] });
   const [now, simulated] = result.passes;
   assert.equal(now.name, "enable_now");
   assert.equal(now.publication, "published");
   assert.deepEqual(now.restrictedSources, ["moodle"], "the copy's evidence predates the enable");
+  assert.deepEqual(now.resetSourcesInAnswer, ["moodle"]);
   assert.equal(now.comparison.identical, false);
   assert.deepEqual(now.comparison.downgradedSources, ["moodle"]);
   assert.deepEqual(now.comparison.violations, []);
@@ -124,6 +126,28 @@ test("#191 release smoke: Gmail bound in the MCP but outside the SDR-1 grant; th
   assert.deepEqual(now.comparison.downgradedSources, ["moodle", "gmail"]);
   assert.deepEqual(simulated.restrictedSources, [], "a bound source outside the attempt is lifted by the copy's evidence");
   assert.equal(simulated.comparison.identical, true);
+});
+
+test("#191 release smoke: evidence in the same second as enable keeps the reset restriction", async (t) => {
+  const { copyPath, workDir } = await fixture(t);
+  const result = await runPublicationReleaseSmoke({
+    copyPath, workDir, binding: MOODLE_ONLY, grantedSources: ["moodle"], nowUnix: OBSERVED,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.passes[0].restrictedSources, ["moodle"]);
+  assert.deepEqual(result.passes[1].restrictedSources, []);
+});
+
+test("#191 release smoke: successful reads do not pass when no granted source lifts a restriction", async (t) => {
+  const { copyPath, workDir } = await fixture(t, { observed: 999_999_900 });
+  const result = await runPublicationReleaseSmoke({
+    copyPath, workDir, binding: MOODLE_ONLY, grantedSources: ["moodle"], nowUnix: 1_000_000_060,
+  });
+  assert.equal(result.liveKind, "academic_refresh:success");
+  assert.ok(result.passes.every((pass) => pass.publication === "published" && pass.comparison.violations.length === 0));
+  assert.deepEqual(result.passes.map((pass) => pass.restrictedSources), [["moodle"], ["moodle"]]);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.restrictionChecks, { initialResetConfirmed: true, grantedSourcesLifted: [] });
 });
 
 test("#191 release smoke: a grant outside the binding is refused before any copy; the check fails", async (t) => {
