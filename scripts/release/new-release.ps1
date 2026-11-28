@@ -7,10 +7,18 @@ Default is a PREVIEW. -Build creates %LOCALAPPDATA%\Jarvis\releases\<yyyyMMdd>-<
   3. npm ci --offline --ignore-scripts (fails, never falls back to the network);
   4. npm run check under halt/offline;
   5. optional smoke test (-SmokeDbPath): verified COPY of the database, replay, reader answer;
+     optional publication smoke (-PublicationSmoke, needs -SmokeDbPath): on that same copy, the
+     release's owner CLI, SDR-1 publisher and published MCP reader in temporary publication roots
+     (#191 runbook step 1; no source contact, nothing outside the temporary work directory);
   6. writes release.json and renames <name>.partial -> <name>.
 Nothing that is running is changed; activation is activate-release.ps1.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release\new-release.ps1 [-Commit <sha>] [-SmokeDbPath <db>] [-Build]
+     [-PublicationSmoke -PublicationCalendarMode bound|disabled [-PublicationCalendarAccount <a>]
+      -PublicationGmailMode bound|disabled [-PublicationGmailAccount <a>] [-PublicationMoodleAccount <a>]
+      [-PublicationGranted moodle,calendar]]
+  The publication binding must be the MCP's own (its start script's modes and accounts); the modes
+  have no defaults on purpose. -PublicationGranted is the SDR-1 grant's source list.
 #>
 [CmdletBinding()]
 param(
@@ -20,10 +28,23 @@ param(
   [string]$RepoRoot = "",
   [string]$ReleasesRoot = (Join-Path $env:LOCALAPPDATA "Jarvis\releases"),
   [string]$SmokeDbPath = "",
+  [switch]$PublicationSmoke,
+  [string]$PublicationMoodleAccount = "emokymai.vu.lt",
+  [string]$PublicationCalendarMode = "",
+  [string]$PublicationCalendarAccount = "",
+  [string]$PublicationGmailMode = "",
+  [string]$PublicationGmailAccount = "",
+  [string]$PublicationGranted = "moodle,calendar",
   [switch]$Build
 )
 $ErrorActionPreference = "Stop"
 if (-not $RepoRoot) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path }
+if ($PublicationSmoke) {
+  if (-not $SmokeDbPath) { throw "-PublicationSmoke needs -SmokeDbPath (it runs on the smoke test's verified copy)." }
+  if (@("bound", "disabled") -notcontains $PublicationCalendarMode -or @("bound", "disabled") -notcontains $PublicationGmailMode) {
+    throw "-PublicationSmoke needs -PublicationCalendarMode and -PublicationGmailMode (bound|disabled), as in the MCP start script."
+  }
+}
 
 # Native tools write warnings to stderr. Under Windows PowerShell 5.1 with "Stop" a redirected
 # stderr line becomes a terminating error and aborts the caller mid-run (an aborted smoke test
@@ -51,6 +72,7 @@ if (Test-Path -LiteralPath $final) { throw "Release $name already exists." }
   commit   = $sha
   release  = $final
   smokeDb  = $(if ($SmokeDbPath) { $SmokeDbPath } else { "(none)" })
+  publicationSmoke = $(if ($PublicationSmoke) { "calendar=$PublicationCalendarMode gmail=$PublicationGmailMode granted=$PublicationGranted" } else { "(none)" })
 } | Format-List
 if (-not $Build) {
   Write-Host "Preview only. Nothing was created. Re-run with -Build."
@@ -77,6 +99,7 @@ try {
   & npm.cmd run check | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "npm run check failed." }
   $smoke = $null
+  $publicationSmokeResult = $null
   if ($SmokeDbPath) {
     $work = Join-Path ([System.IO.Path]::GetTempPath()) "jarvis-release-smoke-$($sha.Substring(0,8))"
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
@@ -84,6 +107,20 @@ try {
       $line = & node.exe (Join-Path $partial "scripts\release\smoke-release.mjs") --db $SmokeDbPath --work $work 2>$null | Select-Object -Last 1
       $smoke = $line | ConvertFrom-Json
       if (-not $smoke.ok) { throw "Smoke test failed: $line" }
+      if ($PublicationSmoke) {
+        $pubArgs = @(
+          (Join-Path $partial "scripts\release\smoke-publication.mjs"),
+          "--copy", (Join-Path $work "smoke-copy.sqlite"), "--work", (Join-Path $work "publication"),
+          "--moodle-account", $PublicationMoodleAccount,
+          "--calendar-mode", $PublicationCalendarMode, "--gmail-mode", $PublicationGmailMode, "--granted", $PublicationGranted
+        )
+        if ($PublicationCalendarAccount) { $pubArgs += @("--calendar-account", $PublicationCalendarAccount) }
+        if ($PublicationGmailAccount) { $pubArgs += @("--gmail-account", $PublicationGmailAccount) }
+        $pubLine = & node.exe @pubArgs 2>$null | Select-Object -Last 1
+        if ($LASTEXITCODE -ne 0) { throw "Publication smoke exited with code ${LASTEXITCODE}: $pubLine" }
+        $publicationSmokeResult = $pubLine | ConvertFrom-Json
+        if (-not $publicationSmokeResult.ok) { throw "Publication smoke failed: $pubLine" }
+      }
     } finally {
       if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     }
@@ -99,6 +136,7 @@ try {
   createdAtUtc  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
   node          = (& node.exe --version)
   smoke         = $smoke
-} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $partial "release.json") -Encoding UTF8
+  publicationSmoke = $publicationSmokeResult
+} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $partial "release.json") -Encoding UTF8
 Rename-Item -LiteralPath $partial -NewName $name
 Write-Host "Built release $name at $final"
