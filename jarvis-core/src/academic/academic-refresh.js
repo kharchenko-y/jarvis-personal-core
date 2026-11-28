@@ -112,6 +112,7 @@ const LIMITATION_DOMAINS = Object.freeze({
     "gmail_scope_incomplete",
     "gmail_freshness_expired",
     "gmail_freshness_unknown",
+    "gmail_content_limited",
     ...STATUS_LIMITATIONS,
   ]),
 });

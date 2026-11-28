@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { MoodleClient } from "../../../vu-moodle-connector/src/moodle-client.js";
 import { ConfigurationError, loadConfig } from "../config.js";
 import { createLogger } from "../logger.js";
+import { createSdr1Publisher } from "../academic/sdr1-publication.js";
 import { createExistingAcademicSourceOperations } from "../academic/supervised-acquisition-existing-sources.js";
 import {
   combineProviderHttpTelemetry,
@@ -72,6 +73,10 @@ try {
     grantPath,
     dbPath: config.dbPath,
     publicationMaxWaitMs: args.publicationMaxWaitMs,
+    // Published generation (#181): only with an explicit root; off by default.
+    publisher: args.generationPublicationRoot === null
+      ? null
+      : createSdr1Publisher({ root: path.resolve(args.generationPublicationRoot), dbPath: config.dbPath }),
     // Credential files are read only after the kill switch, recovery latch,
     // grant, single-flight and World State checks passed, only for granted
     // sources, one source at a time (a broken source is excluded alone).
@@ -276,6 +281,7 @@ function parseArgs(argv) {
     calendarLookbackSeconds: 86_400,
     calendarPageSize: 100,
     publicationMaxWaitMs: 5_000,
+    generationPublicationRoot: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -289,6 +295,7 @@ function parseArgs(argv) {
     else if (arg === "--calendar-horizon-days") output.calendarHorizonDays = boundedInteger(argv[++index], 1, 30);
     else if (arg === "--calendar-lookback-seconds") output.calendarLookbackSeconds = boundedInteger(argv[++index], 0, 3 * 86_400);
     else if (arg === "--calendar-page-size") output.calendarPageSize = boundedInteger(argv[++index], 1, 250);
+    else if (arg === "--generation-publication-root") output.generationPublicationRoot = argv[++index] || "";
     else if (arg === "--publication-max-wait-ms") output.publicationMaxWaitMs = boundedInteger(argv[++index], 0, 5_000);
     else throw errorWithCode("Unknown SDR-1 argument", "sdr1_invalid_argument");
   }
@@ -296,6 +303,10 @@ function parseArgs(argv) {
     if (typeof output[key] !== "string" || output[key].length < 1 || output[key].length > 4_096) {
       throw errorWithCode("SDR-1 path argument is invalid", "sdr1_invalid_argument");
     }
+  }
+  if (output.generationPublicationRoot !== null && (output.generationPublicationRoot.length < 1
+    || output.generationPublicationRoot.length > 1_024 || !path.isAbsolute(output.generationPublicationRoot))) {
+    throw errorWithCode("SDR-1 generation publication root is invalid", "sdr1_invalid_argument");
   }
   if (output.grantPath !== null && (typeof output.grantPath !== "string" || output.grantPath.length > 4_096)) {
     throw errorWithCode("SDR-1 grant path is invalid", "sdr1_invalid_argument");

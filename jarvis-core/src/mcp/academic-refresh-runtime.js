@@ -9,7 +9,11 @@ import {
   buildAcademicWireObjectV2,
   buildAdapterFailureWireObject,
   buildAdapterFailureWireObjectV2,
+  buildAdapterFailureWireObjectV3,
   buildRuntimeBoundary,
+  gmailContentAssessmentAdmissible,
+  gmailContentAssessmentOf,
+  wireV3FromV2,
 } from "./academic-refresh-contract.js";
 
 const MOODLE_IDENTITY_SCOPES = Object.freeze({
@@ -213,6 +217,52 @@ export function executeAcademicRefreshRuntimeV2({
   });
 }
 
+/**
+ * Wire v3 runtime (H2.1): the unchanged v2 runtime plus the Gmail content assessment of the latest
+ * completed enumeration window, computed only after the core admitted the snapshot (outcome
+ * "success"); an adapter failure or a failed core result carries no assessment. Only a valid, fresh
+ * Gmail read model whose public Gmail source is represented and fresh_verified yields
+ * "complete"/"limited"; anything else (invalid, stale, expired, unknown, v1 rows) is "unknown" with
+ * a null counter, and a disabled Gmail binding is "not_applicable".
+ */
+export function executeAcademicRefreshRuntimeV3({ config, nowUnix, dependencies = {}, testLifecycleControl = null } = {}) {
+  const materialize = dependencies.buildBoundedLocalMorningShadowReadModel || buildBoundedLocalMorningShadowReadModel;
+  let model = null;
+  const v2 = executeAcademicRefreshRuntimeV2({
+    config,
+    nowUnix,
+    testLifecycleControl,
+    dependencies: {
+      ...dependencies,
+      buildBoundedLocalMorningShadowReadModel: (args) => {
+        model = materialize(args);
+        return model;
+      },
+    },
+  });
+  if (!(v2.kind === "academic_refresh" && v2.academicRefresh.outcome === "success")) return wireV3FromV2(v2, null);
+  const assessment = gmailContentAssessment(model, config);
+  return wireV3FromV2(
+    v2,
+    gmailContentAssessmentAdmissible(v2, assessment) ? assessment : gmailContentAssessmentOf("unknown", null),
+  );
+}
+
+export function gmailContentAssessment(model, config) {
+  if (config?.gmailMode !== "bound") return gmailContentAssessmentOf("not_applicable", null);
+  const gmail = model?.gmail;
+  if (!gmail || gmail.durableStateValid !== true || gmail.freshness?.state !== "fresh") {
+    return gmailContentAssessmentOf("unknown", null);
+  }
+  if (gmail.contentCoverage === "limited" && Number.isSafeInteger(gmail.contentLimitedMessages) && gmail.contentLimitedMessages > 0) {
+    return gmailContentAssessmentOf("limited", gmail.contentLimitedMessages);
+  }
+  if (gmail.contentCoverage === "complete" && gmail.contentLimitedMessages === 0) {
+    return gmailContentAssessmentOf("complete", 0);
+  }
+  return gmailContentAssessmentOf("unknown", null);
+}
+
 export function validateConfiguredBindings(model, config) {
   const representations = initialRepresentations(config);
   if (!plain(model) || model.version !== "morning-shadow-read-model-v5" || model.manualAccount !== null || model.manual !== null) {
@@ -335,6 +385,13 @@ function adapterFailure(config, representations, failure) {
   });
 }
 
+function adapterFailureV3(config, representations, failure) {
+  return buildAdapterFailureWireObjectV3({
+    runtimeBoundary: buildRuntimeBoundary(config, { representations }),
+    ...failure,
+  });
+}
+
 function adapterFailureV2(config, representations, failure) {
   return buildAdapterFailureWireObjectV2({
     runtimeBoundary: buildRuntimeBoundary(config, { representations }),
@@ -350,4 +407,92 @@ function plain(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+// ---------------------------------------------------------------- published generation (#181)
+
+const PUBLICATION_DOMAIN_CODES = new Set([
+  "publication_not_enabled", "publication_revoked", "publication_binding_mismatch", "publication_metadata_invalid",
+  "publication_epoch_mismatch", "publication_lock_contended", "publication_lock_unavailable", "publication_root_invalid",
+  "publication_generation_unavailable", "publication_pin_write_failed", "publication_admission_failed",
+  "publication_reader_backlog", "generation_missing", "generation_path_invalid", "generation_size_invalid",
+  "generation_sidecar_present", "generation_checksum_mismatch", "generation_open_failed",
+]);
+
+export function publicationFailureV3(config, code) {
+  if (code === "request_deadline_exceeded") {
+    return adapterFailureV3(config, initialRepresentations(config), {
+      stage: "deadline", code: "request_deadline_exceeded", domainCode: null,
+    });
+  }
+  return adapterFailureV3(config, initialRepresentations(config), {
+    stage: "database",
+    code: "database_unavailable",
+    domainCode: PUBLICATION_DOMAIN_CODES.has(code) ? code
+      : code === "publication_root_unsupported_format" || code === "publication_root_reparse_or_not_directory"
+        || code === "publication_lock_name_invalid" || code === "publication_lock_platform_unsupported"
+        ? "publication_root_invalid"
+        : "publication_admission_failed",
+  });
+}
+
+/**
+ * Published read: admission (pair check + pin under the lock), file verification and SHA-256, the
+ * unchanged read path on the pinned copy, the downgrade-only overlay, then the own-pin removal.
+ * Never falls back to the live database. `post` reports pin/cleanup events to the parent.
+ */
+export async function executePublishedAcademicRefreshV3({
+  config, nowUnix, published, post, dependencies = {}, publication, testLifecycleControl = null,
+}) {
+  const {
+    admitPublishedRead, verifyPinnedGeneration, releaseOwnPin, publicationSourceView, applyPublicationOverlayV3,
+  } = publication;
+  const { root, sid, rid, confirmed, deadlineAt } = published;
+  for (let attempt = 1; ; attempt += 1) {
+    let admitted;
+    try {
+      admitted = await admitPublishedRead({
+        root,
+        deadlineAt,
+        readerBindingSetId: config.bindingSetId,
+        sid,
+        rid,
+        confirmed: attempt === 1 ? confirmed : [],
+        onCleanupReport: (report) => post({ type: "cleanup_report", removed: report.removed, absent: report.absent }),
+      });
+    } catch (error) {
+      if (error?.pinState === "clear") post({ type: "own_pin_clear" });
+      return publicationFailureV3(config, error?.code);
+    }
+    if (admitted.generation === null) {
+      post({ type: "own_pin_clear" });
+      return publicationFailureV3(config, "publication_generation_unavailable");
+    }
+    post({ type: "pinned" });
+    if (attempt === 1) applyTestLifecycleControl(testLifecycleControl);
+    let result;
+    let missing = false;
+    let file = null;
+    try {
+      file = verifyPinnedGeneration(root, admitted.generation, { deadlineAt });
+    } catch (error) {
+      if (error?.code === "generation_missing") missing = true;
+      else result = publicationFailureV3(config, error?.code);
+    }
+    if (file !== null) {
+      const openPublished = (dbPath) => openReadOnlyStore(dbPath, { publishedGeneration: true });
+      result = executeAcademicRefreshRuntimeV3({
+        config: { ...config, dbPath: file },
+        nowUnix,
+        dependencies: { ...dependencies, openReadOnlyStore: dependencies.openReadOnlyStore || openPublished },
+      });
+      if (result?.kind === "academic_refresh") {
+        result = applyPublicationOverlayV3(result, publicationSourceView(admitted.manifest));
+      }
+    }
+    const cleared = releaseOwnPin(root, sid, rid);
+    if (missing && attempt === 1 && cleared) continue; // once, same request id
+    if (cleared) post({ type: "own_pin_clear" });
+    return missing ? publicationFailureV3(config, "generation_missing") : result;
+  }
 }

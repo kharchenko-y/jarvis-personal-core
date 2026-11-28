@@ -23,6 +23,7 @@ function buildValidState({
   receiptCount = matchedMessages,
   projectionStatus = "verified",
   forwardingState = "unknown",
+  contentLimited = 0,
 } = {}) {
   const updatedAt = new Date(checkpointUnix * 1000).toISOString();
   const bootstrapStart = Math.max(0, checkpointUnix - 7 * 86_400);
@@ -33,7 +34,9 @@ function buildValidState({
     zeroMatchingMessages: matchedMessages === 0,
     paginationTruncated: false,
     responseTruncated: false,
-    bodyCoverageLimited: false,
+    bodyCoverageLimited: contentLimited > 0,
+    contentLimitedMessages: contentLimited,
+    contentCoverage: contentLimited > 0 ? "limited" : "complete",
     pollStartedUnix: checkpointUnix,
     previousCheckpointUnix: Math.max(0, checkpointUnix - 86_400),
     nextCheckpointUnix: checkpointUnix,
@@ -53,7 +56,7 @@ function buildValidState({
   });
   const healthEvidence = {
     provider: "gmail",
-    contract: "gmail-readonly-health-v1",
+    contract: health.version,
     queryPlanFingerprint: health.queryPlanFingerprint,
     coverageClaim: "gmail_query_scope_only",
     contentTrust: "untrusted",
@@ -311,4 +314,49 @@ test("future Gmail verification timestamp fails freshness closed", () => {
   });
   assert.equal(result.state, "unknown");
   assert.equal(result.lastVerifiedAtUnix, null);
+});
+
+// ------------------------------------------------------------------ H2.1 (A12–A14)
+
+test("H2.1: a limited window keeps receipts fresh and reports N messages with limited content", () => {
+  const model = buildLocalGmailReadonlyReadModel({ store: storeFixture(buildValidState({ contentLimited: 1 })), account: "default", nowUnix: NOW });
+  assert.equal(model.durableStateValid, true, JSON.stringify(model.contractFailureCodes));
+  assert.equal(model.healthState, "healthy_content_limited");
+  assert.equal(model.freshness.state, "fresh");
+  assert.equal(model.contentCoverage, "limited");
+  assert.equal(model.contentLimitedMessages, 1);
+  const limitation = model.healthLimitations.find((entry) => entry.code === "gmail_content_limited");
+  assert.ok(limitation, "the content limitation is reported");
+  assert.match(limitation.message, /^1 messages with limited content/);
+  assert.equal(model.absenceClaimAllowed, false);
+  assert.equal(model.semanticContentAvailable, false);
+});
+
+test("H2.1 A13: a v1 health row still validates (replay) and reads as an unknown content assessment", () => {
+  const state = buildValidState();
+  const index = state.rows.findIndex((row) => row.entityType === "gmail_acquisition_health");
+  const current = state.rows[index];
+  const { healthFingerprint: ignored, enumerationComplete, contentCoverage, contentLimitedMessages, ...rest } = current.payload;
+  const core = { ...rest, version: "gmail-readonly-health-v1" };
+  const payload = { ...core, healthFingerprint: sha256(core) };
+  state.rows[index] = { ...current, payload, contentHash: sha256(canonicalJson(payload)),
+    evidence: { ...current.evidence, contract: "gmail-readonly-health-v1" } };
+  const model = buildLocalGmailReadonlyReadModel({ store: storeFixture(state), account: "default", nowUnix: NOW });
+  assert.equal(model.durableStateValid, true, JSON.stringify(model.contractFailureCodes));
+  assert.equal(model.healthState, "healthy");
+  assert.equal(model.freshness.state, "fresh");
+  assert.equal(model.contentCoverage, "unknown", "v1 has no content assessment");
+  assert.equal(model.contentLimitedMessages, null);
+  assert.equal(model.healthLimitations.some((entry) => entry.code === "gmail_content_limited"), false);
+});
+
+test("H2.1 A14: an unknown/stale source state is never upgraded by the v2 fields", () => {
+  const stale = buildLocalGmailReadonlyReadModel({
+    store: storeFixture(buildValidState({ contentLimited: 1, projectionStatus: "stale" })), account: "default", nowUnix: NOW,
+  });
+  assert.equal(stale.freshness.state, "stale");
+  const expired = buildLocalGmailReadonlyReadModel({
+    store: storeFixture(buildValidState({ contentLimited: 1, checkpointUnix: NOW - 7 * 3_600 })), account: "default", nowUnix: NOW,
+  });
+  assert.equal(expired.freshness.state, "expired");
 });

@@ -128,7 +128,10 @@ export function createGmailReadonlyReceiptsAdapter({
         lastSuccessfulPollUnix: previousCheckpointUnix,
       });
 
-      if (health.state !== "healthy"
+      // Promotion follows the enumeration (H2.1): content-limited messages still get receipts
+      // (receipts never carried content); the health entity records the content assessment.
+      if (!["healthy", "healthy_content_limited"].includes(health.state)
+        || health.enumerationComplete !== true
         || poll.pollSucceeded !== true
         || poll.scopeComplete !== true
         || poll.checkpointAdvanced !== true
@@ -204,7 +207,7 @@ export function createGmailReadonlyReceiptsAdapter({
         payload: health,
         evidence: {
           provider: "gmail",
-          contract: "gmail-readonly-health-v1",
+          contract: health.version,
           queryPlanFingerprint: plan.planFingerprint,
           coverageClaim: "gmail_query_scope_only",
           contentTrust: "untrusted",

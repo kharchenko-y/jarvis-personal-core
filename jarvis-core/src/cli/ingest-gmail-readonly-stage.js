@@ -179,6 +179,7 @@ function safeErrorCode(error) {
     "permission_denied",
     "rate_limited",
     "response_too_large",
+    "transport_response_too_large",
     "source_changed_after_preflight",
     "source_replay_mismatch",
     "source_world_state_changed",
