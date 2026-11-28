@@ -2,9 +2,39 @@
 
 ```yaml
 project: Jarvis
-updated_at: 2026-10-01
+updated_at: 2026-11-08
 phase: Phase 3 academic shadow / maximum-context expansion
 status: academic_refresh_v2_merged_deployed_chatgpt_e2e_proven_stale_partial
+
+# 2026-11-08 reset. This block wins over older entries below; CURRENT_OPERATION_STATE.md has detail.
+reset_2026_11_08:
+  authority: claude_lead_engineer_with_autonomy_merge_on_green_ci
+  dangerous_changes_need: codex_review_or_owner_yes
+  owner_only: [money, new_permissions_or_accounts, external_writes, data_deletion, secrets]
+  repository: kharchenko-y/jarvis-personal-core
+  live_writer:
+    name: SDR-1 supervised read-only refresh
+    schedule: "06:00 and 15:00 local"
+    runs_from: dev_clone_branch_feature/sdr1-supervised-twice-daily-refresh@64a8bff
+    grant_sources: [moodle, calendar]
+    grant_expires: 2026-11-21
+    gmail: removed_from_grant_response_too_large
+  live_reader:
+    name: Academic Refresh MCP
+    runs_from: production_checkout@d9c493a
+    behind_main_commits: 248
+  world_state_backup:
+    last_verified: 2026-11-08
+    previous: 2026-09-04
+  teams_access:
+    graph: refused_by_vu_it
+    files: onedrive_sync_of_vu_account
+    messages: gmail_notification_evidence_only_never_authoritative_absence
+  open_prs:
+    - "#175 SDR-1 into main"
+    - "#176 CI-R1 non-blocking Windows lifecycle lane"
+    - "#177 draft, held until MCP last-good snapshot: Codex single-attempt Moodle transport"
+  next_sequence: [release_folder_and_deploy, mcp_last_good_snapshot, auto_backup, chatgpt_project_instruction, gmail_partial_coverage, security_audit]
 
 repository:
   name: MarilynMonroe11/jarvis-personal-core
